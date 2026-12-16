@@ -207,7 +207,13 @@ function onDocumentClick(event: MouseEvent) {
 
 onMounted(() => {
   document.addEventListener('click', onDocumentClick)
-  locate()
+  // 即使没有高德 Key 或定位权限，也要把默认城市发布给父组件，
+  // 保证天气卡片与“AI 今日提示”使用同一份数据。
+  if (AMAP_KEY) {
+    locate()
+  } else {
+    loadWeather(DEFAULT_WEATHER.adcode, DEFAULT_WEATHER.city)
+  }
 })
 
 onBeforeUnmount(() => {

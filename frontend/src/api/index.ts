@@ -140,6 +140,14 @@ export const systemApi = {
   dashboard: () => api.get<DashboardData>('/dashboard'),
   settings: () => api.get<SettingsStatus>('/settings/status'),
   rules: () => api.get<Ruleset>('/rules'),
+  resetDemo: () =>
+    api.post<{
+      records: number
+      pantry_items: number
+      knowledge_total: number
+      trend_days: number
+      message: string
+    }>('/demo/reset', {}, { timeout: 180000 }),
 }
 
 export const assistantApi = {

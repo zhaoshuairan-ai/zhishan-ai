@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { systemApi } from '@/api'
 
 import { useAuthStore } from '@/stores/auth'
 
@@ -41,6 +42,12 @@ const { width } = useBreakpoint()
 
 
 const drawerOpen = ref(false)
+const demoResetting = ref(false)
+
+const canUseDemoMode = computed(
+  () => auth.isDemoAccount || auth.user?.role === 'admin',
+)
+
 
 
 
@@ -190,6 +197,32 @@ async function handleLogout() {
 }
 
 
+
+async function handleDemoReset() {
+  if (demoResetting.value) return
+  try {
+    await ElMessageBox.confirm(
+      '将重置演示账号的近 14 天记录、健康画像、临期食材和知识库展示数据。其他账号数据不受影响。',
+      '国赛演示模式',
+      { confirmButtonText: '一键重置', cancelButtonText: '取消', type: 'info' },
+    )
+  } catch {
+    return
+  }
+
+  demoResetting.value = true
+  try {
+    const result = await systemApi.resetDemo()
+    ElMessage.success(
+      `演示数据已重置：${result.records} 条记录，${result.pantry_items} 项食材，${result.knowledge_total} 条知识`,
+    )
+    window.setTimeout(() => window.location.reload(), 700)
+  } catch (error) {
+    ElMessage.error((error as { message?: string }).message || '演示数据重置失败')
+  } finally {
+    demoResetting.value = false
+  }
+}
 
 async function handleInstall() {
 
@@ -391,6 +424,17 @@ async function handleInstall() {
 
         </el-button>
 
+        <el-button
+          v-if="canUseDemoMode"
+          class="demo-mode-btn"
+          text
+          :loading="demoResetting"
+          @click="handleDemoReset"
+        >
+          <el-icon><MagicStick /></el-icon>
+          国赛演示
+        </el-button>
+
         <el-button v-if="auth.user?.role === 'admin'" text @click="router.push({ name: 'admin-dashboard' })">
 
           <el-icon><Setting /></el-icon>
@@ -513,6 +557,17 @@ async function handleInstall() {
           <div v-else class="drawer-guest">未登录 · 登录后可跨设备查看记录</div>
 
           <div class="drawer-actions">
+
+            <el-button
+              v-if="canUseDemoMode"
+              class="demo-mode-btn"
+              plain
+              :loading="demoResetting"
+              @click="handleDemoReset"
+            >
+              <el-icon><MagicStick /></el-icon>
+              国赛演示模式
+            </el-button>
 
             <el-button v-if="auth.user?.role === 'admin'" plain @click="router.push({ name: 'admin-dashboard' })">
 

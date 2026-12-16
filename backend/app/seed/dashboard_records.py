@@ -13,8 +13,8 @@ from ..models import AnalysisRecord, IngredientAnalysis, LabelCheck, User
 
 SEED_MARKER = "dashboard_demo_v1"
 
-# 30 records spread over the last 14 days: 2,3,2,1,3,2,2,1,3,2,2,3,2,2
-DAILY_COUNTS = [2, 3, 2, 1, 3, 2, 2, 1, 3, 2, 2, 3, 2, 2]
+# 14 天有起伏的演示记录：4,6,5,7,8,6,9,5,7,10,6,8,5,9（共 95 条）
+DAILY_COUNTS = [4, 6, 5, 7, 8, 6, 9, 5, 7, 10, 6, 8, 5, 9]
 
 FOODS = [
     ("番茄鸡蛋面", ["西红柿", "鸡蛋", "面条"], "none_found"),
@@ -51,7 +51,7 @@ def seed_dashboard_records() -> dict:
     existing = AnalysisRecord.query.filter_by(note=SEED_MARKER).count()
     if existing:
         return {
-            "created": 30,
+            "created": sum(DAILY_COUNTS),
             "total": existing,
             "message": f"已有 {existing} 条仪表盘演示记录",
         }
@@ -123,7 +123,7 @@ def seed_dashboard_records() -> dict:
     user.display_name = "张三"
     db.session.commit()
     return {
-        "created": 30,
+        "created": created,
         "total": created,
         "message": f"已生成 {created} 条仪表盘演示记录",
     }
