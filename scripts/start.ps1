@@ -1,4 +1,4 @@
-﻿<#
+<#
   智膳 AI · 全场景健康膳食管家
   一键启动（生产静态托管模式）
 
@@ -89,7 +89,7 @@ Write-Step "[1/6] 检查 Python 运行环境 ..."
 
 $PythonExe = Get-ProjectPython
 if (-not $PythonExe) {
-    Fail "未检测到 Python。" "请安装 Python 3.11/3.12，并勾选 Add Python to PATH。"
+    Fail "未检测到 Python。" "请先运行 环境安装\python-3.11.9-amd64.exe（勾选 Add Python to PATH），或安装 Python 3.11/3.12 后重试。"
 }
 
 $PythonVersion = & $PythonExe -c "import sys; print('.'.join(map(str, sys.version_info[:2])))" 2>$null

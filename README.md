@@ -259,6 +259,25 @@ X-Accel-Buffering: no
 - Python 3.11 或 3.12；
 - 已构建的前端产物 `frontend/dist`（仓库已提供；重新构建需要 Node.js 18+）。
 
+### 5.1.1 环境安装包
+
+项目根目录的 `环境安装/` 已提供：
+
+```text
+环境安装/
+├─ python-3.11.9-amd64.exe   Python 3.11 安装包（必须）
+├─ node-v24.22.0-x64.msi     Node.js 24（可选，仅重建前端时需要）
+└─ README.md                 安装说明
+```
+
+在其他电脑上首次运行：
+
+1. 双击 `环境安装/python-3.11.9-amd64.exe`；
+2. 勾选 **Add Python to PATH** 并完成安装；
+3. 回到项目根目录双击 `start.bat`。
+
+> 前端已包含 `frontend/dist`，只运行演示时无需安装 Node.js。首次启动会联网安装 Python 依赖。
+
 ### 5.2 一键启动
 
 双击：
