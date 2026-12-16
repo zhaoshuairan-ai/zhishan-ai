@@ -4,12 +4,22 @@
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta, timezone
 
 from flask import current_app
 
 from ..extensions import db
-from ..models import AnalysisRecord, HealthProfile, KnowledgeEntry, PantryItem, User
+from ..models import (
+    AnalysisRecord,
+    AuditLog,
+    Feedback,
+    HealthProfile,
+    KnowledgeEntry,
+    PantryItem,
+    PromptTemplate,
+    User,
+)
 from ..models.user import utcnow
 from ..services import knowledge_service, storage
 from ..utils.errors import ForbiddenError, NotFoundError
@@ -27,6 +37,130 @@ def _target_demo_user(current_user: User) -> User:
         raise ForbiddenError("国赛演示模式仅对演示账号或管理员开放")
     return demo
 
+
+
+def _reset_prompts() -> int:
+    now = datetime.now(timezone.utc)
+    specs = [
+        (
+            "国赛演示 · 多模态解读",
+            "包装 / 餐盘识别 + 证据约束",
+            "v3.0-national",
+            "你是智膳 AI 的多模态解读助手。先给出结构化字段，再给出带来源的解释；不确定时必须标注 low confidence，禁止编造法规条款。",
+        ),
+        (
+            "国赛演示 · 家庭配餐 Agent",
+            "健康画像 + 库存 + 天气 + 预算",
+            "v3.0-national",
+            "你是家庭营养配餐 Agent。严格避开过敏原，优先消耗临期食材，结合高血压、痛风与减脂目标生成可执行的三餐方案。",
+        ),
+    ]
+    for name, scene, version, system_prompt in specs:
+        prompt = PromptTemplate.query.filter_by(name=name).first()
+        if prompt is None:
+            prompt = PromptTemplate(name=name)
+            db.session.add(prompt)
+        prompt.scene = scene
+        prompt.model = "deepseek"
+        prompt.version = version
+        prompt.system_prompt = system_prompt
+        prompt.status = "active"
+        prompt.updated_at = now
+    # 现有 Prompt 也刷新更新时间，保证后台“Prompt 版本”有当前演示时间。
+    for prompt in PromptTemplate.query.all():
+        prompt.updated_at = now
+    return PromptTemplate.query.count()
+
+
+def _reset_audit(demo: User) -> int:
+    AuditLog.query.filter_by(actor_username=demo.username).delete(synchronize_session=False)
+    now = datetime.now(timezone.utc)
+    rows = [
+        ("knowledge.verify", "knowledge", "demo-kb-01", {"title": "食品添加剂核验", "result": "published"}, 54),
+        ("feedback.resolve", "feedback", "demo-fb-01", {"content": "早餐食谱建议", "status": "resolved"}, 38),
+        ("record.review", "record", "demo-record-01", {"food_name": "红烧肉", "overall_check": "needs_review"}, 21),
+        ("admin.login", "admin_session", "demo-admin-session", {"note": "国赛演示模式"}, 8),
+    ]
+    for action, target_type, target_id, detail, minutes in rows:
+        db.session.add(
+            AuditLog(
+                actor_id=demo.id,
+                actor_username=demo.username,
+                action=action,
+                target_type=target_type,
+                target_id=target_id,
+                detail=detail,
+                result="success",
+                ip="127.0.0.1",
+                created_at=now - timedelta(minutes=minutes),
+            )
+        )
+    return len(rows)
+
+
+def _reset_feedback(demo: User) -> int:
+    Feedback.query.filter_by(user_id=demo.id).delete(synchronize_session=False)
+    now = datetime.now(timezone.utc)
+    rows = [
+        ("希望增加低钠早餐食谱", "open", "", 18),
+        ("全麦面包的配料识别很准确，谢谢", "resolved", "感谢反馈，我们会持续优化识别结果。", 32),
+        ("临期食材提醒很实用，希望增加每周汇总", "resolved", "已记录，后续版本会增加每周提醒。", 47),
+    ]
+    for content, status, reply, minutes in rows:
+        db.session.add(
+            Feedback(
+                user_id=demo.id,
+                content=content,
+                status=status,
+                reply=reply,
+                reply_content=reply,
+                handled_by=demo.username if reply else "",
+                created_at=now - timedelta(minutes=minutes),
+                updated_at=now - timedelta(minutes=minutes),
+            )
+        )
+    return len(rows)
+
+
+def _cleanup_data_hygiene() -> dict:
+    """清理明显测试反馈、数字回复以及同日重复记录；不删除正常业务数据。"""
+    deleted_feedback = 0
+    cleared_reply = 0
+    for item in Feedback.query.all():
+        content = (item.content or "").strip()
+        if re.fullmatch(r"[0-9\s]{4,}", content):
+            db.session.delete(item)
+            deleted_feedback += 1
+            continue
+        reply = (item.reply_content or item.reply or "").strip()
+        if reply.isdigit():
+            item.reply = ""
+            item.reply_content = ""
+            if item.status == "resolved":
+                item.status = "open"
+            cleared_reply += 1
+
+    removed_duplicates = 0
+    seen: set[tuple[int, str, str, str]] = set()
+    for record in AnalysisRecord.query.order_by(AnalysisRecord.id.asc()).all():
+        key = (
+            record.user_id,
+            (record.food_name or "").strip(),
+            str(record.created_at.date()) if record.created_at else "",
+            (record.summary or "").strip(),
+        )
+        if not key[1]:
+            continue
+        if key in seen:
+            db.session.delete(record)
+            removed_duplicates += 1
+        else:
+            seen.add(key)
+    return {
+        "feedback_deleted": deleted_feedback,
+        "feedback_replies_cleared": cleared_reply,
+        "duplicate_records_removed": removed_duplicates,
+    }
 
 def _reset_pantry(user: User) -> int:
     PantryItem.query.filter_by(user_id=user.id).delete(synchronize_session=False)
@@ -109,17 +243,25 @@ def reset_demo_data(current_user: User) -> dict:
     dashboard = seed_dashboard_records()
     pantry_count = _reset_pantry(demo_user)
     knowledge_total = _reset_knowledge()
+    prompt_total = _reset_prompts()
+    audit_created = _reset_audit(demo_user)
+    feedback_created = _reset_feedback(demo_user)
+    hygiene = _cleanup_data_hygiene()
     db.session.commit()
 
     return {
         "records": dashboard.get("total", dashboard.get("created", 0)),
         "pantry_items": pantry_count,
         "knowledge_total": knowledge_total,
+        "prompt_total": prompt_total,
+        "audit_created": audit_created,
+        "feedback_created": feedback_created,
         "trend_days": 14,
         "profile": {
             "conditions": ["hypertension", "gout"],
             "goals": ["weight_loss", "low_sodium"],
             "allergies": ["peanut"],
         },
+        "hygiene": hygiene,
         "message": "国赛演示数据已重置",
     }
