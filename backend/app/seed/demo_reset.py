@@ -204,8 +204,9 @@ def _reset_profile(user: User) -> None:
 
 
 def _reset_knowledge() -> int:
-    # 保留现有菜品与知识条目，只补齐缺失的种子条目。
+    # 保留现有菜品与知识条目，只补齐缺失的种子条目，并清理明显乱码条目。
     knowledge_service.upsert_seed(KNOWLEDGE_ENTRIES)
+    knowledge_service.clean_malformed_entries()
 
     # 演示环境保证 C 端可见内容完整；不删除任何知识条目。
     KnowledgeEntry.query.update(

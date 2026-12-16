@@ -237,8 +237,11 @@ def dashboard_stats() -> dict:
     success_rate = round(analyzed / records_total * 100, 1) if records_total else 0.0
 
     knowledge_total = KnowledgeEntry.query.count()
-    knowledge_published = KnowledgeEntry.query.filter_by(status="published").count()
-    knowledge_draft = KnowledgeEntry.query.filter(KnowledgeEntry.status != "published").count()
+    knowledge_published = KnowledgeEntry.query.filter(
+        KnowledgeEntry.status == "published",
+        KnowledgeEntry.verification_status == "verified",
+    ).count()
+    knowledge_draft = knowledge_total - knowledge_published
     assistant_total = AssistantEntry.query.count()
     rules_total = CheckRule.query.count()
     rules_enabled = CheckRule.query.filter_by(enabled=True).count()
@@ -278,7 +281,8 @@ def dashboard_stats() -> dict:
             "failed": failed,
             "success_rate": success_rate,
             "real_records": real_records,
-            "knowledge": knowledge_total,
+            "knowledge": knowledge_published,
+            "knowledge_all": knowledge_total,
             "knowledge_published": knowledge_published,
             "knowledge_draft": knowledge_draft,
             "assistant_entries": assistant_total,

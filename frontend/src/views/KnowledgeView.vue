@@ -9,11 +9,13 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { dishApi, knowledgeApi } from '@/api'
+import { dishApi, knowledgeApi, pantryApi } from '@/api'
 import { ApiError } from '@/api/client'
-import type { DishInfo, KnowledgeEntry } from '@/api/types'
+import type { DishInfo, HealthProfile, KnowledgeEntry } from '@/api/types'
 import { formatDate } from '@/utils/format'
 import { useDietLog } from '@/composables/useDietLog'
+import KnowledgeConstellation from '@/components/KnowledgeConstellation.vue'
+import TraceChain from '@/components/TraceChain.vue'
 
 type TabKey = 'all' | 'ingredient' | 'dishes' | 'risk' | 'terms' | 'science'
 type SourceKind = 'knowledge' | 'merged_dish'
@@ -94,12 +96,22 @@ interface SourceConfig {
   category?: string
 }
 
+interface RetrievalInfo {
+  mode: string
+  label: string
+  query: string
+  total_hits: number
+  strategy: string
+  channels: Array<{ name: string; weight: number; note: string }>
+}
+
 interface SourceState extends SourceConfig {
   page: number
   pages: number
   total: number
   items: HubItem[]
   hasMore: boolean
+  retrieval?: RetrievalInfo
 }
 
 interface TabConfig {
@@ -171,6 +183,7 @@ const searchInvalid = ref(false)
 const drawerVisible = ref(false)
 const detailLoading = ref(false)
 const current = ref<KnowledgeEntry | null>(null)
+const healthProfile = ref<HealthProfile | null>(null)
 const related = ref<KnowledgeEntry[]>([])
 
 const dishDrawerVisible = ref(false)
@@ -194,6 +207,63 @@ const isSearchQueryValid = computed(() => {
 const totalVisible = computed(() =>
   sections.value.reduce((sum, section) => sum + section.total, 0),
 )
+
+const constellationItems = computed(() =>
+  sections.value.flatMap((section) =>
+    section.items.map((item) =>
+      item.type === 'dish'
+        ? {
+            key: item.key,
+            title: item.title,
+            category: 'dish',
+            categoryLabel: '常见菜品',
+            kind: 'dish' as const,
+          }
+        : {
+            key: item.key,
+            title: item.title,
+            category: item.entry.category,
+            categoryLabel: item.entry.category_label,
+            kind: 'knowledge' as const,
+            entryId: item.entry.id,
+          },
+    ),
+  ),
+)
+
+const knowledgeProfileText = computed(() => {
+  const profile = healthProfile.value
+  if (!profile) return '尚未同步健康画像'
+  const conditions = (profile.condition_labels || []).join('、') || '无慢病约束'
+  const goals = (profile.goal_labels || []).join('、') || '均衡饮食'
+  const allergies = (profile.allergies || []).join('、') || '无过敏原'
+  return `${conditions} · ${goals} · 过敏原：${allergies}`
+})
+
+const ragRetrieval = computed<RetrievalInfo>(() => {
+  const found = sections.value.find((section) => section.retrieval)?.retrieval
+  if (found) {
+    return {
+      ...found,
+      total_hits:
+        activeTab.value === 'all'
+          ? totalVisible.value
+          : sections.value[0]?.total ?? totalVisible.value,
+    }
+  }
+  return {
+    mode: 'hybrid',
+    label: 'RAG 混合检索',
+    query: query.value.trim() || '全库浏览',
+    total_hits: totalVisible.value,
+    strategy: '关键词精确匹配 + 别名/关键词扩展 + 来源核验重排',
+    channels: [
+      { name: '关键词精确', weight: 0.55, note: '标题 / 别名' },
+      { name: '关键词扩展', weight: 0.25, note: '关键词 / 摘要 / 正文' },
+      { name: '来源核验重排', weight: 0.2, note: '已发布 + 已核验 + 来源完整度' },
+    ],
+  }
+})
 
 const isEmpty = computed(
   () =>
@@ -525,6 +595,13 @@ function openCard(item: HubItem, event?: Event) {
   openEntry(item.entry.id, event)
 }
 
+function openConstellationItem(item: { key: string }) {
+  const found = sections.value
+    .flatMap((section) => section.items)
+    .find((candidate) => candidate.key === item.key)
+  if (found) openCard(found)
+}
+
 function cardActionLabel(item: HubItem): string {
   if (item.type === 'dish') return 'AI 营养拆解'
   if (item.entry.category === 'additive') return 'AI 风险评估'
@@ -585,6 +662,7 @@ async function searchKnowledgePage(
   source.pages = data.pages
   source.total = data.total
   source.hasMore = source.page < source.pages
+  source.retrieval = data.retrieval
 }
 
 async function loadMergedDishPage(source: SourceState): Promise<void> {
@@ -796,6 +874,11 @@ onMounted(async () => {
   )
 
   activeTab.value = resolveTab(String(route.query.category || ''))
+  try {
+    healthProfile.value = await pantryApi.profile()
+  } catch {
+    healthProfile.value = null
+  }
   await loadFirstPage()
 
   const dishSlug = String(route.query.dish || '')
@@ -951,7 +1034,7 @@ function addDishToToday() {
 <template>
   <div
     class="page knowledge-page"
-    style="background-color: #f4f7f9; min-height: 100vh;"
+    style="background-color: transparent; min-height: 100vh;"
   >
     <header class="page-head">
       <div>
@@ -996,6 +1079,34 @@ function addDishToToday() {
       <p class="kb-search-hint">
         输入即搜索当前分类 · 支持菜名、配料、添加剂与营养术语
       </p>
+    </div>
+
+    <section v-if="!loading && !searchInvalid" class="card constellation-card mt-4">
+      <div class="card-title">
+        <h3>知识关系星座</h3>
+        <span class="hint">国标 / 食物成分表 → 分类知识 → 条目节点</span>
+      </div>
+      <KnowledgeConstellation :items="constellationItems" @select="openConstellationItem" />
+    </section>
+
+    <div v-if="!loading && !searchInvalid" class="rag-hit-card mt-4">
+      <div class="rag-hit-head">
+        <div>
+          <span class="rag-hit-kicker">RAG · HYBRID RETRIEVAL</span>
+          <h3>{{ ragRetrieval.label }}</h3>
+        </div>
+        <span class="rag-hit-count">
+          {{ normalizedQuery ? `“${query.trim()}”` : '全库浏览' }} · 命中 {{ ragRetrieval.total_hits }} 条
+        </span>
+      </div>
+      <p class="rag-hit-strategy">{{ ragRetrieval.strategy }}</p>
+      <div class="rag-hit-channels">
+        <div v-for="channel in ragRetrieval.channels" :key="channel.name" class="rag-hit-channel">
+          <span>{{ channel.name }}</span>
+          <strong>{{ Math.round(channel.weight * 100) }}%</strong>
+          <small>{{ channel.note }}</small>
+        </div>
+      </div>
     </div>
 
     <div v-if="errorMessage" class="notice notice-danger mt">
@@ -1176,6 +1287,16 @@ function addDishToToday() {
           <span class="rounded-full bg-white border border-gray-200 px-2.5 py-1 text-[11px] text-gray-500">版本 {{ current.version }}</span>
         </div>
 
+        <TraceChain
+          :source="current.source_name"
+          :source-type="current.source_type_label"
+          :title="current.title"
+          :category-label="current.category_label"
+          :version="current.version"
+          :ai-text="current.summary"
+          :profile-text="knowledgeProfileText"
+        />
+
         <p class="rounded-lg bg-white border border-gray-200 px-4 py-3 text-sm leading-7 text-gray-700">
           {{ current.summary }}
         </p>
@@ -1262,6 +1383,15 @@ function addDishToToday() {
         </header>
 
         <div class="dish-sheet-scroll">
+          <TraceChain
+            :source="dishCurrent.source"
+            source-type="菜品营养库"
+            :title="dishCurrent.dish_name"
+            :category-label="dishCurrent.category"
+            :ai-text="dishCurrent.health_tip"
+            :profile-text="knowledgeProfileText"
+          />
+
           <div class="dish-calorie-card">
             <div class="dish-calorie-main">
               <strong>{{ formatCalories(dishCurrent.calories_per_100g) }}</strong>
@@ -2079,6 +2209,111 @@ function addDishToToday() {
 
 .dish-sheet-add:active {
   transform: translateY(0);
+}
+
+
+
+/* ===== 国赛智库：关系星座 + RAG 命中说明 ===== */
+.constellation-card {
+  padding: 20px;
+  border-radius: 20px;
+}
+
+.constellation-card .card-title {
+  margin-bottom: 12px;
+}
+
+.constellation-card .card-title h3 {
+  color: #214b3a;
+}
+
+.rag-hit-card {
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(15, 169, 122, 0.13);
+  background: linear-gradient(145deg, #fbfffd, #f0fdf7);
+}
+
+.rag-hit-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rag-hit-kicker {
+  color: #8aa69a;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+}
+
+.rag-hit-head h3 {
+  margin: 3px 0 0;
+  color: #2a5947;
+  font-size: 15px;
+}
+
+.rag-hit-count {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.8);
+  color: #4d8770;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.rag-hit-strategy {
+  margin: 7px 0 10px;
+  color: #708f81;
+  font-size: 11px;
+}
+
+.rag-hit-channels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rag-hit-channel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 169, 122, 0.10);
+  color: #56786a;
+  font-size: 10px;
+}
+
+.rag-hit-channel strong {
+  color: #168b66;
+  font-size: 12px;
+}
+
+.rag-hit-channel small {
+  flex-basis: 100%;
+  color: #98afa3;
+  font-size: 9px;
+}
+
+@media (max-width: 767px) {
+  .constellation-card,
+  .rag-hit-card {
+    padding: 14px;
+  }
+
+  .rag-hit-head {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .rag-hit-channels {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 </style>

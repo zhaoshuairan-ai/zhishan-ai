@@ -103,6 +103,18 @@ def search(*, query: str = "", category: str = "all", page: int = 1, per_page: i
         "query": query,
         "category": category,
         "categories": category_options(),
+        "retrieval": {
+            "mode": "hybrid",
+            "label": "RAG 混合检索",
+            "query": query or "全库浏览",
+            "total_hits": pagination.total,
+            "strategy": "关键词精确匹配 + 别名/关键词扩展 + 来源核验重排",
+            "channels": [
+                {"name": "关键词精确", "weight": 0.55, "note": "标题 / 别名"},
+                {"name": "关键词扩展", "weight": 0.25, "note": "关键词 / 摘要 / 正文"},
+                {"name": "来源核验重排", "weight": 0.20, "note": "已发布 + 已核验 + 来源完整度"},
+            ],
+        },
     }
 
 
@@ -201,10 +213,36 @@ def knowledge_context(hits: list[dict], *, max_chars: int = 4000) -> str:
 
 
 def stats() -> dict:
-    total = KnowledgeEntry.query.count()
+    """统计口径与 C 端 / 后台列表保持同一口径：只把已发布且已核验计入可见总数。"""
+    all_total = KnowledgeEntry.query.count()
+    public_total = KnowledgeEntry.query.filter(
+        KnowledgeEntry.status == "published",
+        KnowledgeEntry.verification_status == "verified",
+    ).count()
     verified = KnowledgeEntry.query.filter_by(verification_status="verified").count()
     pending = KnowledgeEntry.query.filter_by(verification_status="pending").count()
-    return {"total": total, "verified": verified, "pending": pending, "categories": len(CATEGORIES)}
+    return {
+        "total": public_total,
+        "all_total": all_total,
+        "published": public_total,
+        "verified": verified,
+        "pending": pending,
+        "categories": len(CATEGORIES),
+    }
+
+
+def clean_malformed_entries() -> dict:
+    """清理明显乱码或空标题知识条目，避免 C 端出现不可读内容。"""
+    markers = ("\ufffd", "锛", "銆", "鐨", "鏅", "锟", "Ã", "Â", "â€")
+    removed: list[int] = []
+    for entry in KnowledgeEntry.query.all():
+        text = " ".join(str(value or "") for value in (entry.title, entry.summary, entry.content))
+        if not (entry.title or "").strip() or any(marker in text for marker in markers):
+            removed.append(entry.id)
+            db.session.delete(entry)
+    if removed:
+        db.session.commit()
+    return {"removed": len(removed), "removed_ids": removed}
 
 
 def find_local_entry(name: str) -> KnowledgeEntry | None:
