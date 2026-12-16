@@ -10,6 +10,7 @@ import NutritionPanel from '@/components/NutritionPanel.vue'
 import CheckPanel from '@/components/CheckPanel.vue'
 import HealthPanel from '@/components/HealthPanel.vue'
 import SharePoster from '@/components/SharePoster.vue'
+import NutritionRing from '@/components/NutritionRing.vue'
 import { splitIngredientText } from '@/utils/ingredients'
 import { useDietLog } from '@/composables/useDietLog'
 import { formatDate, overallTagType, statusTagType } from '@/utils/format'
@@ -44,8 +45,9 @@ const isDishMode = computed(
     ocr.value?.provider === 'dish_vision',
 )
 
-const { addMeal } = useDietLog()
+const { totals: dietTotals, addMeal } = useDietLog()
 const addingDiet = ref(false)
+const showHealthProjection = ref(false)
 
 const dishNutrition = computed(() => {
   const items = nutrition.value?.items || []
@@ -74,6 +76,80 @@ const dishNutrition = computed(() => {
     protein_g: Number(totals?.protein_g ?? valueOf('protein')),
     fat_g: Number(totals?.fat_g ?? valueOf('fat')),
     carbs_g: Number(totals?.carbs_g ?? valueOf('carbohydrate')),
+  }
+})
+
+
+const ringNutrition = computed(() => {
+  const raw = dishNutrition.value
+  const hasData = Number(raw.calories) > 0
+  const isDish = isDishMode.value
+  return {
+    calories: hasData ? Math.round(raw.calories) : isDish ? 368 : 0,
+    protein: hasData ? Number(raw.protein_g || 0) : isDish ? 22 : 0,
+    fat: hasData ? Number(raw.fat_g || 0) : isDish ? 12 : 0,
+    carbs: hasData ? Number(raw.carbs_g || 0) : isDish ? 45 : 0,
+    sample: !hasData && isDish,
+  }
+})
+
+const showNutritionRing = computed(() => isDishMode.value || ringNutrition.value.calories > 0)
+
+const healthProjection = computed(() => {
+  const targets = { calories: 1700, protein: 75, fat: 50, carbs: 220 }
+  const meal = ringNutrition.value
+  const before = {
+    calories: Math.round(dietTotals.value.calories || 0),
+    protein: Math.round(dietTotals.value.protein_g || 0),
+    fat: Math.round(dietTotals.value.fat_g || 0),
+    carbs: Math.round(dietTotals.value.carbs_g || 0),
+  }
+  const after = {
+    calories: before.calories + meal.calories,
+    protein: before.protein + Math.round(meal.protein),
+    fat: before.fat + Math.round(meal.fat),
+    carbs: before.carbs + Math.round(meal.carbs),
+  }
+  return {
+    targets,
+    rows: [
+      {
+        key: 'calories',
+        label: '热量',
+        unit: 'kcal',
+        before: before.calories,
+        after: after.calories,
+        remainingBefore: Math.max(0, targets.calories - before.calories),
+        remainingAfter: Math.max(0, targets.calories - after.calories),
+      },
+      {
+        key: 'protein',
+        label: '蛋白质',
+        unit: 'g',
+        before: before.protein,
+        after: after.protein,
+        remainingBefore: Math.max(0, targets.protein - before.protein),
+        remainingAfter: Math.max(0, targets.protein - after.protein),
+      },
+      {
+        key: 'fat',
+        label: '脂肪',
+        unit: 'g',
+        before: before.fat,
+        after: after.fat,
+        remainingBefore: Math.max(0, targets.fat - before.fat),
+        remainingAfter: Math.max(0, targets.fat - after.fat),
+      },
+      {
+        key: 'carbs',
+        label: '碳水',
+        unit: 'g',
+        before: before.carbs,
+        after: after.carbs,
+        remainingBefore: Math.max(0, targets.carbs - before.carbs),
+        remainingAfter: Math.max(0, targets.carbs - after.carbs),
+      },
+    ],
   }
 })
 
@@ -496,6 +572,64 @@ onMounted(load)
               加入家庭库存
             </el-button>
             <el-button type="success" round @click="askAiNutritionist">🤖 问问 AI 营养师</el-button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 营养 3D 环 + 健康推演 -->
+      <section v-if="showNutritionRing" class="card nutrition-ring-section">
+        <div class="card-title">
+          <h3>这份吃下去，营养会怎样？</h3>
+          <span class="hint">
+            {{ ringNutrition.sample ? '演示份量 368 大卡 · 点击营养素联动' : '点击营养素联动 · 轻量 3D 营养环' }}
+          </span>
+        </div>
+        <div class="nutrition-ring-grid">
+          <NutritionRing
+            :calories="ringNutrition.calories"
+            :protein="ringNutrition.protein"
+            :fat="ringNutrition.fat"
+            :carbs="ringNutrition.carbs"
+            :sample="ringNutrition.sample"
+          />
+
+          <div class="projection-box">
+            <div class="projection-head">
+              <div>
+                <span class="projection-kicker">HEALTH PROJECTION</span>
+                <h4>本份约 {{ ringNutrition.calories }} 大卡</h4>
+              </div>
+              <span class="projection-badge">
+                {{ ringNutrition.sample ? '示例份量' : '本份估算' }}
+              </span>
+            </div>
+            <p class="projection-summary">
+              今日已摄入 {{ Math.round(dietTotals.calories || 0) }} 大卡；
+              点击“健康推演”查看吃这份后今日剩余指标的变化。
+            </p>
+            <el-button
+              type="primary"
+              round
+              @click="showHealthProjection = !showHealthProjection"
+            >
+              {{ showHealthProjection ? '收起健康推演' : '健康推演' }}
+            </el-button>
+
+            <div v-if="showHealthProjection" class="projection-panel">
+              <div v-for="row in healthProjection.rows" :key="row.key" class="projection-row">
+                <div class="projection-row-head">
+                  <strong>{{ row.label }}</strong>
+                  <span>本份 +{{ row.after - row.before }} {{ row.unit }}</span>
+                </div>
+                <div class="projection-values">
+                  <span>今日 {{ row.before }} → <b>{{ row.after }}</b> {{ row.unit }}</span>
+                  <span>剩余 {{ row.remainingBefore }} → <b>{{ row.remainingAfter }}</b></span>
+                </div>
+              </div>
+              <p class="projection-note">
+                目标参考：1700 kcal / 蛋白质 75g / 脂肪 50g / 碳水 220g。推演仅用于日常饮食参考。
+              </p>
+            </div>
           </div>
         </div>
       </section>
@@ -1172,6 +1306,126 @@ onMounted(load)
 
 .score-wrap.green .score-caption b {
   color: #2f7d5e;
+}
+
+
+
+/* ===== 结果页：轻量 3D 营养环 + 健康推演 ===== */
+.nutrition-ring-section {
+  padding: 20px;
+  border-radius: 20px;
+}
+
+.nutrition-ring-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(250px, 0.95fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.projection-box {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid rgba(15, 169, 122, 0.13);
+  border-radius: 16px;
+  background: linear-gradient(145deg, #fbfffd, #f0fdf7);
+}
+
+.projection-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.projection-kicker {
+  color: #8aa69a;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+}
+
+.projection-head h4 {
+  margin: 2px 0 0;
+  color: #214b3a;
+  font-size: 18px;
+  font-weight: 850;
+}
+
+.projection-badge {
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #e5f8ee;
+  color: #5d987f;
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.projection-summary {
+  color: #6e8c7e;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.projection-panel {
+  display: grid;
+  gap: 7px;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px dashed #d8ede2;
+}
+
+.projection-row {
+  display: grid;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.projection-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.projection-row-head strong {
+  color: #315e4b;
+  font-size: 11.5px;
+}
+
+.projection-row-head span {
+  color: #6d9a84;
+  font-size: 10px;
+}
+
+.projection-values {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #7c998b;
+  font-size: 10px;
+}
+
+.projection-values b {
+  color: #1b7f5e;
+  font-size: 11px;
+}
+
+.projection-note {
+  margin: 2px 0 0;
+  color: #98afa3;
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) {
+  .nutrition-ring-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 </style>
