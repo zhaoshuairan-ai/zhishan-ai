@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  defineAsyncComponent,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -14,8 +15,13 @@ import { ApiError } from '@/api/client'
 import type { DishInfo, HealthProfile, KnowledgeEntry } from '@/api/types'
 import { formatDate } from '@/utils/format'
 import { useDietLog } from '@/composables/useDietLog'
-import KnowledgeConstellation from '@/components/KnowledgeConstellation.vue'
+import { useBreakpoint } from '@/composables/useBreakpoint'
+import KnowledgeGalaxy2D from '@/components/KnowledgeGalaxy2D.vue'
 import TraceChain from '@/components/TraceChain.vue'
+
+const KnowledgeGalaxy = defineAsyncComponent(() => import('@/components/KnowledgeGalaxy.vue'))
+const { isMobile } = useBreakpoint()
+const showGalaxy3D = computed(() => !isMobile())
 
 type TabKey = 'all' | 'ingredient' | 'dishes' | 'risk' | 'terms' | 'science'
 type SourceKind = 'knowledge' | 'merged_dish'
@@ -218,6 +224,14 @@ const constellationItems = computed(() =>
             category: 'dish',
             categoryLabel: '常见菜品',
             kind: 'dish' as const,
+            summary: item.description || item.entry?.summary || '',
+            sourceName: item.entry?.source_name || '菜品营养库',
+            version: item.entry?.version || '',
+            calories:
+              item.dish?.calories_per_100g ?? item.entry?.calories_per_100g ?? item.entry?.calories,
+            protein: item.dish?.protein_per_100g ?? item.entry?.protein_per_100g ?? item.entry?.protein,
+            fat: item.dish?.fat_per_100g ?? item.entry?.fat_per_100g ?? item.entry?.fat,
+            carbs: item.dish?.carbs_per_100g ?? item.entry?.carbs_per_100g ?? item.entry?.carbs,
           }
         : {
             key: item.key,
@@ -226,6 +240,13 @@ const constellationItems = computed(() =>
             categoryLabel: item.entry.category_label,
             kind: 'knowledge' as const,
             entryId: item.entry.id,
+            summary: item.entry.summary,
+            sourceName: item.entry.source_name,
+            version: item.entry.version,
+            calories: item.entry.calories_per_100g ?? item.entry.calories,
+            protein: item.entry.protein_per_100g ?? item.entry.protein,
+            fat: item.entry.fat_per_100g ?? item.entry.fat,
+            carbs: item.entry.carbs_per_100g ?? item.entry.carbs,
           },
     ),
   ),
@@ -595,11 +616,20 @@ function openCard(item: HubItem, event?: Event) {
   openEntry(item.entry.id, event)
 }
 
-function openConstellationItem(item: { key: string }) {
-  const found = sections.value
-    .flatMap((section) => section.items)
-    .find((candidate) => candidate.key === item.key)
+function findHubItem(key: string) {
+  return sections.value.flatMap((section) => section.items).find((candidate) => candidate.key === key)
+}
+
+function openGalaxyItem(item: { key: string }) {
+  const found = findHubItem(item.key)
   if (found) openCard(found)
+}
+
+function askGalaxyItem(item: { key: string }) {
+  const found = findHubItem(item.key)
+  if (!found) return
+  if (found.type === 'dish') askDish(found)
+  else askNutritionist(found.entry)
 }
 
 function cardActionLabel(item: HubItem): string {
@@ -1086,7 +1116,21 @@ function addDishToToday() {
         <h3>知识关系星座</h3>
         <span class="hint">国标 / 食物成分表 → 分类知识 → 条目节点</span>
       </div>
-      <KnowledgeConstellation :items="constellationItems" @select="openConstellationItem" />
+      <KnowledgeGalaxy
+        v-if="showGalaxy3D"
+        :key="`${activeTab}|${normalizedQuery}|${constellationItems.length}`"
+        :items="constellationItems"
+        :query="normalizedQuery"
+        @open="openGalaxyItem"
+        @ask="askGalaxyItem"
+      />
+      <KnowledgeGalaxy2D
+        v-else
+        :items="constellationItems"
+        :query="normalizedQuery"
+        @open="openGalaxyItem"
+        @ask="askGalaxyItem"
+      />
     </section>
 
     <div v-if="!loading && !searchInvalid" class="rag-hit-card mt-4">
