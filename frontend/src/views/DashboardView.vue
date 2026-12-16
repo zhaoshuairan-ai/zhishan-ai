@@ -1,12 +1,14 @@
 <script setup lang="ts">
 
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onMounted, ref } from 'vue'
 
 import { useRouter } from 'vue-router'
 
 import { ElMessage } from 'element-plus'
 
 import { familyApi, pantryApi, systemApi } from '@/api'
+import { useBreakpoint } from '@/composables/useBreakpoint'
+import type { HealthProfile } from '@/api/types'
 
 import type {
   DashboardData,
@@ -25,6 +27,7 @@ import ChartCard from '@/components/ChartCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 import WeatherWidget from '@/components/WeatherWidget.vue'
+const DigitalTwinPlate = defineAsyncComponent(() => import('@/components/DigitalTwinPlate.vue'))
 
 import { useDietLog } from '@/composables/useDietLog'
 
@@ -60,7 +63,12 @@ const weather = ref({
   description: '小雨',
   condition: 'rain',
   emoji: '🌧️',
+  severe: true,
 })
+
+const { width } = useBreakpoint()
+const showTwin3D = computed(() => width.value >= 768)
+const healthProfile = ref<HealthProfile | null>(null)
 
 const { totals: dietTotals } = useDietLog()
 
@@ -138,12 +146,62 @@ const weatherAdvice = computed(() => {
   return `今日${text || '天气舒适'}${temp}℃，已为您更新今日膳食建议。`
 })
 
+const morningDate = computed(() =>
+  new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }),
+)
+
+const profileSummary = computed(() => {
+  const profile = healthProfile.value
+  if (!profile) return '健康画像尚未完整建立'
+  const conditions = profile.condition_labels?.join('、') || '无慢病约束'
+  const goals = profile.goal_labels?.join('、') || '均衡饮食'
+  return `${conditions} · ${goals}`
+})
+
+const morningLights = computed(() => [
+  {
+    key: 'weather',
+    label: '天气',
+    tone: weather.value.temperature <= 15 || weather.value.severe ? 'amber' : 'green',
+    text: `${weather.value.city} ${weather.value.temperature}℃ ${weather.value.description}`,
+  },
+  {
+    key: 'pantry',
+    label: '库存',
+    tone: expiringCount.value > 0 ? 'amber' : 'green',
+    text: expiringCount.value > 0 ? `${expiringCount.value} 项临期，优先消耗` : '食材状态良好',
+  },
+  {
+    key: 'profile',
+    label: '画像',
+    tone: 'green',
+    text: profileSummary.value,
+  },
+  {
+    key: 'risk',
+    label: '风险',
+    tone: riskBlocked.value > 0 ? 'red' : 'green',
+    text: riskBlocked.value > 0 ? `累计拦截 ${riskBlocked.value} 次风险` : '近 14 天无风险拦截',
+  },
+])
+
+const morningHeadline = computed(() => {
+  if (morningLights.value.some((item) => item.tone === 'red')) {
+    return '今天先处理风险，再安排配餐'
+  }
+  if (morningLights.value.some((item) => item.tone === 'amber')) {
+    return '今天有临期与天气提醒，建议清爽暖胃搭配'
+  }
+  return '今天状态稳定，按健康画像均衡安排三餐'
+})
+
 function applyWeather(next: {
   city: string
   emoji: string
   temperature: number
   description: string
   condition: string
+  severe?: boolean
 }) {
   Object.assign(weather.value, next)
 }
@@ -437,10 +495,11 @@ async function load() {
 
   }
 
-  const [alertResult, infoResult, pantryResult] = await Promise.allSettled([
+  const [alertResult, infoResult, pantryResult, profileResult] = await Promise.allSettled([
     familyApi.alert(),
     familyApi.info(),
     pantryApi.list({ status: 'expiring' }),
+    pantryApi.profile(),
   ])
 
   familyAlert.value =
@@ -451,6 +510,8 @@ async function load() {
 
   pantryReminder.value =
     pantryResult.status === 'fulfilled' ? pantryResult.value.reminder : null
+
+  healthProfile.value = profileResult.status === 'fulfilled' ? profileResult.value : null
 
 }
 
@@ -673,6 +734,61 @@ async function goAnalyze() {
     </section>
 
 
+
+    <!-- 3D 数字孪生餐盘 + 今日 AI 晨报 -->
+    <section class="twin-morning-grid section">
+      <article class="card twin-card">
+        <div class="card-title">
+          <h3>3D 智膳数字孪生餐盘</h3>
+          <span class="hint">拖动旋转 · 悬停查看营养 · 支持全屏</span>
+        </div>
+        <DigitalTwinPlate v-if="showTwin3D" />
+        <div v-else class="twin-mobile-fallback">
+          <div class="twin-mobile-plate">
+            <span style="background:#f2b7aa">鸡胸肉<small>165 kcal</small></span>
+            <span style="background:#f2d99f">糙米饭<small>216 kcal</small></span>
+            <span style="background:#58c28f">西兰花<small>55 kcal</small></span>
+            <span style="background:#ef7d70">番茄<small>18 kcal</small></span>
+          </div>
+          <p>移动端已自动降级为 2D 餐盘视图</p>
+        </div>
+        <p class="twin-footnote">基础几何体实时渲染 · 薄荷健康绿 · 餐盘可自由旋转</p>
+      </article>
+
+      <article class="card morning-card">
+        <div class="card-title">
+          <h3>今日 AI 晨报</h3>
+          <span class="hint">{{ morningDate }}</span>
+        </div>
+        <div class="morning-headline">{{ morningHeadline }}</div>
+        <div class="morning-lights">
+          <div
+            v-for="item in morningLights"
+            :key="item.key"
+            class="morning-light"
+            :class="`is-${item.tone}`"
+          >
+            <span class="morning-dot" />
+            <div>
+              <strong>{{ item.label }}</strong>
+              <span>{{ item.text }}</span>
+            </div>
+          </div>
+        </div>
+        <p class="morning-advice">{{ weatherAdvice }}</p>
+        <div class="morning-actions">
+          <el-button type="primary" round @click="goMealPlan">一键按晨报配餐</el-button>
+          <el-button text @click="goAnalyze">去检测</el-button>
+        </div>
+        <button type="button" class="agent-pipeline" @click="goMealPlan">
+          <span class="agent-pipeline-label">Multi-Agent 协作流水线</span>
+          <span class="agent-pipeline-flow">
+            <b>识别 Agent</b><i>→</i><b>营养 Agent</b><i>→</i><b>配餐 Agent</b><i>→</i><b>审核 Agent</b>
+          </span>
+          <span class="agent-pipeline-link">查看协作链路 →</span>
+        </button>
+      </article>
+    </section>
 
     <!-- 图表区 -->
 
@@ -2374,6 +2490,243 @@ async function goAnalyze() {
 .knowledge-mini .row-between .text-small:last-child {
   color: #374151 !important;
   font-size: 13px !important;
+}
+
+
+
+/* ===== 3D 数字孪生餐盘 + 今日 AI 晨报 ===== */
+.twin-morning-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 16px;
+}
+
+.twin-card,
+.morning-card {
+  padding: 20px;
+  border-radius: 20px;
+}
+
+.twin-card .card-title,
+.morning-card .card-title {
+  margin-bottom: 12px;
+}
+
+.twin-footnote {
+  margin: 9px 0 0;
+  color: #6c8f80;
+  font-size: 11px;
+}
+
+.twin-mobile-fallback {
+  min-height: 310px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  padding: 18px 10px;
+  border-radius: 20px;
+  background: linear-gradient(145deg, #f8fffc, #e8fbf2);
+  border: 1px solid rgba(15, 169, 122, 0.14);
+}
+
+.twin-mobile-fallback p {
+  color: #6c8f80;
+  font-size: 12px;
+}
+
+.twin-mobile-plate {
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0 56%, #dff5e9 57% 64%, #fff 65%);
+  border: 8px solid #f7fffc;
+  box-shadow: 0 14px 30px rgba(10, 108, 78, 0.12);
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 28px;
+}
+
+.twin-mobile-plate span {
+  width: 76px;
+  height: 64px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #234b3c;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.twin-mobile-plate small {
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.morning-headline {
+  margin: 0 0 12px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #effdf6, #dff9ed);
+  color: #166b50;
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1.55;
+}
+
+.morning-lights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.morning-light {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 13px;
+  border: 1px solid #e4f2ea;
+  background: #f9fffc;
+}
+
+.morning-light > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.morning-light strong {
+  color: #2a4d3f;
+  font-size: 12px;
+}
+
+.morning-light span:not(.morning-dot) {
+  color: #6c8f80;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.morning-dot {
+  flex: 0 0 9px;
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: #3fc795;
+  box-shadow: 0 0 0 4px rgba(63, 199, 149, 0.12);
+}
+
+.morning-light.is-amber .morning-dot {
+  background: #e8a735;
+  box-shadow: 0 0 0 4px rgba(232, 167, 53, 0.14);
+}
+
+.morning-light.is-red .morning-dot {
+  background: #e56d64;
+  box-shadow: 0 0 0 4px rgba(229, 109, 100, 0.14);
+}
+
+.morning-advice {
+  margin: 12px 0 14px;
+  color: #54766a;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.morning-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-pipeline {
+  width: 100%;
+  margin-top: 14px;
+  padding: 12px 13px;
+  display: grid;
+  gap: 7px;
+  text-align: left;
+  border: 1px solid #d9f0e4;
+  border-radius: 15px;
+  background: linear-gradient(135deg, #f7fffb, #effcf5);
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.agent-pipeline:hover {
+  transform: translateY(-2px);
+  border-color: #b8e4d0;
+  box-shadow: 0 10px 24px rgba(10, 108, 78, 0.10);
+}
+
+.agent-pipeline-label {
+  color: #1e6c51;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.agent-pipeline-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: #6b8c7e;
+  font-size: 10px;
+}
+
+.agent-pipeline-flow b {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #39735d;
+  font-weight: 650;
+}
+
+.agent-pipeline-flow i {
+  font-style: normal;
+  color: #9ec8b6;
+}
+
+.agent-pipeline-link {
+  color: #0f9a72;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+@media (max-width: 1024px) {
+  .twin-morning-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .twin-card,
+  .morning-card {
+    padding: 16px;
+  }
+
+  .morning-lights {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .twin-mobile-plate {
+    width: 190px;
+    height: 190px;
+    padding: 22px;
+  }
+
+  .twin-mobile-plate span {
+    width: 64px;
+    height: 56px;
+  }
 }
 
 </style>

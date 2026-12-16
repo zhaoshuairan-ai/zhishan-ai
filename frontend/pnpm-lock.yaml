@@ -23,6 +23,9 @@ importers:
       pinia:
         specifier: ^2.3.0
         version: 2.3.1(typescript@5.6.3)(vue@3.5.44(typescript@5.6.3))
+      three:
+        specifier: ^0.170.0
+        version: 0.170.0
       vue:
         specifier: ^3.5.13
         version: 3.5.44(typescript@5.6.3)
@@ -1082,6 +1085,9 @@ packages:
   zrender@5.6.1:
     resolution: {integrity: sha512-OFXkDJKcrlx5su2XbzJvj/34Q3m6PvyCZkVPHGYpcCJ52ek4U/ymZyfuV1nKE23AyBJ51E/6Yr0mhZ7xGTO4ag==}
 
+  three@0.170.0:
+    resolution: {integrity: sha512-FQK+LEpYc0fBD+J8g6oSEyyNzjp+Q7Ks1C568WWaoMRLW+TkNNWmenWeGgJjV105Gd+p/2ql1ZcjYvNiPZBhuQ==}
+
 snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
@@ -1989,6 +1995,8 @@ snapshots:
       '@vue/shared': 3.5.44
     optionalDependencies:
       typescript: 5.6.3
+
+  three@0.170.0: {}
 
   yaml@2.9.1: {}
 
