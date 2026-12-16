@@ -157,6 +157,16 @@ def dashboard():
     return ok(payload)
 
 
+@bp.post("/demo/reset")
+@login_required
+def demo_reset():
+    """一键刷新国赛演示数据（仅演示账号或管理员）。"""
+    from ..seed.demo_reset import reset_demo_data
+
+    result = reset_demo_data(g.current_user)
+    return ok(result, "国赛演示数据已重置")
+
+
 def record_label(status: str) -> str:
     from ..models.record import STATUS_LABELS
 

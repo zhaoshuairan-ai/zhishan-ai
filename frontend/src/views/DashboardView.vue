@@ -55,11 +55,11 @@ const familyInfo = ref<FamilyInfo | null>(null)
 const pantryReminder = ref<PantryReminder | null>(null)
 
 const weather = ref({
-  city: '唐山市',
-  temperature: 5,
-  description: '霾',
-  condition: 'haze',
-  emoji: '🌫️',
+  city: '北京',
+  temperature: 12,
+  description: '小雨',
+  condition: 'rain',
+  emoji: '🌧️',
 })
 
 const { totals: dietTotals } = useDietLog()
