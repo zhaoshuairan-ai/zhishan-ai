@@ -88,13 +88,19 @@ const regionList = computed(() =>
 )
 
 const selectedRegion = computed(() => REGIONS[selected.value])
+const allergyLabels: Record<string, string> = {
+  peanut: '花生', peanuts: '花生', seafood: '海鲜', fish: '鱼', shrimp: '虾',
+  crab: '蟹', shellfish: '贝类', milk: '牛奶', dairy: '乳制品', egg: '鸡蛋',
+  eggs: '鸡蛋', soy: '大豆', gluten: '麸质',
+}
+const allergyNames = computed(() => props.allergies.map((item) => allergyLabels[item] || item))
 const riskLabels = computed(() => {
   const labels: string[] = []
   if (active.value.cardiovascular) labels.push('心血管风险')
   if (active.value.metabolic) labels.push('代谢风险')
   if (active.value.joints) labels.push('关节风险')
   if (active.value.stomach) labels.push('胃部风险')
-  if (active.value.immune) labels.push('过敏原拦截')
+  if (active.value.immune) labels.push(`免疫 · ${allergyNames.value.join('/')}`)
   return labels
 })
 
