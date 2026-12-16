@@ -21,6 +21,7 @@ import type {
 import AuthImage from '@/components/AuthImage.vue'
 import ZoomableImage from '@/components/ZoomableImage.vue'
 import PlateIcon from '@/components/PlateIcon.vue'
+import AgentPipelinePanel from '@/components/AgentPipelinePanel.vue'
 import { useAppStore } from '@/stores/app'
 import { parseNutritionPreview } from '@/utils/nutrition'
 import { useDietLog } from '@/composables/useDietLog'
@@ -260,6 +261,50 @@ const profileCapsule = computed(() => {
   if (!labels.length) return ''
   return `✨ 已同步您的【${labels.slice(0, 2).join('/')}】画像，将进行定制化解析。`
 })
+
+const agentProfileText = computed(() => {
+  const profile = healthProfile.value
+  if (!profile) return '健康画像待同步'
+  const conditions = (profile.condition_labels || []).join('、') || '无慢病约束'
+  const goals = (profile.goal_labels || []).join('、') || '均衡饮食'
+  const allergies = (profile.allergies || []).join('、') || '无过敏原'
+  return `${conditions} · ${goals} · 过敏原：${allergies}`
+})
+
+const agentCitations = computed(() => {
+  if (analysisType.value === 'dish') {
+    return ['菜品视觉识别', '中国食物成分表（第6版）', '菜品营养库 + 健康画像']
+  }
+  return ['OCR 视觉模型', 'GB 2760-2024 食品添加剂使用标准', 'GB 7718-2011 预包装食品标签通则']
+})
+
+const agentInterception = computed(() => {
+  const profile = healthProfile.value
+  if (!profile) return '健康画像未建立，按通用规则核查'
+  const parts: string[] = []
+  const conditions = profile.conditions || []
+  const goals = profile.goals || []
+  const allergies = profile.allergies || []
+  if (conditions.includes('hypertension')) parts.push('高血压：优先控钠')
+  if (conditions.includes('gout')) parts.push('痛风：避开高嘌呤')
+  if (conditions.includes('diabetes')) parts.push('糖尿病：控制添加糖')
+  if (goals.includes('weight_loss')) parts.push('减脂：控制总热量')
+  if (allergies.length) parts.push(`过敏原：${allergies.join('、')}，命中即拦截`)
+  return parts.length ? parts.join('；') : '当前画像未设置强制拦截项'
+})
+
+const agentActiveStage = computed(() => {
+  if (step.value === 'dish-result') return 4
+  if (step.value === 'analyzing') {
+    if (elapsed.value < 2) return 1
+    if (elapsed.value < 4) return 2
+    return 3
+  }
+  if (step.value === 'recognizing') return 0
+  return 0
+})
+
+const agentRunning = computed(() => step.value === 'recognizing' || step.value === 'analyzing')
 
 const isFatLossMode = computed(
   () =>
@@ -1396,33 +1441,16 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <aside class="card side-card ai-thinking-card">
-          <div class="thinking-head">
-            <span class="thinking-kicker">AI THINKING</span>
-            <h3>AI 的思考过程</h3>
-            <p>{{ modeMeta.thinking }}</p>
-          </div>
-
-          <el-timeline class="ai-timeline">
-            <el-timeline-item
-              v-for="(item, index) in thinkingSteps"
-              :key="item.title"
-              :color="item.color"
-            >
-              <div class="timeline-copy">
-                <strong>
-                  <span class="timeline-index">{{ index + 1 }}.</span>{{ item.title }}
-                  <span v-if="item.tag" class="timeline-tag">({{ item.tag }})</span>
-                </strong>
-                <p>{{ item.desc }}</p>
-              </div>
-            </el-timeline-item>
-          </el-timeline>
-
-          <div class="ai-thinking-note">
-            <el-icon><InfoFilled /></el-icon>
-            <span>AI 解读仅供日常饮食参考，不能替代医生诊断。</span>
-          </div>
+        <aside class="side-card ai-thinking-card">
+          <AgentPipelinePanel
+            :mode="analysisType"
+            :active-stage="agentActiveStage"
+            :running="agentRunning"
+            :elapsed="elapsed"
+            :citations="agentCitations"
+            :interception="agentInterception"
+            :profile-text="agentProfileText"
+          />
         </aside>
       </div>
 
@@ -1704,20 +1732,31 @@ onBeforeUnmount(() => {
 
     <!-- 步骤 4：分析中 -->
     <template v-if="step === 'analyzing'">
-      <div class="card analyzing-card">
-        <div class="analyzing-anim">
-          <span class="pulse-ring" />
-          <el-icon class="is-loading"><MagicStick /></el-icon>
+      <div class="grid grid-side analyzing-layout">
+        <div class="card analyzing-card">
+          <div class="analyzing-anim">
+            <span class="pulse-ring" />
+            <el-icon class="is-loading"><MagicStick /></el-icon>
+          </div>
+          <h3>正在生成分析结果</h3>
+          <p class="analyzing-stage">{{ analyzingStage }}</p>
+          <ul class="analyzing-steps">
+            <li class="done">保存校正后的识别文本</li>
+            <li :class="{ done: elapsed > 1 }">拆分配料并匹配知识库</li>
+            <li :class="{ done: elapsed > 3 }">生成配料解释（AI 或规则模式）</li>
+            <li :class="{ done: elapsed > 5 }">执行标签逻辑核查</li>
+          </ul>
+          <p class="analyzing-time">已用时 {{ elapsed }} 秒，请勿关闭页面</p>
         </div>
-        <h3>正在生成分析结果</h3>
-        <p class="analyzing-stage">{{ analyzingStage }}</p>
-        <ul class="analyzing-steps">
-          <li class="done">保存校正后的识别文本</li>
-          <li :class="{ done: elapsed > 1 }">拆分配料并匹配知识库</li>
-          <li :class="{ done: elapsed > 3 }">生成配料解释（AI 或规则模式）</li>
-          <li :class="{ done: elapsed > 5 }">执行标签逻辑核查</li>
-        </ul>
-        <p class="analyzing-time">已用时 {{ elapsed }} 秒，请勿关闭页面</p>
+        <AgentPipelinePanel
+          :mode="analysisType"
+          :active-stage="agentActiveStage"
+          :running="agentRunning"
+          :elapsed="elapsed"
+          :citations="agentCitations"
+          :interception="agentInterception"
+          :profile-text="agentProfileText"
+        />
       </div>
     </template>
     <!-- 识饭菜：流式营养结果 -->
@@ -3682,6 +3721,28 @@ onBeforeUnmount(() => {
   .upload-mode-hint {
     margin: 4px 0 8px;
   }
+}
+
+
+
+/* ===== Multi-Agent 流水线容器 ===== */
+.ai-thinking-card {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.ai-thinking-card::before {
+  display: none;
+}
+
+.analyzing-layout {
+  align-items: start;
+}
+
+.analyzing-layout .analyzing-card {
+  margin: 0;
 }
 
 </style>
