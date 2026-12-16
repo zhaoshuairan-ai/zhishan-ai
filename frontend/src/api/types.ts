@@ -596,6 +596,14 @@ export interface KnowledgeListResult {
   pages: number
   categories: Array<{ value: string; label: string; count: number }>
   verification_labels: Record<string, string>
+  retrieval?: {
+    mode: string
+    label: string
+    query: string
+    total_hits: number
+    strategy: string
+    channels: Array<{ name: string; weight: number; note: string }>
+  }
 }
 
 // ---------------- 常见菜品营养库（热量字典） ----------------
