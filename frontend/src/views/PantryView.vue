@@ -6427,8 +6427,7 @@ onUnmounted(() => {
 
 .profile-twin-column {
   min-width: 0;
-  position: sticky;
-  top: 82px;
+  position: static;
 }
 
 @media (max-width: 1100px) {
