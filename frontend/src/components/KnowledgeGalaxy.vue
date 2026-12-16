@@ -182,6 +182,7 @@ function aiBreakdown(item: GalaxyItem) {
 let renderer: any = null
 let labelRenderer: any = null
 let scene: any = null
+let galaxyRoot: any = null
 let camera: any = null
 let controls: any = null
 let raf = 0
@@ -298,7 +299,7 @@ function createNode(
   nodeByKey.set(key, node)
   mesh.userData.node = node
   if (type !== 'core') interactive.push(mesh)
-  scene.add(group)
+  galaxyRoot.add(group)
   return node
 }
 
@@ -320,7 +321,7 @@ function makeLink(from: any, to: any, fromKey: string, toKey: string, color: num
     }),
   )
   line.computeLineDistances()
-  scene.add(line)
+  galaxyRoot.add(line)
 
   const flowGeometry = new THREE.BufferGeometry()
   flowGeometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3))
@@ -335,7 +336,7 @@ function makeLink(from: any, to: any, fromKey: string, toKey: string, color: num
       blending: THREE.AdditiveBlending,
     }),
   )
-  scene.add(flow)
+  galaxyRoot.add(flow)
   const link: FlowLink = {
     from: from.clone(),
     to: to.clone(),
@@ -375,6 +376,9 @@ function buildScene() {
   const light = new THREE.PointLight(0x38bdf8, 2.5, 20)
   light.position.set(-4, 3, 4)
   scene.add(light)
+
+  galaxyRoot = new THREE.Group()
+  scene.add(galaxyRoot)
 
   // 中心智膳智库核心
   createNode('core', 'core', '智膳智库', '智膳智库 · 知识星系核心', new THREE.Vector3(0, 0, 0), 0x2de2b5, 0.58)
@@ -438,7 +442,7 @@ function buildScene() {
     }
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
-    scene.add(
+    galaxyRoot.add(
       new THREE.LineLoop(
         geometry,
         new THREE.LineBasicMaterial({
@@ -451,6 +455,12 @@ function buildScene() {
       ),
     )
   })
+
+  // 以全部节点包围盒中心作为模型原点，确保整个知识星系真正居中
+  const bounds = new THREE.Box3()
+  nodes.forEach((node) => bounds.expandByPoint(node.group.position))
+  const boundsCenter = bounds.getCenter(new THREE.Vector3())
+  galaxyRoot.position.sub(boundsCenter)
 
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enablePan = false
@@ -641,9 +651,10 @@ function selectNode(node: GalaxyNode) {
     return
   }
 
-  targetGoal.copy(node.group.position)
-  const direction = node.group.position.clone().normalize()
-  cameraGoal.copy(node.group.position).add(new THREE.Vector3(0, 1.2, 4.5).add(direction.multiplyScalar(0.25)))
+  const worldPos = node.group.getWorldPosition(new THREE.Vector3())
+  targetGoal.copy(worldPos)
+  const direction = worldPos.clone().normalize()
+  cameraGoal.copy(worldPos).add(new THREE.Vector3(0, 1.2, 4.5).add(direction.multiplyScalar(0.25)))
   controls.autoRotate = false
   cameraGoalActive = true
 }
@@ -720,6 +731,7 @@ onBeforeUnmount(() => {
   renderer = null
   labelRenderer = null
   scene = null
+  galaxyRoot = null
   camera = null
   controls = null
   nodes.length = 0
