@@ -542,6 +542,11 @@ function buildScene() {
         cameraGoalActive = false
       }
     }
+    if (!selectedNode && !cameraGoalActive && controls) {
+      controls.target.x += (0 - controls.target.x) * 0.08
+      controls.target.y += (0 - controls.target.y) * 0.08
+      controls.target.z += (0 - controls.target.z) * 0.08
+    }
     controls.update()
     links.forEach((link, index) => {
       const progress = (t * 0.11 + index * 0.13) % 1
@@ -652,8 +657,10 @@ function resetPanorama() {
   hover.value = null
   cameraGoal.copy(homeCamera)
   targetGoal.copy(homeTarget)
-  cameraGoalActive = true
+  // 立即把观察中心拉回智膳智库核心，避免从条目聚焦退出后画面偏心
+  controls.target.set(0, 0, 0)
   controls.autoRotate = true
+  cameraGoalActive = true
   refreshStyles()
 }
 
@@ -741,7 +748,9 @@ onBeforeUnmount(() => {
       </div>
       <div class="kg-head-meta">
         <span>{{ flowCount }} 条知识链</span>
-        <button v-if="selectedType" type="button" class="kg-reset-btn" @click="resetPanorama">返回全景</button>
+        <button type="button" class="kg-reset-btn" @click="resetPanorama">
+          {{ selectedType ? '返回全景' : '居中全景' }}
+        </button>
       </div>
     </div>
 
