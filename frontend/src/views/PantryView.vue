@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { familyApi, favoriteApi, pantryApi } from '@/api'
 import { buildFreshProduct, buildStapleProduct, formatPrice, specLabel, type ProductSpec } from '@/data/shoppingCatalog'
@@ -9,6 +9,9 @@ import PantrySmartImport from '@/components/PantrySmartImport.vue'
 import FavoritesView from '@/views/FavoritesView.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
 import OfflineShoppingMemo from '@/components/OfflineShoppingMemo.vue'
+import HealthTwin2D from '@/components/HealthTwin2D.vue'
+
+const HealthTwin3D = defineAsyncComponent(() => import('@/components/HealthTwin3D.vue'))
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useDietLog } from '@/composables/useDietLog'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -20,6 +23,10 @@ const router = useRouter()
 
 const activeTab = ref<'inventory' | 'plan' | 'favorites'>('inventory')
 const isHealthProfilePage = computed(() => route.name === 'health-profile')
+const healthTwinWebGL = ref(true)
+const healthTwinScanTick = ref(0)
+const healthTwinSelected = ref('')
+const showHealthTwin3D = computed(() => !isMobile() && healthTwinWebGL.value)
 const loading = ref(false)
 const errorMessage = ref('')
 const items = ref<PantryItem[]>([])
@@ -537,8 +544,23 @@ function handleProfileUpload(event: Event) {
   const file = input.files?.[0]
   if (file) {
     ElMessage.success(`已上传「${file.name}」，AI 正在解析体检单并生成健康档案…`)
+    // 体检单解析完成后可更新 profileForm，并递增 scanTick 播放一次扫描高亮。
+    healthTwinScanTick.value += 1
   }
   input.value = ''
+}
+
+function handleHealthTwinSelect(payload: { label: string }) {
+  healthTwinSelected.value = payload.label
+}
+
+function detectHealthTwinWebGL() {
+  try {
+    const canvas = document.createElement('canvas')
+    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'))
+  } catch {
+    return false
+  }
 }
 
 const planOptions = reactive({ meals: 3, max_minutes: 30, servings: 2, budget: 30, preference: '' })
@@ -1963,6 +1985,7 @@ onBeforeRouteLeave(async () => {
 })
 
 onMounted(async () => {
+  healthTwinWebGL.value = detectHealthTwinWebGL()
   window.addEventListener('beforeunload', handleBeforeUnload)
   if (String(route.query.tab || '') === 'profile') {
     router.replace({ name: 'health-profile' })
@@ -2727,8 +2750,9 @@ onUnmounted(() => {
         />
       </section>
 
-      <div class="profile-grid">
-        <section class="profile-panel">
+      <div class="profile-workspace">
+        <div class="profile-grid">
+          <section class="profile-panel">
           <header class="profile-panel-head">
             <div class="profile-panel-icon">🩺</div>
             <div>
@@ -2883,6 +2907,25 @@ onUnmounted(() => {
             </el-button>
           </div>
         </section>
+        </div>
+
+        <aside class="profile-twin-column">
+          <HealthTwin3D
+            v-if="showHealthTwin3D"
+            :conditions="profileForm.conditions"
+            :goals="profileForm.goals"
+            :allergies="profileForm.allergies"
+            :scan-tick="healthTwinScanTick"
+            @select="handleHealthTwinSelect"
+          />
+          <HealthTwin2D
+            v-else
+            :conditions="profileForm.conditions"
+            :goals="profileForm.goals"
+            :allergies="profileForm.allergies"
+            @select="handleHealthTwinSelect"
+          />
+        </aside>
       </div>
 
       <section class="profile-ai-summary" :class="{ 'is-loading': healthTipLoading }">
@@ -6368,4 +6411,34 @@ onUnmounted(() => {
     margin-left: 0;
   }
 }
+
+
+/* ===== 健康画像：左侧表单不变，右侧 3D 健康孪生 ===== */
+.profile-standalone {
+  max-width: 1320px;
+}
+
+.profile-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 430px);
+  gap: 16px;
+  align-items: start;
+}
+
+.profile-twin-column {
+  min-width: 0;
+  position: sticky;
+  top: 82px;
+}
+
+@media (max-width: 1100px) {
+  .profile-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .profile-twin-column {
+    position: static;
+  }
+}
+
 </style>
