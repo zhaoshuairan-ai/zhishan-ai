@@ -1,32 +1,232 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { familyApi, favoriteApi, pantryApi } from '@/api'
 import { buildFreshProduct, buildStapleProduct, formatPrice, specLabel, type ProductSpec } from '@/data/shoppingCatalog'
 import { ApiError } from '@/api/client'
-import type { FamilyInfo, HealthProfile, PantryItem, PantryReminder, PantryShelfEstimate, RecipeHistoryItem, RecipeMeal, RecipePlan } from '@/api/types'
+import type { FamilyInfo, HealthProfile, PantryItem, PantryReminder, PantryShelfEstimate, RecipeHistoryItem, RecipeIngredient, RecipeMeal, RecipePlan } from '@/api/types'
+import type { RecipeSeed } from '@/data/recipeCatalog'
 import PantrySmartImport from '@/components/PantrySmartImport.vue'
 import FavoritesView from '@/views/FavoritesView.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
+import { useWeatherStore, type SystemWeather } from '@/stores/weather'
 import OfflineShoppingMemo from '@/components/OfflineShoppingMemo.vue'
 import HealthTwin2D from '@/components/HealthTwin2D.vue'
+import PantryKitchen3D from '@/components/PantryKitchen3D.vue'
+import PantryRecipeBook from '@/components/PantryRecipeBook.vue'
+import { normalizeAllergenName, normalizeAllergyList, translateAllergenText } from '@/utils/allergen'
+import { buildHealthTwinModel } from '@/utils/healthTwin'
+import {
+  buildRecipeAskPrompt,
+  buildRecipeBookPages,
+  recipeBookPageLines as buildRecipeBookPageLines,
+  type RecipeBookPage,
+} from '@/utils/recipeBook'
+import {
+  sanitizePlanSummary,
+  sanitizeWeatherTrace,
+  weatherExerciseTip,
+  weatherGuardianTip as buildWeatherGuardianTip,
+} from '@/utils/weather'
 
-const HealthTwin3D = defineAsyncComponent(() => import('@/components/HealthTwin3D.vue'))
+const HealthTwin3D = defineAsyncComponent({
+  loader: () => import('@/components/HealthTwin3D.vue'),
+  errorComponent: HealthTwin2D,
+  delay: 120,
+  timeout: 20000,
+})
+const AiChefChat = defineAsyncComponent(() => import('@/views/AssistantView.vue'))
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useDietLog } from '@/composables/useDietLog'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 const { isMobile } = useBreakpoint()
-const { addMeal } = useDietLog()
+const { addMeal, totals: dietTotals } = useDietLog()
 const route = useRoute()
 const router = useRouter()
 
-const activeTab = ref<'inventory' | 'plan' | 'favorites'>('inventory')
+type KitchenTab = 'ai' | 'inventory' | 'plan' | 'shopping' | 'favorites'
+
+const kitchenTabs: Array<{ key: KitchenTab; label: string; icon: string }> = [
+  { key: 'ai', label: 'AI 厨师', icon: '👨‍🍳' },
+  { key: 'inventory', label: '库存表', icon: '🧺' },
+  { key: 'plan', label: '食谱规划', icon: '🍲' },
+  { key: 'shopping', label: '购物清单', icon: '🛒' },
+  { key: 'favorites', label: '我的收藏', icon: '⭐' },
+]
+
+const activeTab = ref<KitchenTab>('ai')
+// 3D 厨房默认以整间房和底部三餐卡为主角；AI 抽屉由右上角按钮或深链打开。
+const drawerOpen = ref(false)
+/** 合并后的展示条目 -> 后端原始记录 id，删除/编辑时同步清理重复记录。 */
+const mergedItemGroups = new Map<number, number[]>()
+
+/**
+ * 部分旧数据把数量写进了名称（例如「蒜 1头」「番茄 2个」），
+ * 展示层去掉名称尾部的数量/单位，避免冰箱标签和库存表出现「蒜 1头 1份」。
+ */
+function cleanStockName(name: string): string {
+  const raw = String(name || '').trim()
+  if (!raw) return ''
+  const cleaned = raw
+    .replace(
+      /\s*[·\-]?\s*\d+(?:\.\d+)?\s*(?:千克|公斤|毫升|斤|克|g|kg|个|颗|把|块|头|盒|瓶|袋|包|份|只|条|根|片|瓣|勺|枚|升|ml|l)\s*$/i,
+      '',
+    )
+    .trim()
+  return cleaned || raw
+}
+
+function stockIdentity(name: string): string {
+  return cleanStockName(name)
+    .replace(/[（(].*?[)）]/g, '')
+    .replace(/\s+/g, '')
+    .toLocaleLowerCase()
+}
+
+function stockDateValue(value: string | null | undefined): number {
+  if (!value) return Number.POSITIVE_INFINITY
+  const time = new Date(`${value}T00:00:00`).getTime()
+  return Number.isFinite(time) ? time : Number.POSITIVE_INFINITY
+}
+
+function stockStatusRank(status: PantryItem['status']): number {
+  return { expired: 0, expiring: 1, fresh: 2, no_expiry: 3 }[status] ?? 9
+}
+
+/**
+ * 后端历史上可能留下同名多条库存（例如两条「葱」）。
+ * 展示层按名称合并，数量相加、日期取最早、状态取最紧急，统计和 3D 标签都以合并结果为准。
+ */
+function mergeDuplicateStock(entries: PantryItem[]): { items: PantryItem[]; groups: Map<number, number[]> } {
+  const buckets = new Map<string, PantryItem[]>()
+  for (const entry of entries) {
+    const key = stockIdentity(entry.name) || `#${entry.id}`
+    const bucket = buckets.get(key)
+    if (bucket) bucket.push(entry)
+    else buckets.set(key, [entry])
+  }
+
+  const items: PantryItem[] = []
+  const groups = new Map<number, number[]>()
+  for (const bucket of buckets.values()) {
+    if (bucket.length === 1) {
+      items.push({ ...bucket[0], name: cleanStockName(bucket[0].name) })
+      groups.set(bucket[0].id, [bucket[0].id])
+      continue
+    }
+
+    const ordered = [...bucket].sort((a, b) => {
+      const statusDiff = stockStatusRank(a.status) - stockStatusRank(b.status)
+      if (statusDiff) return statusDiff
+      const dateDiff = stockDateValue(a.expires_at) - stockDateValue(b.expires_at)
+      if (dateDiff) return dateDiff
+      // 同名但单位不同时，优先保留带具体单位（斤/克/盒…）的那条，
+      // 避免「鸡胸肉 1.5 斤」被默认「1 份」的记录盖住。
+      const unitRank = (unit: string) => (String(unit || '').trim() && String(unit).trim() !== '份' ? 0 : 1)
+      const unitDiff = unitRank(a.unit) - unitRank(b.unit)
+      if (unitDiff) return unitDiff
+      const noteDiff = Number(Boolean(String(b.note || '').trim())) - Number(Boolean(String(a.note || '').trim()))
+      if (noteDiff) return noteDiff
+      return Number(b.quantity || 0) - Number(a.quantity || 0)
+    })
+    const primary = ordered[0]
+    const displayName = [...bucket]
+      .map((entry) => cleanStockName(entry.name))
+      .filter(Boolean)
+      .sort((a, b) => a.length - b.length)[0] || cleanStockName(primary.name)
+    const sameUnit = bucket.every((entry) => entry.unit === primary.unit)
+    const totalQuantity = sameUnit
+      ? Number(bucket.reduce((sum, entry) => sum + Number(entry.quantity || 0), 0).toFixed(2))
+      : Number(primary.quantity || 0)
+    const earliestPurchase = bucket
+      .map((entry) => entry.purchased_at)
+      .filter((value): value is string => Boolean(value))
+      .sort((a, b) => stockDateValue(a) - stockDateValue(b))[0] || primary.purchased_at
+    const notes = Array.from(
+      new Set(bucket.map((entry) => String(entry.note || '').trim()).filter(Boolean)),
+    )
+
+    items.push({
+      ...primary,
+      name: displayName,
+      quantity: totalQuantity,
+      purchased_at: earliestPurchase,
+      note: notes.join('；'),
+    })
+    groups.set(primary.id, bucket.map((entry) => entry.id))
+  }
+  return { items, groups }
+}
+
+/** 提醒条与库存表使用同一份合并结果，避免列表只剩一条、提醒里还出现两条同名食材。 */
+function mergeReminder(source: PantryReminder | null, items: PantryItem[]): PantryReminder | null {
+  if (!source) return null
+  const expiring = mergeDuplicateStock(source.expiring || []).items
+  const expired = mergeDuplicateStock(source.expired || []).items
+  const urgent = mergeDuplicateStock(source.urgent || []).items
+  return {
+    ...source,
+    expiring,
+    expired,
+    urgent,
+    urgent_count: urgent.length,
+    counts: {
+      expiring: items.filter((item) => item.status === 'expiring').length,
+      expired: items.filter((item) => item.status === 'expired').length,
+      total: items.length,
+    },
+  }
+}
+/** 顶部摘要入口发出的内容预览：与后端每日摘要一致，按食材名去重。 */
+const digestRows = computed(() => {
+  const source = reminder.value
+  if (!source) return [] as Array<{ name: string; detail: string }>
+  const seen = new Set<string>()
+  const rows: Array<{ name: string; detail: string }> = []
+  for (const item of [...source.expired, ...source.expiring]) {
+    const key = String(item.name || '').trim().toLowerCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    const days = item.days_left
+    rows.push({
+      name: item.name,
+      detail:
+        item.status === 'expired'
+          ? '已过期'
+          : days === null || days === undefined
+            ? item.status_text || '临期'
+            : `还有 ${days} 天到期`,
+    })
+  }
+  return rows
+})
+
+const kitchenImmersive = ref(false)
+const kitchenTheme = ref<'clay' | 'tech'>('clay')
+const kitchenCabinetOpen = ref(false)
+const kitchenSelectedId = ref<number | null>(null)
+const kitchenSceneReady = ref(false)
+const kitchenSceneError = ref(false)
+const kitchenStageRef = ref<InstanceType<typeof PantryKitchen3D> | null>(null)
+const kitchenHudRef = ref<HTMLElement | null>(null)
+const kitchenHudHeight = ref(104)
+let kitchenHudObserver: ResizeObserver | null = null
+const kitchenFooterRef = ref<HTMLElement | null>(null)
+const kitchenFooterHeight = ref(0)
+let kitchenFooterObserver: ResizeObserver | null = null
+const aiChefRef = ref<{
+  send: (text?: string) => Promise<void>
+  startContext: (context: Record<string, unknown>) => void
+  newChat: () => void
+} | null>(null)
+let previousBodyOverflow = ''
 const isHealthProfilePage = computed(() => route.name === 'health-profile')
 const healthTwinWebGL = ref(true)
 const healthTwinScanTick = ref(0)
 const healthTwinSelected = ref('')
 const showHealthTwin3D = computed(() => !isMobile() && healthTwinWebGL.value)
+const healthTwinComponent = computed(() => (showHealthTwin3D.value ? HealthTwin3D : HealthTwin2D))
 const loading = ref(false)
 const errorMessage = ref('')
 const items = ref<PantryItem[]>([])
@@ -40,6 +240,16 @@ const joiningFamily = ref(false)
 
 function currentFamilyInviteCode() {
   return family.value?.family.invite_code || ''
+}
+
+async function copyFamilyInviteCode() {
+  const code = currentFamilyInviteCode()
+  if (!code) {
+    ElMessage.info('加入或创建家庭后即可获得邀请码')
+    return
+  }
+  await writeClipboard(code)
+  ElMessage.success(`邀请码已复制：${code}`)
 }
 
 const INVITE_CODE_TTL_SECONDS = 15 * 60
@@ -194,8 +404,11 @@ const profileSaving = ref(false)
 const healthTip = ref('')
 const healthTipSource = ref('')
 const healthTipLoading = ref(false)
-const healthTipBody = computed(() => healthTip.value.replace(/^AI 助理已同步您的健康画像[：:]?/, '').trim())
+const healthTipBody = computed(() =>
+  translateAllergenText(healthTip.value.replace(/^AI 助理已同步您的健康画像[：:]?/, '').trim()),
+)
 let healthTipTimer: number | undefined
+let healthTipRequestId = 0
 const profileForm = reactive<{ conditions: string[]; goals: string[]; allergies: string[]; notes: string }>({
   conditions: [],
   goals: [],
@@ -223,6 +436,50 @@ const ALLERGY_PRESETS = [
   '鸡蛋',
   '麸质',
   '大豆',
+]
+
+interface HealthProfilePreset {
+  key: string
+  label: string
+  hint: string
+  conditions: string[]
+  goals: string[]
+  notes: string
+}
+
+const HEALTH_PROFILE_PRESETS: HealthProfilePreset[] = [
+  {
+    key: 'hypertension_sugar',
+    label: '高血压控糖',
+    hint: '高血压合并控糖，少盐少糖',
+    conditions: ['hypertension', 'diabetes'],
+    goals: ['low_sodium', 'low_sugar'],
+    notes: '高血压合并控糖：每日盐不超过 5g，少添加糖和精制主食，规律监测血压血糖。',
+  },
+  {
+    key: 'gout_purine',
+    label: '痛风低嘌呤',
+    hint: '低嘌呤饮食，少浓汤海鲜',
+    conditions: ['gout'],
+    goals: ['balanced'],
+    notes: '痛风/高尿酸：低嘌呤饮食，少浓汤、海鲜、动物内脏和酒精，保证每日饮水。',
+  },
+  {
+    key: 'fat_loss',
+    label: '减脂',
+    hint: '控制总能量，保证优质蛋白',
+    conditions: [],
+    goals: ['weight_loss', 'low_sugar'],
+    notes: '减脂：控制总能量，少油少糖，保证优质蛋白和蔬菜，避免油炸与含糖饮料。',
+  },
+  {
+    key: 'pregnancy',
+    label: '孕期',
+    hint: '孕期食安优先，补充优质蛋白',
+    conditions: ['pregnancy'],
+    goals: ['balanced', 'high_protein'],
+    notes: '孕期：避免生食、酒精和高汞鱼类，注意叶酸、铁和优质蛋白补充。',
+  },
 ]
 
 const VALID_ENGLISH_ALLERGENS = new Set([
@@ -336,6 +593,55 @@ const isProfileDirty = computed(
 function profileOptionLabel(kind: 'conditions' | 'goals', key: string) {
   const options = profile.value?.options?.[kind] || []
   return options.find((item) => item.value === key)?.label || conditionLabel(key)
+}
+
+const hpSummaryTags = computed(() =>
+  [
+    ...profileForm.conditions.map((key) => ({
+      key: `condition-${key}`,
+      label: profileOptionLabel('conditions', key),
+      tone: 'condition',
+    })),
+    ...profileForm.goals.map((key) => ({
+      key: `goal-${key}`,
+      label: profileOptionLabel('goals', key),
+      tone: 'goal',
+    })),
+    ...profileForm.allergies.map((label) => ({
+      key: `allergy-${label}`,
+      label,
+      tone: 'allergy',
+    })),
+  ],
+)
+const hpSummaryVisible = computed(() => hpSummaryTags.value.slice(0, 3))
+const hpSummaryMore = computed(() => Math.max(0, hpSummaryTags.value.length - 3))
+const hpLiveModel = computed(() =>
+  buildHealthTwinModel({
+    conditions: profileForm.conditions,
+    goals: profileForm.goals,
+    allergies: profileForm.allergies,
+    notes: profileForm.notes,
+  }),
+)
+const hpActivePreset = computed(() =>
+  HEALTH_PROFILE_PRESETS.find((preset) => {
+    const conditionsMatch =
+      preset.conditions.length === profileForm.conditions.length &&
+      preset.conditions.every((value) => profileForm.conditions.includes(value))
+    const goalsMatch =
+      preset.goals.length === profileForm.goals.length &&
+      preset.goals.every((value) => profileForm.goals.includes(value))
+    return conditionsMatch && goalsMatch
+  })?.key || '',
+)
+
+function applyProfilePreset(preset: HealthProfilePreset) {
+  profileForm.conditions = [...preset.conditions]
+  profileForm.goals = [...preset.goals]
+  profileForm.notes = preset.notes
+  allergyDraft.value = ''
+  ElMessage.success(`已应用「${preset.label}」快捷预设，评分与营养结构已实时更新`)
 }
 
 function joinWithAnd(items: string[]) {
@@ -493,7 +799,8 @@ function addAllergy(showError = true) {
   }
 
   values.forEach((value) => {
-    if (!profileForm.allergies.includes(value)) profileForm.allergies.push(value)
+    const name = normalizeAllergenName(value)
+    if (name && !profileForm.allergies.includes(name)) profileForm.allergies.push(name)
   })
   allergyDraft.value = ''
   return true
@@ -554,6 +861,35 @@ function handleHealthTwinSelect(payload: { label: string }) {
   healthTwinSelected.value = payload.label
 }
 
+function handleHealthTwinAsk(prompt: string) {
+  if (!prompt) return
+  try {
+    sessionStorage.setItem('fsai_health_ai_prompt', prompt)
+  } catch {
+    /* sessionStorage 不可用时仅跳转 */
+  }
+  void router.push({ name: 'pantry', query: { tab: 'assistant' } })
+}
+
+function goHealthTwinPlan() {
+  void router.push({ name: 'pantry', query: { tab: 'plan' } })
+}
+
+function consumePendingHealthAiPrompt() {
+  if (typeof sessionStorage === 'undefined') return
+  let prompt = ''
+  try {
+    prompt = sessionStorage.getItem('fsai_health_ai_prompt') || ''
+    if (prompt) sessionStorage.removeItem('fsai_health_ai_prompt')
+  } catch {
+    prompt = ''
+  }
+  if (!prompt) return
+  window.setTimeout(() => {
+    void askAi(prompt)
+  }, 320)
+}
+
 function detectHealthTwinWebGL() {
   try {
     const canvas = document.createElement('canvas')
@@ -566,29 +902,56 @@ function detectHealthTwinWebGL() {
 const planOptions = reactive({ meals: 3, max_minutes: 30, servings: 2, budget: 30, preference: '' })
 const planBudgetText = computed(() => (planOptions.budget ? `单餐预算 ¥${planOptions.budget} 内` : '不限预算'))
 
-const weather = reactive({
-  city: '北京',
-  adcode: '110000',
-  emoji: '🌧️',
-  temperature: 12,
-  description: '小雨',
-  condition: 'rain',
-  severe: true,
-})
+const weatherStore = useWeatherStore()
+// 与首页 / 食材管家共用同一个全局天气源，健康画像页即使不渲染 WeatherWidget 也能拿到当前位置天气。
+const weather = reactive<SystemWeather>({ ...weatherStore.current })
+watch(
+  () => weatherStore.current,
+  (next) => {
+    Object.assign(weather, next)
+  },
+  { deep: true, immediate: true },
+)
 
 const weatherLoading = ref(false)
 
-function applyWeather(data: {
-  city: string
-  adcode: string
-  emoji: string
-  temperature: number
-  description: string
-  condition: string
-  severe: boolean
-}) {
-  Object.assign(weather, data)
-}
+/** 3D 场景的天气展示类型不接收 null；未取到温度时按缺省处理，不影响食谱生成。 */
+const kitchenWeatherProp = computed(() => ({
+  ...weather,
+  temperature: weather.temperature ?? undefined,
+}))
+
+// 健康驾驶舱顶部与底部统一使用全局天气源；进入健康画像时再尝试浏览器精确定位，
+// 避免沿用首页缓存城市或写死城市，确保“地区 + 天气”跟随当前所在地。
+const healthTwinWeather = computed(() => ({
+  city: weather.city || '当前位置',
+  temperature: weather.temperature,
+  description: weather.description || '天气平稳',
+  condition: weather.condition || '',
+  severe: weather.severe,
+  emoji: weather.emoji,
+}))
+
+let healthLocationRequested = false
+watch(
+  isHealthProfilePage,
+  (active) => {
+    if (!active || healthLocationRequested) return
+    healthLocationRequested = true
+    // 先让全局天气源给出缓存/IP 结果，再请求浏览器精确定位；避免页面空白等待授权。
+    void Promise.resolve(weatherStore.ensureLoaded()).finally(() => {
+      if (isHealthProfilePage.value) void weatherStore.locate()
+    })
+  },
+  { immediate: true },
+)
+
+const healthTwinInventory = computed(() => ({
+  total: items.value.length,
+  expiring: items.value.filter((item) => item.status === 'expiring').length,
+  expired: items.value.filter((item) => item.status === 'expired').length,
+  urgent: items.value.filter((item) => item.status === 'expiring' || item.status === 'expired').map((item) => item.name),
+}))
 
 const isFatLossMode = computed(
   () =>
@@ -624,11 +987,123 @@ const tableRef = ref<{ clearSelection: () => void } | null>(null)
 const batchDeleting = ref(false)
 const cookingOpen = ref(false)
 const cookingContext = ref<{ plan: RecipePlan; meal: RecipeMeal; index: number } | null>(null)
+const kitchenCookTick = ref(0)
+const kitchenCelebrateTick = ref(0)
+const kitchenCookMealIndex = ref(0)
+const kitchenCookIngredients = ref<string[]>([])
+const itemRecipeLoadingId = ref<number | null>(null)
+const recipeBookOpen = ref(false)
+const recipeBookPage = ref(0)
+const recipeBookAdding = ref(false)
+const recipeBookPlanTick = ref(0)
+/** 菜谱书现在是居中的模态层，关闭时要把打开前的右侧标签与抽屉状态原样还回去。 */
+const recipeBookReturnTab = ref<KitchenTab | null>(null)
+const recipeBookReturnDrawer = ref(false)
+const restoringRecipeBookView = ref(false)
+/** 自己写入 URL 时，避免 route watcher 又把抽屉强行打开。 */
+let pendingTabQuery: KitchenTab | null = null
+const shoppingExtras = ref<string[]>([])
+
+const kitchenProfile = computed(() => ({
+  conditions: profileForm.conditions,
+  goals: profileForm.goals,
+  allergies: normalizeAllergyList(profileForm.allergies),
+  notes: profileForm.notes,
+  conditionLabels: profile.value?.condition_labels || [],
+  goalLabels: profile.value?.goal_labels || [],
+}))
+
+const recipeBookPages = computed<RecipeBookPage[]>(() => buildRecipeBookPages(plan.value))
+// 即使还没有生成方案，也让 3D 菜谱书保留 1 页封面，避免场景里书页计数为 0。
+const recipeBookPageCount = computed(() => Math.max(1, recipeBookPages.value.length))
+const recipeBookCurrentPage = computed<RecipeBookPage | null>(() => {
+  if (!recipeBookPageCount.value) return null
+  const index = Math.min(Math.max(0, recipeBookPage.value), recipeBookPageCount.value - 1)
+  return recipeBookPages.value[index] || null
+})
+const recipeBookPageTitle = computed(() => recipeBookCurrentPage.value?.title || '智膳家庭菜谱')
+const recipeBookPageSubtitle = computed(() => recipeBookCurrentPage.value?.subtitle || '')
+const recipeBookPageLines = computed(() => buildRecipeBookPageLines(recipeBookCurrentPage.value))
+const recipeBookFallback = computed(() => isMobile() || kitchenSceneError.value)
+
+const KITCHEN_TAB_KEYS: KitchenTab[] = ['ai', 'inventory', 'plan', 'shopping', 'favorites']
+
+function kitchenTabFromQuery(value: unknown): KitchenTab | null {
+  const raw = String(value || '')
+  const wanted = raw === 'assistant' ? 'ai' : raw
+  return KITCHEN_TAB_KEYS.includes(wanted as KitchenTab) ? (wanted as KitchenTab) : null
+}
+
+/** 右侧标签是唯一入口：点击/程序切换都会把 ?tab= 写回地址栏。 */
+function syncPantryTabQuery(tab: KitchenTab) {
+  if (typeof window === 'undefined') return
+  if (String(route.query.tab || '') === tab) return
+  pendingTabQuery = tab
+  void router
+    .replace({ path: route.path, query: { ...route.query, tab }, hash: route.hash })
+    .catch(() => {
+      if (pendingTabQuery === tab) pendingTabQuery = null
+    })
+}
+
+watch(
+  () => plan.value?.meals?.length || 0,
+  (mealCount) => {
+    // 没有方案时菜谱书仍可打开：默认落在「菜谱库」，方便先选菜再加入今日排餐。
+    if (!mealCount) recipeBookPage.value = 0
+  },
+)
+
+const kitchenSelectedItem = computed(
+  () => items.value.find((item) => item.id === kitchenSelectedId.value) || null,
+)
+
+/** 详情标题示例：葱 · 1把 · 还有5天到期；数量/状态不截断。 */
+function kitchenDetailStatusText(item: PantryItem): string {
+  if (item.status === 'expired') return '已过期'
+  if (item.days_left === 0) return '今天到期'
+  if (item.days_left !== null && item.days_left !== undefined) return `还有${item.days_left}天到期`
+  return item.status_text || '未设置保质期'
+}
+
+const kitchenDetailTitle = computed(() => {
+  const item = kitchenSelectedItem.value
+  if (!item) return ''
+  return `${item.name} · ${item.quantity}${item.unit} · ${kitchenDetailStatusText(item)}`
+})
+
+function kitchenDetailRemainingText(item: PantryItem): string {
+  if (item.days_left === null || item.days_left === undefined) return '未设置'
+  if (item.days_left < 0) return `已过期 ${Math.abs(item.days_left)} 天`
+  if (item.days_left === 0) return '今天到期'
+  return `${item.days_left} 天`
+}
+
+const aiKitchenContext = computed(() => ({
+  weather: {
+    city: weather.city,
+    condition: weather.condition,
+    temperature: weather.temperature,
+    description: weather.description,
+  },
+  inventory: {
+    total: stats.value.total,
+    expiring: stats.value.expiring,
+    expired: stats.value.expired,
+  },
+  profile: {
+    labels: [
+      ...(profile.value?.condition_labels || []),
+      ...normalizeAllergyList(profile.value?.allergies),
+    ],
+    goals: profile.value?.goal_labels || [],
+  },
+}))
 
 const stats = computed(() => ({
   total: items.value.length,
-  expiring: reminder.value?.counts.expiring || 0,
-  expired: reminder.value?.counts.expired || 0,
+  expiring: items.value.filter((item) => item.status === 'expiring').length,
+  expired: items.value.filter((item) => item.status === 'expired').length,
 }))
 
 const statusType = (status: string) => {
@@ -638,19 +1113,95 @@ const statusType = (status: string) => {
   return 'info'
 }
 
+/**
+ * 临期推荐的菜名常带食材名（如「鸡胸肉快煮」「清炒西兰花」），
+ * 直接和食材名并排会出现「鸡胸肉 · 鸡胸肉快煮」的重复。
+ * 这里只提炼做法，统一显示为「建议做法：快煮 / 清炒」。
+ */
+function rescueActionText(item: PantryItem): string {
+  const recipe = String(item.rescue?.recipe_name || '').trim()
+  const name = String(item.name || '').trim()
+  if (!recipe) return '优先消耗'
+  if (recipe.startsWith('清炒')) return '清炒'
+  if (recipe.startsWith('快煮')) return '快煮'
+  if (recipe.startsWith('红烧')) return '红烧'
+  if (recipe.startsWith('蒜蓉')) return '蒜蓉'
+  if (recipe.startsWith('凉拌')) return '凉拌'
+  if (name && recipe.endsWith(name)) {
+    const action = recipe.slice(0, -name.length).replace(/[·・\s]/g, '')
+    return action || '优先消耗'
+  }
+  if (name && recipe.startsWith(name)) {
+    const action = recipe.slice(name.length).replace(/^[·・\s]+/, '')
+    return action || '优先消耗'
+  }
+  return recipe
+}
+
 const profileSummary = computed(() => {
-  const labels = [...(profile.value?.condition_labels || []), ...(profile.value?.allergies || [])]
+  const labels = [...(profile.value?.condition_labels || []), ...normalizeAllergyList(profile.value?.allergies)]
   return labels.length ? labels.join(' · ') : '未设置'
 })
+
+const hudProfileTags = computed(() => {
+  const tags: Array<{ text: string; tone: 'allergy' | 'condition' | 'goal' }> = []
+  const seen = new Set<string>()
+  const push = (label: string | null | undefined, tone: 'allergy' | 'condition' | 'goal') => {
+    const text = String(label || '').trim()
+    if (!text || seen.has(text)) return
+    seen.add(text)
+    tags.push({ text, tone })
+  }
+  // 过敏原是安全信息，优先展示；其次是慢病标签和健康目标。顶部只取前 3 个，其余进「+N」。
+  for (const label of normalizeAllergyList(profile.value?.allergies)) {
+    push(label.includes('过敏') ? label : `${label}过敏`, 'allergy')
+  }
+  for (const label of profile.value?.condition_labels || []) push(label, 'condition')
+  for (const label of profile.value?.goal_labels || []) push(label, 'goal')
+  return tags
+})
+
+/** 顶部只露出 3 个核心标签，其余折叠到「+N」并跳转健康画像。 */
+const hudProfileVisible = computed(() => hudProfileTags.value.slice(0, 3))
+const hudProfileMoreCount = computed(() => Math.max(0, hudProfileTags.value.length - 3))
+
+/**
+ * 临期提醒统一取合并后的提醒数据；顶部只放 2 个紧凑胶囊，
+ * 其余全部收进「+N」并跳转库存表，避免窄屏把最右侧提醒直接裁掉。
+ */
+const kitchenReminderPills = computed(() => {
+  const source = reminder.value
+  if (!source) return [] as PantryItem[]
+  const statusRank: Record<string, number> = { expired: 0, expiring: 1 }
+  return [...(source.expired || []), ...(source.expiring || [])]
+    .sort((a, b) => {
+      const rankDiff = (statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9)
+      if (rankDiff) return rankDiff
+      return Number(a.days_left ?? 999) - Number(b.days_left ?? 999)
+    })
+    .slice(0, 2)
+})
+
+const kitchenReminderTotal = computed(() => {
+  const source = reminder.value
+  if (!source) return 0
+  return (source.expired?.length || 0) + (source.expiring?.length || 0)
+})
+
+const kitchenReminderMore = computed(() => Math.max(0, kitchenReminderTotal.value - kitchenReminderPills.value.length))
+
 
 async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
     const data = await pantryApi.list({ status: filters.status, query: filters.query.trim() })
-    items.value = data.items
+    const merged = mergeDuplicateStock(data.items)
+    items.value = merged.items
+    mergedItemGroups.clear()
+    merged.groups.forEach((ids, primaryId) => mergedItemGroups.set(primaryId, ids))
     categories.value = data.categories
-    reminder.value = data.reminder
+    reminder.value = mergeReminder(data.reminder, merged.items)
   } catch (error) {
     errorMessage.value = (error as ApiError).message || '加载库存失败'
   } finally {
@@ -927,10 +1478,11 @@ async function removeMember(memberId: number, name: string) {
 async function loadProfile() {
   try {
     const data = await pantryApi.profile()
-    profile.value = data
+    const allergies = normalizeAllergyList(data.allergies)
+    profile.value = { ...data, allergies }
     profileForm.conditions = data.conditions
     profileForm.goals = data.goals
-    profileForm.allergies = data.allergies
+    profileForm.allergies = allergies
     profileForm.notes = data.notes
     markProfileSaved()
   } catch (error) {
@@ -1028,7 +1580,17 @@ async function saveItem() {
   try {
     const payload = { ...form, name: form.name.trim() }
     if (editing.value) {
-      await pantryApi.update(editing.value.id, payload)
+      const editingId = editing.value.id
+      const duplicateIds = (mergedItemGroups.get(editingId) || []).filter((id) => id !== editingId)
+      await pantryApi.update(editingId, payload)
+      // 合并后的数量已经写回主记录，顺手清理被合并的旧记录，避免刷新后又重复出现。
+      if (duplicateIds.length) {
+        try {
+          await pantryApi.removeMany(duplicateIds)
+        } catch {
+          /* 清理失败不阻塞保存，下一次加载仍会按名称合并展示 */
+        }
+      }
       ElMessage.success('食材已更新')
     } else {
       await pantryApi.create(payload)
@@ -1060,7 +1622,10 @@ async function removeSelectedItems() {
   }
   batchDeleting.value = true
   try {
-    const result = await pantryApi.removeMany(selectedIds.value)
+    const targetIds = Array.from(
+      new Set(selectedIds.value.flatMap((id) => mergedItemGroups.get(id) || [id])),
+    )
+    const result = await pantryApi.removeMany(targetIds)
     ElMessage.success(`已删除 ${result.deleted} 项食材`)
     selectedIds.value = []
     tableRef.value?.clearSelection()
@@ -1084,11 +1649,12 @@ async function removeItem(item: PantryItem) {
   }
 
   try {
-    await pantryApi.remove(item.id)
+    const targetIds = mergedItemGroups.get(item.id) || [item.id]
+    if (targetIds.length > 1) await pantryApi.removeMany(targetIds)
+    else await pantryApi.remove(item.id)
 
     // 成功删除后立即更新本地列表，统计数字同步减少
     items.value = items.value.filter((entry) => entry.id !== item.id)
-    selectedIds.value = selectedIds.value.filter((id) => id !== item.id)
     if (editing.value?.id === item.id) {
       dialogOpen.value = false
       editing.value = null
@@ -1125,6 +1691,8 @@ function scheduleHealthTip() {
   const hasProfile =
     profileForm.conditions.length || profileForm.goals.length || profileForm.allergies.length || profileForm.notes.trim()
   if (!hasProfile) {
+    healthTipRequestId += 1
+    healthTipLoading.value = false
     healthTip.value = ''
     healthTipSource.value = ''
     return
@@ -1133,6 +1701,7 @@ function scheduleHealthTip() {
 }
 
 async function refreshHealthTip() {
+  const requestId = ++healthTipRequestId
   healthTipLoading.value = true
   try {
     const result = await pantryApi.healthTip({
@@ -1141,14 +1710,20 @@ async function refreshHealthTip() {
       allergies: profileForm.allergies,
       notes: profileForm.notes,
     } as { conditions: string[]; goals: string[]; allergies: string[]; notes: string })
+    // 只采用最后一次请求的结果，避免快速连续勾选/取消时旧响应覆盖新画像。
+    if (requestId !== healthTipRequestId) return
     healthTip.value = result.tip
     healthTipSource.value = result.source
   } catch {
+    if (requestId !== healthTipRequestId) return
     healthTip.value = ''
   } finally {
-    healthTipLoading.value = false
+    if (requestId === healthTipRequestId) healthTipLoading.value = false
   }
 }
+
+// 健康画像任何勾选/输入变化时刷新 RAG 膳食建议，并同步到底部 AI 洞察。
+watch(profileForm, () => scheduleHealthTip(), { deep: true })
 
 async function saveProfile() {
   if (!addAllergy()) return
@@ -1160,7 +1735,9 @@ async function saveProfile() {
       allergies: profileForm.allergies,
       notes: profileForm.notes,
     })
-    profile.value = { ...data.profile, options: profile.value?.options }
+    const savedAllergies = normalizeAllergyList(data.profile.allergies)
+    profile.value = { ...data.profile, allergies: savedAllergies, options: profile.value?.options }
+    profileForm.allergies = savedAllergies
     markProfileSaved()
     await refreshHealthTip()
     ElMessage.success('保存成功')
@@ -1195,11 +1772,236 @@ function applyBestPlan(candidate: RecipePlan) {
     : latestUsablePlan() || candidate
 }
 
-async function generatePlan() {
-  if (weatherLoading.value) {
-    ElMessage.info('天气信息更新中，请稍候再生成')
+function clampRecipeBookPage(index: number, count = recipeBookPageCount.value) {
+  if (!count) return 0
+  return Math.min(Math.max(0, Math.round(Number(index) || 0)), count - 1)
+}
+
+function scrollPlanMealIntoView(index: number) {
+  if (typeof document === 'undefined') return
+  const row = document.querySelector(`[data-recipe-meal-index="${index}"]`)
+  if (row instanceof HTMLElement) {
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+}
+
+function syncRecipeBookPlanPanel(page: number) {
+  const current = plan.value
+  if (!current?.meals?.length) return
+  const mealIndex = Number(page) - 1
+  if (mealIndex < 0 || mealIndex >= current.meals.length) return
+  // 只同步排餐面板的展开项，不再偷偷把右侧标签切去“食谱规划”。
+  // 书打开时右侧抽屉隐藏，关闭后由 openRecipeBook 的快照恢复原标签。
+  expandedMealKeys.value = new Set([mealDetailKey(current, mealIndex)])
+  void nextTick(() => scrollPlanMealIntoView(mealIndex))
+}
+
+function clearRecipeBookReturn() {
+  recipeBookReturnTab.value = null
+  recipeBookReturnDrawer.value = false
+}
+
+/** 书里选了会打开右侧抽屉/灶台的明确动作：不恢复旧标签，避免把 AI 答案或灶台挡住。 */
+function dismissRecipeBook() {
+  recipeBookOpen.value = false
+  clearRecipeBookReturn()
+}
+
+function openRecipeBook(page = recipeBookPage.value) {
+  // 没有方案也允许翻开：书里默认进入菜谱库，不再把用户挡在“点击生成今日食谱”提示上。
+  const target = clampRecipeBookPage(page)
+  if (!recipeBookOpen.value) {
+    recipeBookReturnTab.value = activeTab.value
+    recipeBookReturnDrawer.value = drawerOpen.value
+  }
+  recipeBookPage.value = target
+  recipeBookOpen.value = true
+  // 模态书、抽屉、食材详情互斥：书打开时收起其余浮层，关闭后再按快照恢复。
+  kitchenSelectedId.value = null
+  drawerOpen.value = false
+  if (plan.value?.meals?.length) syncRecipeBookPlanPanel(target)
+}
+
+function closeRecipeBook() {
+  if (!recipeBookOpen.value) return
+  recipeBookOpen.value = false
+  const returnTab = recipeBookReturnTab.value || activeTab.value
+  const returnDrawer = recipeBookReturnDrawer.value
+  clearRecipeBookReturn()
+  // activeTab watcher 会同步 URL 并尝试重新打开抽屉；恢复期间先让它安静。
+  restoringRecipeBookView.value = true
+  if (activeTab.value !== returnTab) activeTab.value = returnTab
+  void nextTick(() => {
+    drawerOpen.value = returnDrawer
+    restoringRecipeBookView.value = false
+  })
+}
+
+function handleRecipeBookVisibility(open: boolean) {
+  if (!open) closeRecipeBook()
+}
+
+function toggleRecipeBookFromScene() {
+  if (recipeBookOpen.value) closeRecipeBook()
+  else openRecipeBook(recipeBookPage.value)
+}
+
+function handleRecipeBookPage(page: number) {
+  recipeBookPage.value = clampRecipeBookPage(page)
+}
+
+function handleRecipeBookLocate(payload: {
+  ingredient: { name: string }
+  fridgeItem: PantryItem
+  meal: RecipeMeal
+  mealIndex: number
+}) {
+  dismissRecipeBook()
+  kitchenSelectedId.value = payload.fridgeItem.id
+  kitchenCabinetOpen.value = true
+  if (isMobile()) drawerOpen.value = false
+  ElMessage.success(`已在冰箱中定位到「${payload.fridgeItem.name}」`)
+}
+
+function handleRecipeBookAsk(meal: RecipeMeal, _mealIndex: number, ingredient: RecipeIngredient | null) {
+  // 菜谱库里的菜可能还没有进入任何方案；此时用当前健康画像补一个查询上下文，
+  // 让 AI 厨师仍然能按过敏原/慢病/减脂目标回答。
+  // 模态书会盖住右侧抽屉，所以先合书，再打开 AI 抽屉并发送问题。
+  dismissRecipeBook()
+  const contextPlan =
+    plan.value ||
+    ({
+      profile: {
+        conditions: profileForm.conditions,
+        goals: profileForm.goals,
+        allergies: normalizeAllergyList(profileForm.allergies),
+        notes: profileForm.notes,
+        condition_labels: profile.value?.condition_labels || [],
+        goal_labels: profile.value?.goal_labels || [],
+      },
+    } as unknown as RecipePlan)
+  void askAi(buildRecipeAskPrompt(contextPlan, meal, ingredient))
+}
+
+function startLibraryCooking(meal: RecipeMeal) {
+  // 菜谱库的“开始烹饪”不需要先加入排餐：合上书、收起抽屉，让 3D 厨师直接开火，
+  // 并把这道菜的主料名传给场景，匹配冰箱库存后飞向锅边。
+  dismissRecipeBook()
+  drawerOpen.value = false
+  kitchenCookIngredients.value = (meal.main_ingredients?.length ? meal.main_ingredients : meal.ingredients || [])
+    .map((item) => String(item?.name || '').trim())
+    .filter(Boolean)
+  kitchenCookMealIndex.value = -1
+  const added = addMealMissingToShopping(meal)
+  if (added) ElMessage.info(`缺料已自动加入购物清单（${added} 项）`)
+  kitchenCookTick.value += 1
+}
+
+function handleRecipeBookStartCook(meal: RecipeMeal, mealIndex: number) {
+  if (mealIndex < 0) {
+    startLibraryCooking(meal)
     return
   }
+  const current = plan.value
+  if (!current) return
+  // 从菜谱书里点“开始烹饪”：合上书，让 3D 灶台和步骤抽屉成为唯一主面板。
+  startCooking(current, meal, mealIndex)
+}
+
+function syncMealMissingToShopping(planData: RecipePlan, meal: RecipeMeal): number {
+  const current = plan.value || planData
+  if (!current) return 0
+  const existingNames = new Set(
+    (current.shopping_list || []).map((label) => baseShoppingName(parseShoppingRow(label).name) || parseShoppingRow(label).name),
+  )
+  const additions: string[] = []
+  for (const item of meal.missing || []) {
+    if (!item?.name || isWaterName(item.name)) continue
+    const name = baseShoppingName(item.name) || item.name
+    if (existingNames.has(name)) continue
+    existingNames.add(name)
+    additions.push(`${item.name} ${item.amount || ''}`.trim())
+  }
+  if (additions.length) {
+    current.shopping_list = [...(current.shopping_list || []), ...additions]
+  }
+  return additions.length
+}
+
+function addMealMissingToShopping(meal: RecipeMeal): number {
+  const current = plan.value
+  if (current) return syncMealMissingToShopping(current, meal)
+  const existingNames = new Set(
+    shoppingExtras.value.map((label) => baseShoppingName(parseShoppingRow(label).name) || parseShoppingRow(label).name),
+  )
+  const additions: string[] = []
+  for (const item of meal.missing || []) {
+    if (!item?.name || isWaterName(item.name)) continue
+    const name = baseShoppingName(item.name) || item.name
+    if (existingNames.has(name)) continue
+    existingNames.add(name)
+    additions.push(`${item.name} ${item.amount || ''}`.trim())
+  }
+  if (additions.length) shoppingExtras.value = [...shoppingExtras.value, ...additions]
+  return additions.length
+}
+
+function handleRecipeBookAddShopping(meal: RecipeMeal) {
+  const hadMissing = (meal.missing || []).some((item) => item?.name && !isWaterName(item.name))
+  const added = addMealMissingToShopping(meal)
+  if (added) ElMessage.success(`已把 ${added} 项缺料加入购物清单`)
+  else if (!hadMissing) ElMessage.info('这道菜的主料库存已齐，无需采购')
+  else ElMessage.info('缺料已在购物清单中')
+}
+
+async function handleRecipeBookAddToPlan(payload: { recipe: RecipeSeed; meal: RecipeMeal; slot: string }) {
+  if (recipeBookAdding.value) return
+  recipeBookAdding.value = true
+  try {
+    const result = await pantryApi.addDishToPlan({
+      plan_id: plan.value?.plan_id || 0,
+      name: payload.recipe.name,
+      meal_type: payload.slot,
+      ingredients: payload.meal.ingredients.map((item) => ({ name: item.name, amount: item.amount || '适量' })),
+      steps: payload.recipe.steps,
+      nutrition: {
+        energy_kcal: payload.meal.nutrition?.energy_kcal ?? payload.recipe.calories,
+        protein_g: payload.meal.nutrition?.protein_g ?? payload.recipe.protein_g,
+        fat_g: payload.meal.nutrition?.fat_g ?? payload.recipe.fat_g,
+        carbs_g: payload.meal.nutrition?.carbs_g ?? payload.recipe.carbs_g,
+        sodium_mg: payload.meal.nutrition?.sodium_mg ?? 0,
+        sugar_g: payload.meal.nutrition?.sugar_g ?? 0,
+      },
+      suitability: payload.meal.suitability,
+      tips: payload.recipe.healthTip,
+      allergens: payload.recipe.allergens,
+      icon: payload.recipe.icon,
+      purine: payload.recipe.purine,
+    })
+    const nextPlan = result as RecipePlan
+    plan.value = nextPlan
+    recipeBookPlanTick.value += 1
+    completedMeals.value = new Set(
+      [...completedMeals.value].filter((key) => {
+        if (typeof result.meal_index !== 'number') return true
+        return key !== mealDoneKey(nextPlan, result.meal_index)
+      }),
+    )
+    if (typeof result.meal_index === 'number') {
+      expandedMealKeys.value = new Set([mealDetailKey(nextPlan, result.meal_index)])
+      syncRecipeBookPlanPanel(result.meal_index + 1)
+      recipeBookPage.value = clampRecipeBookPage(result.meal_index + 1)
+    }
+    await loadHistory()
+    ElMessage.success(result.message || `已加入今日${payload.slot}：${payload.recipe.name}`)
+  } catch (error) {
+    ElMessage.error((error as ApiError).message || '加入今日排餐失败')
+  } finally {
+    recipeBookAdding.value = false
+  }
+}
+
+async function generatePlan() {
   if (!hasHealthProfile.value) {
     try {
       await ElMessageBox.confirm(
@@ -1226,17 +2028,30 @@ async function generatePlan() {
       weather: {
         city: weather.city,
         condition: weather.condition,
-        temperature: weather.temperature,
+        temperature: weather.temperature ?? undefined,
         description: weather.description,
       },
       preference: planOptions.preference.trim(),
     })
 
-    activeTab.value = 'plan'
     await loadHistory()
     applyBestPlan(generated)
+    // 生成方案只翻开书确认，不触发灶台烹饪；厨师只有在用户点“开始烹饪”时才转身开火。
+    openRecipeBook(0)
+    await nextTick()
+    kitchenCelebrateTick.value += 1
   } catch (error) {
-    planError.value = (error as ApiError).message || '生成失败，请稍后重试'
+    const fallback = latestUsablePlan()
+    if (fallback) {
+      plan.value = fallback
+      openRecipeBook(0)
+      await nextTick()
+      kitchenCelebrateTick.value += 1
+      ElMessage.warning('实时配餐失败，已载入最近一次可用食谱')
+    } else {
+      planError.value = (error as ApiError).message || '生成失败，请稍后重试'
+      ElMessage.error(planError.value)
+    }
   } finally {
     planning.value = false
   }
@@ -1254,6 +2069,7 @@ function openHistory(item: RecipeHistoryItem) {
   completedMeals.value = new Set()
   plan.value = item.result
   activeTab.value = 'plan'
+  drawerOpen.value = true
 }
 
 function conditionLabel(key: string) {
@@ -1300,6 +2116,7 @@ function useRescuePlan() {
     plan.value = rescuePlan.value
     rescueOpen.value = false
     activeTab.value = 'plan'
+    drawerOpen.value = true
   }
 }
 
@@ -1416,9 +2233,18 @@ async function toggleFavorite(meal: RecipeMeal) {
   }
 }
 
-function askAssistant(meal: RecipeMeal) {
+async function askAssistant(meal: RecipeMeal) {
   const context = { ...meal, title: meal.name }
-  router.push({ name: 'assistant', query: { context: JSON.stringify(context) } })
+  openDrawer('ai')
+  await nextTick()
+  for (let attempt = 0; attempt < 15 && !aiChefRef.value; attempt += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 100))
+  }
+  if (!aiChefRef.value) {
+    ElMessage.warning('AI 厨师还在准备中，请稍后再试')
+    return
+  }
+  aiChefRef.value.startContext(context as unknown as Record<string, unknown>)
 }
 
 function fillShoppingRows(labels: string[], source: { id: number; name: string } | null = null) {
@@ -1456,10 +2282,21 @@ function fillShoppingRows(labels: string[], source: { id: number; name: string }
   shoppingOpen.value = true
 }
 
+/** 底部「一键生成购物清单」：有方案/收藏缺料时汇总全部缺料，否则提示先配餐。 */
+function oneClickShopping() {
+  if (!plan.value?.meals?.length && !shoppingExtras.value.length) {
+    ElMessage.info('先生成今日食谱，再一键汇总购物清单')
+    openDrawer('plan')
+    return
+  }
+  // 主操作先落到右侧「购物清单」抽屉，保持顶部 HUD 与 3D 厨房可见；
+  // 需要选规格、加购调料时，再从抽屉里的“完整清单”打开采购弹窗。
+  openDrawer('shopping')
+}
+
 function openShoppingList() {
-  if (!plan.value) return
-  const labels = [...plan.value.shopping_list]
-  for (const meal of plan.value.meals) {
+  const labels = [...(plan.value?.shopping_list || []), ...shoppingExtras.value]
+  for (const meal of plan.value?.meals || []) {
     for (const item of meal.missing || []) {
       labels.push(`${item.name} ${item.amount}（${meal.name}）`)
     }
@@ -1476,6 +2313,36 @@ async function openFavoriteShopping(favoriteId: number, fallbackName = '') {
   } catch (error) {
     ElMessage.error((error as ApiError).message || '读取收藏缺料失败')
   }
+}
+
+function currentEnterpriseItems(): string[] {
+  const names = [
+    ...shoppingFreshRows.value.map((item) => item.name),
+    ...shoppingStaples.value.map((item) => item.name),
+    ...planShoppingGroups.value.fresh.map((item) => item.name),
+    ...planShoppingGroups.value.staples,
+  ]
+    .map((name) => baseShoppingName(String(name || '').trim()) || String(name || '').trim())
+    .filter((name) => name && !isWaterName(name))
+  return [...new Set(names)].slice(0, 12)
+}
+
+/** 购物清单 / 缺料提醒 → 企业版门店要货，带入当前缺料与默认门店。 */
+function goEnterpriseSupply() {
+  const items = currentEnterpriseItems()
+  const from = route.fullPath || '/'
+  try {
+    sessionStorage.setItem('fsai_supply_return', from)
+  } catch {
+    /* ignore */
+  }
+  const query: Record<string, string> = {
+    view: 'store',
+    store: '1',
+    from,
+  }
+  if (items.length) query.items = items.join(',')
+  void router.push({ name: 'supply', query })
 }
 
 function addStaplesToCart() {
@@ -1609,6 +2476,7 @@ async function removeMeal(planData: RecipePlan, index: number) {
   try {
     const result = await pantryApi.removeMeal(planData.plan_id, index)
     completedMeals.value = new Set()
+    clearCompletedMeals(planData)
     if (result.deleted_plan) {
       plan.value = null
       activeTab.value = 'inventory'
@@ -1624,8 +2492,170 @@ async function removeMeal(planData: RecipePlan, index: number) {
 }
 
 function startCooking(planData: RecipePlan, meal: RecipeMeal, index: number) {
+  const addedToShopping = syncMealMissingToShopping(planData, meal)
   cookingContext.value = { plan: planData, meal, index }
   cookingOpen.value = true
+  kitchenSelectedId.value = null
+  // 开始烹饪时书和右侧规划抽屉都让位，只展示 3D 灶台与烹饪步骤抽屉。
+  // 否则模态书会盖住厨师，用户看不到“转身去灶台”的关键动作。
+  dismissRecipeBook()
+  drawerOpen.value = false
+  recipeBookPage.value = clampRecipeBookPage(index + 1)
+  syncRecipeBookPlanPanel(index + 1)
+  kitchenCookMealIndex.value = index
+  kitchenCookIngredients.value = []
+  if (addedToShopping) {
+    ElMessage.info(`缺料已自动加入购物清单（${addedToShopping} 项）`)
+  }
+  // 不论是灶台大按钮还是餐次卡片里的“开始烹饪”，都让 3D 厨师完整走一遍引导动作。
+  kitchenCookTick.value += 1
+}
+
+function startKitchenCooking() {
+  const current = plan.value
+  if (!current?.meals?.length) {
+    generatePlan()
+    return
+  }
+  let index = current.meals.findIndex((_, mealIndex) => !isMealDone(current, mealIndex))
+  if (index < 0) index = 0
+  const meal = current.meals[index]
+  if (!meal) return
+  startCooking(current, meal, index)
+}
+
+async function generateItemRecipe(item: PantryItem) {
+  if (itemRecipeLoadingId.value) return
+  itemRecipeLoadingId.value = item.id
+  try {
+    const generated = await pantryApi.rescue(item.id, 2)
+    applyBestPlan(generated)
+    await loadHistory()
+    // 生成后直接翻到优先消耗食谱页；不自动让厨师去灶台，灶台动作必须由“开始烹饪”触发。
+    openRecipeBook(generated.meals?.length ? 1 : 0)
+    kitchenCookMealIndex.value = 0
+    kitchenCookIngredients.value = []
+    kitchenCelebrateTick.value += 1
+    ElMessage.success(`已为「${item.name}」生成优先消耗食谱`)
+  } catch (error) {
+    ElMessage.error((error as ApiError).message || '生成优先消耗食谱失败')
+  } finally {
+    itemRecipeLoadingId.value = null
+  }
+}
+
+function goPlanTab() {
+  openDrawer('plan')
+}
+
+function openDrawer(tab: KitchenTab = 'ai') {
+  activeTab.value = tab
+  drawerOpen.value = true
+  // 抽屉和食材详情互斥，避免两个浮层同时压在 3D 场景上。
+  kitchenSelectedId.value = null
+  syncPantryTabQuery(tab)
+}
+
+function handleOpenPlanFromAi() {
+  openDrawer('plan')
+}
+
+function itemEmoji(item: PantryItem) {
+  const name = item.name || ''
+  if (/蛋/.test(name)) return '🥚'
+  if (/奶|酸奶|奶酪/.test(name)) return '🥛'
+  if (/鸡|鸭|鹅|肉|排骨|牛|羊/.test(name)) return '🍖'
+  if (/鱼|虾|蟹|贝|海鲜/.test(name)) return '🦐'
+  if (/菜|芹|菠菜|生菜|白菜|西兰花|番茄|西红柿|黄瓜|茄|椒/.test(name)) return '🥬'
+  if (/菇|菌/.test(name)) return '🍄'
+  if (/果|苹果|香蕉|梨|橙|葡萄|莓|西瓜/.test(name)) return '🍎'
+  if (/米|面|饭|馒头|面包/.test(name)) return '🍚'
+  return '🧺'
+}
+
+/** 关闭食材详情，并在没有抽屉/菜谱遮挡时把 3D 镜头复位到默认视角。 */
+function closeKitchenDetail(restoreView = true) {
+  kitchenSelectedId.value = null
+  if (restoreView && !drawerOpen.value && !recipeBookOpen.value && !kitchenImmersive.value) {
+    kitchenStageRef.value?.resetView?.()
+  }
+}
+
+/** 3D 场景点标签/食材时走这里，保证详情与抽屉不会同时出现。 */
+function handleKitchenSceneSelectedId(id: number | null) {
+  if (id === null || id === undefined) {
+    closeKitchenDetail()
+    return
+  }
+  kitchenSelectedId.value = Number(id)
+  drawerOpen.value = false
+}
+
+function selectKitchenItem(item: PantryItem) {
+  if (kitchenSelectedId.value === item.id) {
+    closeKitchenDetail()
+    return
+  }
+  kitchenSelectedId.value = item.id
+  drawerOpen.value = false
+}
+
+async function askAi(prompt: string) {
+  openDrawer('ai')
+  await nextTick()
+  for (let attempt = 0; attempt < 15 && !aiChefRef.value; attempt += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 100))
+  }
+  if (!aiChefRef.value) {
+    ElMessage.warning('AI 厨师还在准备中，请稍后再试')
+    return
+  }
+  await aiChefRef.value.send(prompt)
+}
+
+function askChefAboutItem(item: PantryItem) {
+  const expiry = item.expires_at ? `到期日是 ${formatDate(item.expires_at)}` : '还没有设置保质期'
+  const remaining = item.days_left === null
+    ? item.status_text
+    : `${item.status_text}，还剩 ${item.days_left} 天`
+  void askAi(
+    `我家的「${item.name}」现有 ${item.quantity} ${item.unit}，${remaining}，${expiry}。` +
+    '请结合当前库存、天气和我的健康画像，告诉我应该怎么优先消耗它，以及食用和搭配上的注意事项。',
+  )
+}
+
+function toggleKitchenTheme() {
+  kitchenTheme.value = kitchenTheme.value === 'clay' ? 'tech' : 'clay'
+}
+
+function resetKitchenView() {
+  kitchenStageRef.value?.resetView?.()
+  ElMessage.success('视角已重置')
+}
+
+function enterImmersive() {
+  kitchenImmersive.value = true
+}
+
+function exitImmersive() {
+  kitchenImmersive.value = false
+  // 退出沉浸 / 全屏后回到室内默认机位，避免停留在旋转或拉远后的视角。
+  void nextTick(() => kitchenStageRef.value?.resetView?.())
+}
+
+function handleGlobalKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  // 菜谱书自己处理 Esc；避免一次按键同时把右侧抽屉也关掉。
+  if (recipeBookOpen.value) return
+  if (kitchenImmersive.value) {
+    exitImmersive()
+    return
+  }
+  if (kitchenSelectedId.value !== null) {
+    closeKitchenDetail()
+    return
+  }
+  if (drawerOpen.value) drawerOpen.value = false
 }
 
 async function completeCooking() {
@@ -1635,6 +2665,51 @@ async function completeCooking() {
 
 function mealDoneKey(plan: RecipePlan, index: number): string {
   return `${plan.plan_id || 'plan'}-${index}`
+}
+
+function completedStorageKey(planData: RecipePlan): string {
+  return `zhishan:cooked:${planData.plan_id || 'plan'}`
+}
+
+function restoreCompletedMeals(planData: RecipePlan) {
+  completedMeals.value = new Set()
+  if (typeof localStorage === 'undefined') return
+  try {
+    const raw = localStorage.getItem(completedStorageKey(planData))
+    const parsed = raw ? JSON.parse(raw) : []
+    if (Array.isArray(parsed)) {
+      const indices = parsed
+        .map((value) => Number(value))
+        .filter((value) => Number.isInteger(value) && value >= 0 && value < planData.meals.length)
+      completedMeals.value = new Set(indices.map((index) => mealDoneKey(planData, index)))
+    }
+  } catch {
+    completedMeals.value = new Set()
+  }
+}
+
+function persistCompletedMeals(planData: RecipePlan) {
+  if (typeof localStorage === 'undefined') return
+  const prefix = `${planData.plan_id || 'plan'}-`
+  try {
+    const indices = [...completedMeals.value]
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => Number(key.slice(prefix.length)))
+      .filter((value) => Number.isFinite(value))
+    if (indices.length) localStorage.setItem(completedStorageKey(planData), JSON.stringify(indices))
+    else localStorage.removeItem(completedStorageKey(planData))
+  } catch {
+    /* localStorage 不可用时忽略，仅保留本次会话状态 */
+  }
+}
+
+function clearCompletedMeals(planData: RecipePlan) {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(completedStorageKey(planData))
+  } catch {
+    /* ignore */
+  }
 }
 
 function isMealDone(plan: RecipePlan, index: number): boolean {
@@ -1655,6 +2730,9 @@ function toggleMealDetails(planData: RecipePlan | null, index: number) {
   if (next.has(key)) next.delete(key)
   else next.add(key)
   expandedMealKeys.value = next
+  if (next.has(key) && plan.value && planData?.plan_id === plan.value.plan_id) {
+    recipeBookPage.value = clampRecipeBookPage(index + 1)
+  }
 }
 
 function isAuxiliaryName(name: string): boolean {
@@ -1710,26 +2788,7 @@ function mealExerciseTip(meal: RecipeMeal) {
   if (!calories) return ''
 
   const minutes = Math.max(1, Math.round(calories / 10))
-  const description = String(weather.description || '')
-  const isRain = weather.condition === 'rain' || /雨|雷/.test(description)
-  const isSnow = weather.condition === 'snow' || /雪|冰|冻/.test(description)
-  const isBadAir =
-    weather.condition === 'haze' ||
-    /霾|雾|污染|沙尘/.test(description)
-
-  if (isRain) {
-    return `🏃 当前户外降雨，建议替换为室内运动 ${minutes} 分钟`
-  }
-
-  if (isSnow) {
-    return `🏃 当前户外降雪，建议替换为室内运动 ${minutes} 分钟`
-  }
-
-  if (isBadAir) {
-    return `🏃 当前空气质量不佳，建议进行室内低强度运动 ${minutes} 分钟`
-  }
-
-  return `🏃 天气适宜，建议去户外慢跑 ${minutes} 分钟`
+  return weatherExerciseTip(weather, minutes)
 }
 
 function normalizeStapleName(name: string): string {
@@ -1769,21 +2828,28 @@ const planMealShortfall = computed(() => {
   const actual = Number(plan.value.actual_meals || plan.value.meals.length || 0)
   return requested > actual ? { requested, actual } : null
 })
+const planMissingBreakfast = computed(() => {
+  const current = plan.value
+  if (!current) return null
+  const requested = Number(current.requested_meals || current.meals.length || 0)
+  const hasBreakfast = current.meals.some(
+    (meal) => /早餐/.test(String(meal.meal_type || '')) || /早餐/.test(String(meal.name || '')),
+  )
+  return requested >= 3 && !hasBreakfast ? { requested, actual: current.meals.length } : null
+})
 const planSummaryText = computed(() => {
   if (!plan.value) return ''
   const count = plan.value.meals.length || 0
-  const raw = String(plan.value.summary || '').trim()
+  const raw = translateAllergenText(String(plan.value.summary || '').trim())
   // 兼容历史方案中偏说明书的旧文案
   if (!raw || raw.startsWith('当前方案共')) {
-    return `🍄 为您生成了 ${count} 道菜的方案，记得按时吃饭哦~`
+    return sanitizePlanSummary(`🍄 为您生成了 ${count} 道菜的方案，记得按时吃饭哦~`, weather)
   }
-  return raw
+  return sanitizePlanSummary(raw, weather)
 })
-function prioritizeWeatherStep(lines: string[]) {
-  const index = lines.findIndex((line) => String(line).startsWith('天气与环境感知'))
-  if (index <= 0) return lines
-  return [lines[index], ...lines.slice(0, index), ...lines.slice(index + 1)]
-}
+
+/** 底部一行摘要固定复用 planSummaryText（内部使用当前全局天气），与顶部 WeatherWidget 同源。 */
+const kitchenSummaryLine = computed(() => planSummaryText.value || sanitizePlanSummary('', weather))
 
 const planAgentTrace = computed(() => {
   const lines = (plan.value?.agent_trace || []).filter((line) => {
@@ -1793,14 +2859,16 @@ const planAgentTrace = computed(() => {
       && !text.includes('移除菜谱')
       && !/AI 智能修正|规则引擎/.test(text)
   })
+  let baseLines = lines
   if (plan.value?.pantry_count === 0) {
     const emptyLine = '检测到当前库存为空，正根据用户口味偏好生成标准食谱。已为您自动生成全套采购清单。'
     const cleaned = lines.filter(
       (line) => line !== emptyLine && !/(消耗库存|使用 0 项库存|读取库存 0 项|库存充足)/.test(String(line)),
     )
-    return prioritizeWeatherStep([emptyLine, ...cleaned])
+    baseLines = [emptyLine, ...cleaned]
   }
-  return prioritizeWeatherStep(lines)
+  // 训练 / 历史方案里的天气描述统一以当前天气快照为准，只保留一条 canonical 天气步骤
+  return sanitizeWeatherTrace(baseLines.map((line) => translateAllergenText(String(line))), weather)
 })
 
 const traceExpanded = ref(false)
@@ -1812,8 +2880,28 @@ watch(
   () => plan.value?.plan_id,
   () => {
     traceExpanded.value = false
+    if (plan.value) restoreCompletedMeals(plan.value)
+    else completedMeals.value = new Set()
   },
 )
+
+watch(
+  recipeBookPageCount,
+  (count) => {
+    if (!count) {
+      recipeBookPage.value = 0
+      return
+    }
+    if (recipeBookPage.value !== clampRecipeBookPage(recipeBookPage.value, count)) {
+      recipeBookPage.value = clampRecipeBookPage(recipeBookPage.value, count)
+    }
+  },
+  { immediate: true },
+)
+
+watch(recipeBookPage, (page) => {
+  if (recipeBookOpen.value) syncRecipeBookPlanPanel(page)
+})
 
 function highlightNutrition(text: string): string {
   const escaped = String(text || '')
@@ -1829,22 +2917,7 @@ function highlightNutrition(text: string): string {
   )
 }
 
-const weatherGuardianTip = computed(() => {
-  const city = weather.city || '当前位置'
-  const temp = weather.temperature
-  const isCold = temp <= 15 || weather.severe || /雨|雪|降温/.test(weather.description)
-  const isHot = temp >= 28 || /热|高温|闷热/.test(weather.description)
-
-  if (isCold) {
-    return `🌡️ 环境感知：今日${city} ${temp}℃ 降温，AI 已优先为您安排暖胃热汤/炖菜，请注意保暖。`
-  }
-
-  if (isHot) {
-    return `🌡️ 环境感知：今日${city} ${temp}℃ 天气炎热，AI 已为您多搭配清爽解腻的菜品，请注意补水。`
-  }
-
-  return `🌡️ 环境感知：今日${city} ${temp}℃，AI 已结合天气调整菜品搭配，请注意适时增减衣物。`
-})
+const weatherGuardianTip = computed(() => buildWeatherGuardianTip(weather))
 
 const planWarnings = computed(() =>
   (plan.value?.warnings || [])
@@ -1881,7 +2954,7 @@ const planShoppingGroups = computed(() => {
   const staples: string[] = []
   const seenFresh = new Set<string>()
   const seenStaples = new Set<string>()
-  for (const label of plan.value?.shopping_list || []) {
+  for (const label of [...(plan.value?.shopping_list || []), ...shoppingExtras.value]) {
     const row = parseShoppingRow(label)
     if (isWaterName(row.name)) continue
     if (isStapleName(row.name)) {
@@ -1904,6 +2977,7 @@ async function completeMeal(planData: RecipePlan, index: number) {
   try {
     const result = await pantryApi.completeRecipe(planData.plan_id, index)
     completedMeals.value = new Set(completedMeals.value).add(key)
+    persistCompletedMeals(planData)
 
     if (result.already_done) {
       ElMessage.info('这道菜已经完成过，库存不会重复扣减')
@@ -1936,11 +3010,29 @@ async function completeMeal(planData: RecipePlan, index: number) {
 }
 
 async function sendDigest() {
+  if (notifySending.value) return
   notifySending.value = true
   try {
-    const data = await pantryApi.notifyTest()
-    const simulated = data.channels.find((item) => item.channel === 'email')?.status === 'simulated'
-    ElMessage.success(simulated ? '摘要已生成；未配置 SMTP，已写入模拟邮件日志' : '今日摘要已发送')
+    await pantryApi.notifyTest()
+    const rows = digestRows.value
+    ElMessage.success('今日临期摘要已模拟发送至邮箱')
+    ElNotification({
+      title: '今日临期摘要',
+      message: h('div', { style: 'display:grid;gap:6px;min-width:220px;padding-top:2px;' }, [
+        h('div', { style: 'font-size:12px;color:#5f7f76;line-height:1.5;' }, '已模拟发送至邮箱 · 每日 8:00 可由定时脚本推送'),
+        ...(rows.length
+          ? rows.slice(0, 6).map((row) =>
+              h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:16px;' }, [
+                h('strong', { style: 'font-size:13px;color:#0f3f35;' }, row.name),
+                h('span', { style: 'font-size:12px;color:#b26a1f;white-space:nowrap;' }, row.detail),
+              ]),
+            )
+          : [h('div', { style: 'font-size:12px;color:#5f7f76;' }, '当前没有需要处理的临期食材')]),
+      ]),
+      type: 'success',
+      duration: 9000,
+      position: 'bottom-right',
+    })
   } catch (error) {
     ElMessage.error((error as ApiError).message || '发送失败')
   } finally {
@@ -1953,7 +3045,7 @@ function onPantryReminder(event: Event) {
   if (!detail) return
   const before = `${reminder.value?.counts.expiring}-${reminder.value?.counts.expired}-${reminder.value?.urgent_count}`
   const after = `${detail.counts.expiring}-${detail.counts.expired}-${detail.urgent_count}`
-  reminder.value = detail
+  reminder.value = mergeReminder(detail, items.value)
   if (before !== after) load()
 }
 
@@ -1984,30 +3076,106 @@ onBeforeRouteLeave(async () => {
   return true
 })
 
+function observeKitchenFooter(el: HTMLElement | null) {
+  kitchenFooterObserver?.disconnect()
+  kitchenFooterObserver = null
+  if (!el) {
+    kitchenFooterHeight.value = 84
+    return
+  }
+  kitchenFooterObserver = new ResizeObserver((entries) => {
+    const entry = entries[0]
+    // contentRect 不含 padding；这里要按边框盒高度计算，才能让角标/工具条完全避开底栏。
+    const height = Math.round(entry?.borderBoxSize?.[0]?.blockSize || entry?.target.getBoundingClientRect().height || 0)
+    if (height > 0) kitchenFooterHeight.value = height
+  })
+  kitchenFooterObserver.observe(el)
+}
+
+watch(kitchenFooterRef, observeKitchenFooter, { flush: 'post' })
+
+function observeKitchenHud(el: HTMLElement | null) {
+  kitchenHudObserver?.disconnect()
+  kitchenHudObserver = null
+  if (!el) {
+    kitchenHudHeight.value = 104
+    document.documentElement.style.removeProperty('--kitchen-hud-bottom')
+    return
+  }
+  kitchenHudObserver = new ResizeObserver((entries) => {
+    const entry = entries[0]
+    const height = Math.round(entry?.borderBoxSize?.[0]?.blockSize || entry?.target.getBoundingClientRect().height || 0)
+    if (height > 0) kitchenHudHeight.value = height
+    // 烹饪步骤抽屉由 Element Plus 传送到 body，需要知道 HUD 的绝对底边，
+    // 才能把遮罩和抽屉放到 HUD 下方，保持顶部导航/临期胶囊始终可见。
+    syncKitchenHudBottom(el)
+  })
+  syncKitchenHudBottom(el)
+  kitchenHudObserver.observe(el)
+}
+
+function syncKitchenHudBottom(el: HTMLElement | null) {
+  if (!el) {
+    document.documentElement.style.removeProperty('--kitchen-hud-bottom')
+    return
+  }
+  const bottom = Math.round(el.getBoundingClientRect().bottom)
+  document.documentElement.style.setProperty('--kitchen-hud-bottom', `${bottom}px`)
+}
+
+watch(kitchenHudRef, observeKitchenHud, { flush: 'post' })
+
 onMounted(async () => {
   healthTwinWebGL.value = detectHealthTwinWebGL()
   window.addEventListener('beforeunload', handleBeforeUnload)
+  window.addEventListener('keydown', handleGlobalKeydown)
   if (String(route.query.tab || '') === 'profile') {
     router.replace({ name: 'health-profile' })
     return
   }
+  const initialTab = String(route.query.tab || '')
+  if (
+    (initialTab && initialTab !== 'ai' && initialTab !== 'assistant') ||
+    route.query.purchase ||
+    Number(route.query.favorite_id || route.query.recipe_id || 0)
+  ) {
+    drawerOpen.value = true
+  }
   await Promise.all([load(), loadProfile(), loadFavorites(), loadFamily()])
   inviteCode.value = ''
   await loadHistory()
-  const requestedTab = String(route.query.tab || localStorage.getItem('fsai_pantry_tab') || '')
-  if (requestedTab === 'plan' && history.value.length) {
+  // 3D 厨房与菜谱书属于当前方案，不依赖右侧当前停在哪一页。
+  // 即使直接打开 ?tab=ai，只要历史里有可用方案，也先载入，避免厨房和菜谱书变成空状态。
+  if (!plan.value && history.value.length) {
+    plan.value = latestUsablePlan() || history.value[0].result
+  }
+  const requestedTab = String(route.query.tab || '')
+  const wantedTab = requestedTab === 'assistant' ? 'ai' : requestedTab
+  if (wantedTab === 'plan' && history.value.length) {
     plan.value = latestUsablePlan() || history.value[0].result
     activeTab.value = 'plan'
-  } else if (['inventory', 'plan', 'favorites'].includes(requestedTab)) {
-    activeTab.value = requestedTab as 'inventory' | 'plan' | 'favorites'
+  } else if (['ai', 'inventory', 'plan', 'shopping', 'favorites'].includes(wantedTab)) {
+    activeTab.value = wantedTab as KitchenTab
+  } else {
+    activeTab.value = 'ai'
+  }
+  if (requestedTab === 'assistant' || requestedTab === 'ai') {
+    void nextTick(() => consumePendingHealthAiPrompt())
   }
   const purchaseName = String(route.query.purchase || '').trim()
   const favoriteId = Number(route.query.favorite_id || route.query.recipe_id || 0)
+  drawerOpen.value =
+    Boolean(purchaseName || favoriteId) ||
+    (Boolean(requestedTab) && requestedTab !== 'ai' && requestedTab !== 'assistant')
   if (favoriteId) {
+    activeTab.value = 'shopping'
     await openFavoriteShopping(favoriteId, purchaseName)
   } else if (purchaseName && plan.value) {
+    activeTab.value = 'shopping'
     openShoppingList()
   }
+  // 统一地址栏：无 tab 时默认 ai；assistant 等别名也归一成 AI 厨师。
+  syncPantryTabQuery(activeTab.value)
   window.addEventListener('pantry:reminder', onPantryReminder)
 })
 
@@ -2023,6 +3191,12 @@ watch(
 
 watch(activeTab, (tab) => {
   localStorage.setItem('fsai_pantry_tab', tab)
+  syncPantryTabQuery(tab)
+  // 翻书/恢复书前标签时不要顺手把抽屉弹出来；正常点击右侧标签才自动展开。
+  if (!restoringRecipeBookView.value && !isHealthProfilePage.value && !recipeBookOpen.value) {
+    drawerOpen.value = true
+    kitchenSelectedId.value = null
+  }
   if (tab === 'plan' && !plan.value && history.value.length) {
     plan.value = latestUsablePlan() || history.value[0].result
   }
@@ -2031,227 +3205,727 @@ watch(activeTab, (tab) => {
 watch(
   () => route.query.tab,
   (tab) => {
-    const next = String(tab || '')
-    if (['inventory', 'plan', 'favorites'].includes(next)) {
-      activeTab.value = next as 'inventory' | 'plan' | 'favorites'
+    const next = kitchenTabFromQuery(tab)
+    if (!next) return
+    // 自己 router.replace 写回的 tab 不要反过来把刚恢复的抽屉再次打开。
+    if (pendingTabQuery === next) {
+      pendingTabQuery = null
+      return
+    }
+    if (activeTab.value !== next) activeTab.value = next
+    if (!recipeBookOpen.value) {
+      drawerOpen.value = true
+      kitchenSelectedId.value = null
+    }
+    if (next === 'ai') {
+      void nextTick(() => consumePendingHealthAiPrompt())
     }
   },
 )
 
+watch(kitchenImmersive, (value) => {
+  if (typeof document === 'undefined') return
+  if (value) {
+    previousBodyOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+  } else {
+    document.body.style.overflow = previousBodyOverflow
+  }
+})
+
+function syncKitchenViewportLock(profilePage: boolean) {
+  if (typeof document === 'undefined') return
+  const kitchenLocked = !profilePage
+  document.documentElement.classList.toggle('kitchen-viewport-lock', kitchenLocked)
+  document.body.classList.toggle('kitchen-viewport-lock', kitchenLocked)
+  document.documentElement.classList.toggle('health-viewport-lock', profilePage)
+  document.body.classList.toggle('health-viewport-lock', profilePage)
+}
+
+watch(
+  isHealthProfilePage,
+  (value) => {
+    syncKitchenViewportLock(value)
+    // 健康画像页不承载食材临期提醒；进入时清掉从食材页带过来的旧通知。
+    if (value) ElNotification.closeAll()
+  },
+  { immediate: true },
+)
+
 onUnmounted(() => {
+  kitchenFooterObserver?.disconnect()
+  kitchenFooterObserver = null
+  kitchenHudObserver?.disconnect()
+  kitchenHudObserver = null
   window.clearTimeout(healthTipTimer)
   stopFamilyPolling()
   stopInviteCountdown()
   window.removeEventListener('pantry:reminder', onPantryReminder)
   window.removeEventListener('beforeunload', handleBeforeUnload)
+  window.removeEventListener('keydown', handleGlobalKeydown)
+  if (typeof document !== 'undefined') {
+    document.documentElement.style.removeProperty('--kitchen-hud-bottom')
+    document.body.style.overflow = previousBodyOverflow
+    document.documentElement.classList.remove('kitchen-viewport-lock')
+    document.body.classList.remove('kitchen-viewport-lock')
+    document.documentElement.classList.remove('health-viewport-lock')
+    document.body.classList.remove('health-viewport-lock')
+  }
 })
 </script>
 
 <template>
-  <div class="page pantry-page" :class="{ 'health-profile-page': isHealthProfilePage }">
-    <header class="page-head">
-      <div>
-        <h1 class="page-title">{{ isHealthProfilePage ? '我的专属 AI 健康档案' : '家庭食材管家' }}</h1>
-        <p class="page-sub">
-          {{
-            isHealthProfilePage
-              ? '健康画像会实时同步到扫码检测预警与一日三餐规划。'
-              : '录入库存与保质期，临期提醒，AI Agent 结合健康画像规划食谱。'
-          }}
-        </p>
-      </div>
-      <div v-if="!isHealthProfilePage" class="head-actions">
-        <el-button :loading="loading" @click="load">刷新</el-button>
-        <el-button @click="smartImport?.open('receipt')">拍照 / 小票</el-button>
-        <el-button @click="smartImport?.open('voice')">语音</el-button>
-        <el-button type="primary" @click="openCreate">
-          <el-icon><Plus /></el-icon>
-          添加食材
-        </el-button>
-      </div>
+  <div
+    class="page pantry-page"
+    :class="{
+      'health-profile-page': isHealthProfilePage,
+      'kitchen-page-shell': !isHealthProfilePage,
+      'is-immersive': kitchenImmersive,
+      'drawer-is-open': drawerOpen,
+    }"
+  >
+    <template v-if="isHealthProfilePage">
+    <div v-if="isHealthProfilePage" class="health-cockpit">
+      <component
+        :is="healthTwinComponent"
+        :conditions="profileForm.conditions"
+        :goals="profileForm.goals"
+        :allergies="profileForm.allergies"
+        :notes="profileForm.notes"
+        :weather="healthTwinWeather"
+        :inventory="healthTwinInventory"
+        :today-calories="dietTotals.calories"
+        :scan-tick="healthTwinScanTick"
+        :ai-tip="healthTipBody"
+        :ai-tip-loading="healthTipLoading"
+        @select="handleHealthTwinSelect"
+        @ask-chef="handleHealthTwinAsk"
+        @go-plan="goHealthTwinPlan"
+      >
+        <template #top-actions>
+          <button type="button" class="hp-top-btn hp-top-btn--upload" @click="openProfileUpload">
+            <span aria-hidden="true">＋</span> 上传体检单
+          </button>
+        </template>
 
-    </header>
-
-    <section v-if="family && !isHealthProfilePage" class="family-bar card">
-      <button type="button" class="family-members family-members-button" @click="familyDialogOpen = true">
-        <div class="family-avatar-stack">
-          <span v-for="member in family.members" :key="member.id" class="family-avatar" :title="member.display_name">
-            {{ member.initial }}
-          </span>
-        </div>
-        <div class="family-members-copy">
-          <div class="family-name">{{ family.family.name }}</div>
-          <div class="family-sub">{{ family.member_count }} 位家人 · 点击查看成员</div>
-        </div>
-      </button>
-      <div class="family-invite">
-        <span class="family-invite-label">邀请码</span>
-
-        <div class="family-code-wrap">
-          <div class="family-code-row">
-            <button
-              v-if="!inviteCodeRevealed"
-              type="button"
-              class="family-code family-code-get"
-              @click="obtainInviteCode"
-            >
-              点击获取邀请码
-            </button>
-
-            <template v-else>
-              <span
-                v-if="inviteCodeExpired"
-                class="family-code family-code-expired"
-              >
-                邀请码已过期
+        <template #controls>
+          <section class="hp-console" aria-label="健康约束控制台">
+            <header class="hp-console-head">
+              <div>
+                <span class="hp-console-kicker">CONSTRAINT CONSOLE</span>
+                <h2>约束控制台</h2>
+              </div>
+              <span class="hp-console-state" :class="{ 'is-dirty': isProfileDirty }">
+                <i aria-hidden="true"></i>{{ isProfileDirty ? '待同步' : '已同步' }}
               </span>
-              <button
-                v-else
-                type="button"
-                class="family-code"
-                @click="copyInviteCode"
-              >
-                {{ generatedInviteCode }}
-              </button>
+            </header>
 
-              <button
-                type="button"
-                class="family-code-refresh"
-                aria-label="刷新邀请码"
-                title="刷新邀请码"
-                @click="refreshInviteCode"
-              >
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path
-                    d="M20 11a8 8 0 0 0-14.9-3M4 5v4h4M4 13a8 8 0 0 0 14.9 3M20 19v-4h-4"
-                    stroke="currentColor"
-                    stroke-width="1.8"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
+            <div class="hp-console-scroll">
+              <section class="hp-group">
+                <div class="hp-group-head">
+                  <span>01</span>
+                  <strong>基础健康状况</strong>
+                  <em>{{ profileForm.conditions.length }}/{{ profile?.options?.conditions?.length || 9 }}</em>
+                </div>
+                <div class="hp-chips hp-chips--conditions">
+                  <button
+                    v-for="item in profile?.options?.conditions || []"
+                    :key="item.value"
+                    type="button"
+                    class="hp-chip"
+                    :class="{ 'is-on': profileForm.conditions.includes(item.value) }"
+                    :aria-pressed="profileForm.conditions.includes(item.value)"
+                    @click="toggleProfileValue(profileForm.conditions, item.value)"
+                  >
+                    <i aria-hidden="true">{{ profileForm.conditions.includes(item.value) ? '✓' : '+' }}</i>
+                    {{ item.label }}
+                  </button>
+                </div>
+              </section>
+
+              <section class="hp-group">
+                <div class="hp-group-head">
+                  <span>02</span>
+                  <strong>饮食目标</strong>
+                  <em>{{ profileForm.goals.length }}/{{ profile?.options?.goals?.length || 5 }}</em>
+                </div>
+                <div class="hp-chips hp-chips--goals">
+                  <button
+                    v-for="item in profile?.options?.goals || []"
+                    :key="item.value"
+                    type="button"
+                    class="hp-chip hp-chip--goal"
+                    :class="{ 'is-on': profileForm.goals.includes(item.value) }"
+                    :aria-pressed="profileForm.goals.includes(item.value)"
+                    @click="toggleProfileValue(profileForm.goals, item.value)"
+                  >
+                    <i aria-hidden="true">{{ profileForm.goals.includes(item.value) ? '✓' : '+' }}</i>
+                    {{ item.label }}
+                  </button>
+                </div>
+              </section>
+
+              <section class="hp-group">
+                <div class="hp-group-head">
+                  <span>03</span>
+                  <strong>过敏与忌口</strong>
+                  <em>{{ profileForm.allergies.length }}</em>
+                </div>
+                <div class="hp-allergy-presets">
+                  <button
+                    v-for="item in ALLERGY_PRESETS"
+                    :key="item"
+                    type="button"
+                    :disabled="profileForm.allergies.includes(item)"
+                    :class="{ 'is-added': profileForm.allergies.includes(item) }"
+                    @click="addPresetAllergy(item)"
+                  >
+                    + {{ item }}
+                  </button>
+                </div>
+                <div
+                  class="hp-allergy-box"
+                  :class="{ 'is-focused': allergyFocused }"
+                  @click="focusAllergyInput"
+                >
+                  <span
+                    v-for="item in profileForm.allergies"
+                    :key="item"
+                    class="hp-allergy-tag"
+                  >
+                    {{ item }}
+                    <button
+                      type="button"
+                      :aria-label="`删除忌口 ${item}`"
+                      @click.stop="removeAllergy(item)"
+                    >×</button>
+                  </span>
+                  <input
+                    ref="allergyField"
+                    v-model="allergyDraft"
+                    class="hp-allergy-field"
+                    type="text"
+                    placeholder="输入食材，回车添加"
+                    aria-label="添加忌口"
+                    @keydown="handleAllergyKeydown"
+                    @focus="allergyFocused = true"
+                    @blur="onAllergyBlur"
                   />
-                </svg>
+                  <button type="button" class="hp-allergy-add" @click.stop="addAllergy()">添加</button>
+                </div>
+                <p class="hp-allergy-hint">支持中文或英文食材名，peanut 会自动显示为「花生」</p>
+              </section>
+
+              <section class="hp-group hp-group--notes">
+                <div class="hp-group-head">
+                  <span>04</span>
+                  <strong>补充说明</strong>
+                </div>
+                <el-input
+                  v-model="profileForm.notes"
+                  class="hp-notes-input"
+                  type="textarea"
+                  :rows="2"
+                  resize="none"
+                  maxlength="300"
+                  placeholder="例如：医生建议每天盐不超过 5g"
+                />
+              </section>
+
+              <section class="hp-live-link" aria-label="画像实时联动状态">
+                <div class="hp-live-head">
+                  <span>实时联动</span>
+                  <em>LIVE SYNC</em>
+                </div>
+                <div class="hp-live-pills">
+                  <span>评分</span>
+                  <span>雷达</span>
+                  <span>风险项</span>
+                  <span>营养环</span>
+                </div>
+                <div class="hp-live-metrics" aria-hidden="true">
+                  <span><b>{{ hpLiveModel.score }}</b><small>综合评分</small></span>
+                  <span><b>{{ hpLiveModel.risks.length }}</b><small>风险项</small></span>
+                  <span><b>{{ hpLiveModel.ratios.protein }}%</b><small>蛋白占比</small></span>
+                  <span><b>{{ hpLiveModel.radar.length }}</b><small>雷达维度</small></span>
+                </div>
+              </section>
+            </div>
+
+            <footer class="hp-console-bottom">
+              <section class="hp-summary" aria-label="当前画像摘要">
+                <div class="hp-summary-head">
+                  <span>当前画像摘要</span>
+                  <em>{{ hpSummaryTags.length }} 项约束</em>
+                </div>
+                <div
+                  v-if="hpSummaryTags.length"
+                  class="hp-summary-tags"
+                  :title="hpSummaryTags.map((tag) => tag.label).join(' · ')"
+                >
+                  <span
+                    v-for="tag in hpSummaryVisible"
+                    :key="tag.key"
+                    class="hp-summary-tag"
+                    :class="`is-${tag.tone}`"
+                  >{{ tag.label }}</span>
+                  <span v-if="hpSummaryMore" class="hp-summary-tag is-more">+{{ hpSummaryMore }}</span>
+                </div>
+                <p v-else class="hp-summary-empty">尚未设置约束，将按均衡膳食基线评估</p>
+                <p v-if="profileForm.notes.trim()" class="hp-summary-note" :title="profileForm.notes">
+                  {{ profileForm.notes }}
+                </p>
+              </section>
+
+              <section class="hp-quick-presets" aria-label="快捷预设">
+                <div class="hp-presets-head">
+                  <span>快捷预设</span>
+                  <em>一键写入约束与说明</em>
+                </div>
+                <div class="hp-preset-grid">
+                  <button
+                    v-for="preset in HEALTH_PROFILE_PRESETS"
+                    :key="preset.key"
+                    type="button"
+                    class="hp-preset"
+                    :class="{ 'is-active': hpActivePreset === preset.key }"
+                    :title="preset.hint"
+                    @click="applyProfilePreset(preset)"
+                  >
+                    <strong>{{ preset.label }}</strong>
+                  </button>
+                </div>
+              </section>
+
+              <button
+                type="button"
+                class="hp-save-sync"
+                :class="{ 'is-dirty': isProfileDirty }"
+                :disabled="profileSaving"
+                @click="saveProfile"
+              >
+                <span aria-hidden="true">◈</span>
+                {{ profileSaving ? '同步中…' : '保存并同步' }}
+                <i aria-hidden="true">→</i>
               </button>
-            </template>
-          </div>
-          <span v-if="inviteCodeRevealed" class="family-code-expiry">
-            {{ inviteCountdownText }}
-          </span>
-        </div>
+              <p class="hp-privacy">仅账号内可见 · 同步到食谱 / 检测预警</p>
+            </footer>
+          </section>
+        </template>
+      </component>
 
-        <el-input
-          v-model="inviteCode"
-          class="family-join-input"
-          maxlength="6"
-          placeholder="输入对方邀请码"
-          @keyup.enter="joinFamily"
-        />
-        <el-button :loading="joiningFamily" plain @click="joinFamily">加入家庭</el-button>
-      </div>
-    </section>
-
-    <section v-if="!family && !isHealthProfilePage" class="family-bar card family-empty">
-      <div class="family-empty-copy">
-        <div class="family-name">还没有加入家庭</div>
-        <div class="family-sub">创建家庭共享库存，或输入邀请码加入家人。</div>
-      </div>
-
-      <div class="family-empty-actions">
-        <el-button type="primary" :loading="creatingFamily" @click="createFamily">
-          创建家庭
-        </el-button>
-
-        <el-input
-          v-model="inviteCode"
-          class="family-join-input"
-          maxlength="6"
-          placeholder="输入家庭邀请码"
-          @keyup.enter="joinFamily"
-        />
-
-        <el-button :loading="joiningFamily" plain @click="joinFamily">
-          加入家庭
-        </el-button>
-      </div>
-    </section>
-
-    <div v-if="!isHealthProfilePage" class="stat-grid">
-      <div class="stat-card">
-        <div class="stat-icon">🧺</div>
-        <div class="stat-info">
-          <span class="stat-value">{{ stats.total }}</span>
-          <span class="stat-label">家庭共享食材</span>
-        </div>
-      </div>
-      <div class="stat-card warn">
-        <div class="stat-icon">⏰</div>
-        <div class="stat-info">
-          <span class="stat-value">{{ stats.expiring }}</span>
-          <span class="stat-label">临期（3 天内）</span>
-        </div>
-      </div>
-      <div class="stat-card danger">
-        <div class="stat-icon">⚠️</div>
-        <div class="stat-info">
-          <span class="stat-value">{{ stats.expired }}</span>
-          <span class="stat-label">已过期</span>
-        </div>
-      </div>
-      <button type="button" class="stat-card profile stat-card-button" @click="goHealthProfile">
-        <div class="stat-icon">💚</div>
-        <div class="stat-info">
-          <span class="stat-value small">{{ profileSummary }}</span>
-          <span class="stat-label">健康画像 · 去修改 →</span>
-        </div>
-      </button>
+      <input
+        ref="profileUploadInput"
+        class="profile-upload-input"
+        type="file"
+        accept="image/*,.pdf"
+        @change="handleProfileUpload"
+      />
     </div>
+    </template>
 
-    <el-alert
-      v-if="reminder && (reminder.counts.expiring || reminder.counts.expired)"
-      type="warning"
-      show-icon
-      :closable="false"
-      class="reminder-alert"
+    <div
+      v-else
+      class="kitchen-page"
+      :class="{ 'drawer-open': drawerOpen }"
+      :style="{ '--kitchen-hud-height': `${kitchenHudHeight}px` }"
     >
-      <template #title>{{ reminder.message }}</template>
-      <div class="reminder-list">
-        <span v-for="item in [...reminder.expired, ...reminder.expiring].slice(0, 6)" :key="item.id" class="reminder-chip">
-          {{ item.name }} · {{ item.status_text }}
-        </span>
-      </div>
-      <div class="reminder-actions">
-        <el-button size="small" :loading="notifySending" @click="sendDigest">发送今日摘要（模拟邮件）</el-button>
-        <span class="reminder-hint">每日 8:00 可由定时脚本推送到邮箱 / 企业微信 / 钉钉</span>
-      </div>
-    </el-alert>
+      <header ref="kitchenHudRef" class="kitchen-hud">
+        <div class="hud-main">
+          <div class="hud-left">
+            <button type="button" class="hud-family" @click="familyDialogOpen = true">
+              <span class="hud-logo">🍳</span>
+              <span class="hud-family-copy">
+                <strong>{{ family?.family.name || '我的家庭' }}</strong>
+                <small>{{ family?.member_count || 1 }} 位家人 · 点击管理家庭</small>
+              </span>
+            </button>
+            <button
+              v-if="family"
+              type="button"
+              class="hud-invite"
+              title="复制家庭邀请码"
+              @click="copyFamilyInviteCode"
+            >
+              <span>邀请码</span>
+              <b>{{ family.family.invite_code }}</b>
+              <em>复制</em>
+            </button>
+          </div>
 
-    <div v-if="reminder?.urgent?.length" class="rescue-strip">
-      <div>
-        <strong>临期拯救</strong>
-        <p>
-          以下食材只剩 1 天或今天到期，已自动生成快速消耗建议：<strong class="rescue-preview">{{
-            reminder.urgent.map((item) => item.rescue?.recipe_name).filter(Boolean).join('、')
-          }}</strong>
-        </p>
-      </div>
-      <div class="rescue-actions">
-        <el-button
-          v-for="item in reminder.urgent"
-          :key="item.id"
-          size="small"
-          type="warning"
-          plain
-          :loading="rescuingId === item.id"
-          @click="rescueItem(item)"
+          <div class="hud-center">
+            <div class="hud-stats-capsule">
+              <span class="hud-stat fresh"><i></i><b>{{ stats.total }}</b> 库存</span>
+              <span class="hud-stat expiring" :class="{ alert: stats.expiring > 0 }"><i></i><b>{{ stats.expiring }}</b> 临期</span>
+              <span class="hud-stat expired" :class="{ alert: stats.expired > 0, 'is-zero': !stats.expired }"><i></i><b>{{ stats.expired }}</b> 过期</span>
+            </div>
+            <WeatherWidget class="hud-weather-widget" @loading="weatherLoading = $event" />
+          </div>
+
+          <div class="hud-right">
+            <button type="button" class="hud-action" title="拍照 / 小票录入" @click="smartImport?.open('receipt')">📷 <span>拍照 / 小票</span></button>
+            <button type="button" class="hud-action" title="语音录入" @click="smartImport?.open('voice')">🎙 <span>语音录入</span></button>
+            <button type="button" class="hud-action ai" title="打开 AI 厨师助手" @click="openDrawer('ai')">👨‍🍳 <span>问 AI 厨师</span></button>
+            <button type="button" class="hud-action primary" title="添加食材" @click="openCreate">＋ <span>添加食材</span></button>
+            <button type="button" class="hud-action icon" aria-label="刷新库存" title="刷新库存" :disabled="loading" @click="load">↻</button>
+          </div>
+        </div>
+
+        <div class="hud-sub">
+          <button type="button" class="hud-profile" :title="`${profileSummary} · 点击查看健康画像`" @click="goHealthProfile">
+            <span class="hud-profile-icon" aria-hidden="true">💚</span>
+            <span v-if="hudProfileVisible.length" class="hud-profile-tags">
+              <span
+                v-for="tag in hudProfileVisible"
+                :key="tag.text"
+                class="hud-profile-tag"
+                :class="`is-${tag.tone}`"
+              >{{ tag.text }}</span>
+              <span v-if="hudProfileMoreCount" class="hud-profile-tag is-more">+{{ hudProfileMoreCount }}</span>
+            </span>
+            <span v-else class="hud-profile-tag is-empty">未设置健康画像</span>
+          </button>
+
+          <div
+            v-if="reminder && (reminder.counts.expiring || reminder.counts.expired)"
+            class="hud-reminder-inline"
+          >
+            <div class="kitchen-reminder-strip">
+              <span class="reminder-label">⏰ 临期</span>
+              <button
+                v-for="item in kitchenReminderPills"
+                :key="item.id"
+                type="button"
+                class="reminder-pill"
+                :class="item.status"
+                :title="`${item.name} · ${item.status_text}`"
+                @click="selectKitchenItem(item)"
+              >
+                {{ item.name }} · {{ item.status_text }}
+              </button>
+              <button
+                v-if="kitchenReminderMore"
+                type="button"
+                class="reminder-more"
+                :title="`还有 ${kitchenReminderMore} 项临期或过期食材`"
+                @click="openDrawer('inventory')"
+              >
+                +更多 {{ kitchenReminderMore }}
+              </button>
+              <button
+                type="button"
+                class="reminder-digest-btn"
+                :disabled="notifySending"
+                title="发送今日摘要（模拟邮件）"
+                @click="sendDigest"
+              >
+                <span class="digest-full">{{ notifySending ? '发送中…' : '发送今日摘要（模拟邮件）' }}</span>
+                <span class="digest-short">{{ notifySending ? '发送中…' : '发送摘要' }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div v-if="errorMessage" class="kitchen-error-toast">⚠ {{ errorMessage }}</div>
+
+      <main class="kitchen-stage-wrap">
+        <div
+          class="kitchen-stage"
+          :class="{ 'has-meal-strip': Boolean(plan?.meals?.length) }"
+          :style="{ '--stage-footer-height': `${kitchenFooterHeight}px` }"
         >
-          {{ item.name }} · {{ item.rescue?.recipe_name || '拯救食谱' }}
-        </el-button>
-      </div>
-    </div>
+          <PantryKitchen3D
+            ref="kitchenStageRef"
+            :items="items"
+            :profile="kitchenProfile"
+            :plan="plan"
+            :planning="planning"
+            :cooking="cookingOpen"
+            :cook-tick="kitchenCookTick"
+            :celebrate-tick="kitchenCelebrateTick"
+            :weather="kitchenWeatherProp"
+            :theme="kitchenTheme"
+            :cabinet-open="kitchenCabinetOpen"
+            :selected-id="kitchenSelectedId"
+            :immersive="kitchenImmersive"
+            :hud-height="kitchenImmersive ? 0 : kitchenHudHeight"
+            :footer-height="kitchenImmersive ? 0 : kitchenFooterHeight"
+            :drawer-open="drawerOpen && !kitchenImmersive"
+            :book-open="recipeBookOpen"
+            :book-page="recipeBookPage"
+            :book-page-count="recipeBookPageCount"
+            :book-page-title="recipeBookPageTitle"
+            :book-page-subtitle="recipeBookPageSubtitle"
+            :book-page-lines="recipeBookPageLines"
+            :cook-meal-index="kitchenCookMealIndex"
+            :cook-ingredients="kitchenCookIngredients"
+            @update:selected-id="handleKitchenSceneSelectedId"
+            @update:cabinet-open="kitchenCabinetOpen = $event"
+            @chef="openDrawer('ai')"
+            @open-chat="openDrawer('ai')"
+            @toggle-book="toggleRecipeBookFromScene"
+            @ready="kitchenSceneReady = true"
+            @error="kitchenSceneError = true"
+          />
 
-    <el-alert v-if="errorMessage" :title="errorMessage" type="error" show-icon :closable="false" class="mb" />
+          <div class="stage-badge">
+            <i></i>
+            {{ isMobile() || kitchenSceneError ? '2D 卡通厨房' : (kitchenSceneReady ? '3D 智膳厨房' : '3D 厨房加载中') }}
+            <span>·</span>
+            {{ plan?.meals?.length ? `已规划 ${plan.meals.length} 餐` : '等待开火' }}
+          </div>
 
-    <el-tabs v-if="!isHealthProfilePage" v-model="activeTab" class="pantry-tabs">
-      <el-tab-pane label="库存" name="inventory">
+          <div v-show="!kitchenImmersive" class="stage-tools">
+            <button type="button" @click="kitchenCabinetOpen = !kitchenCabinetOpen">
+              {{ kitchenCabinetOpen ? '关闭柜门' : '打开柜门' }}
+            </button>
+            <button type="button" @click="toggleKitchenTheme">
+              {{ kitchenTheme === 'clay' ? '🎨 科技舱' : '🎨 粘土风' }}
+            </button>
+            <button type="button" @click="resetKitchenView">↺ 重置视角</button>
+            <button type="button" class="immersive-btn" @click="enterImmersive">⛶ 全屏沉浸</button>
+          </div>
+
+          <div
+            v-if="kitchenSelectedItem"
+            class="kitchen-detail-layer"
+            role="presentation"
+            @click.self="closeKitchenDetail()"
+          >
+            <section
+              class="kitchen-detail-modal"
+              role="dialog"
+              aria-modal="true"
+              :aria-label="kitchenDetailTitle"
+            >
+              <header class="detail-modal-head">
+                <span class="detail-emoji">{{ itemEmoji(kitchenSelectedItem) }}</span>
+                <div class="detail-title">
+                  <small>{{ kitchenSelectedItem.category_label }} · 食材详情</small>
+                  <h3>{{ kitchenDetailTitle }}</h3>
+                </div>
+                <button
+                  type="button"
+                  class="detail-close"
+                  aria-label="关闭食材详情"
+                  @click="closeKitchenDetail()"
+                >×</button>
+              </header>
+
+              <div class="detail-scroll">
+                <div class="detail-status-row">
+                  <span class="detail-status-badge" :class="`status-${kitchenSelectedItem.status}`">
+                    <i aria-hidden="true"></i>
+                    {{ kitchenDetailStatusText(kitchenSelectedItem) }}
+                  </span>
+                  <span class="detail-share">
+                    {{ kitchenSelectedItem.is_shared ? '家庭共享库存' : '我的库存' }}
+                  </span>
+                </div>
+
+                <dl class="detail-grid">
+                  <div>
+                    <dt>数量</dt>
+                    <dd>{{ kitchenSelectedItem.quantity }}{{ kitchenSelectedItem.unit }}</dd>
+                  </div>
+                  <div>
+                    <dt>状态</dt>
+                    <dd :class="`status-${kitchenSelectedItem.status}`">{{ kitchenDetailStatusText(kitchenSelectedItem) }}</dd>
+                  </div>
+                  <div>
+                    <dt>购买日期</dt>
+                    <dd>{{ formatDate(kitchenSelectedItem.purchased_at) }}</dd>
+                  </div>
+                  <div>
+                    <dt>到期日期</dt>
+                    <dd>{{ formatDate(kitchenSelectedItem.expires_at) }}</dd>
+                  </div>
+                  <div>
+                    <dt>剩余天数</dt>
+                    <dd :class="`status-${kitchenSelectedItem.status}`">{{ kitchenDetailRemainingText(kitchenSelectedItem) }}</dd>
+                  </div>
+                  <div>
+                    <dt>分类</dt>
+                    <dd>{{ kitchenSelectedItem.category_label || '未分类' }}</dd>
+                  </div>
+                  <div class="detail-note">
+                    <dt>备注</dt>
+                    <dd>{{ kitchenSelectedItem.note || '暂无备注' }}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <footer class="detail-actions">
+                <button type="button" class="primary" @click="askChefAboutItem(kitchenSelectedItem)">👨‍🍳 问厨师</button>
+                <button
+                  type="button"
+                  :disabled="itemRecipeLoadingId === kitchenSelectedItem.id"
+                  @click="generateItemRecipe(kitchenSelectedItem)"
+                >
+                  {{ itemRecipeLoadingId === kitchenSelectedItem.id ? '生成中…' : '🍳 生成优先消耗食谱' }}
+                </button>
+              </footer>
+            </section>
+          </div>
+
+          <footer v-show="!kitchenImmersive" ref="kitchenFooterRef" class="kitchen-stage-footer">
+            <div v-if="plan?.meals?.length" class="stage-meal-strip" aria-label="今日三餐卡片">
+              <button
+                v-for="(meal, index) in plan.meals.slice(0, 3)"
+                :key="`${plan.plan_id}-${index}-${meal.name}`"
+                type="button"
+                class="stage-meal-card"
+                :title="meal.name"
+                @click="openRecipeBook(index + 1)"
+              >
+                <small>
+                  <span>{{ meal.meal_type || ['早餐', '午餐', '晚餐'][index] }}</span>
+                  <span v-if="Number(meal.nutrition?.energy_kcal || 0) > 0">
+                    🔥 {{ Math.round(Number(meal.nutrition?.energy_kcal || 0)) }} kcal
+                  </span>
+                </small>
+                <strong>{{ meal.name }}</strong>
+              </button>
+              <span v-if="plan.meals.length > 3" class="stage-meal-more">+{{ plan.meals.length - 3 }} 餐</span>
+            </div>
+            <div class="stage-footer-info">
+              <span class="stage-plan-chip" :class="{ ready: Boolean(plan?.meals?.length), planning }">
+                {{
+                  plan?.meals?.length
+                    ? `今日方案 · ${plan.meals.length} 餐`
+                    : planning
+                      ? 'AI 正在配餐…'
+                      : planError
+                        ? '配餐失败，可重新生成'
+                        : '还没有食谱方案'
+                }}
+              </span>
+              <span class="stage-summary" :title="kitchenSummaryLine">{{ kitchenSummaryLine }}</span>
+            </div>
+            <div class="stage-footer-actions">
+              <button type="button" class="stage-book-btn" @click="openRecipeBook()">📖 3D菜谱</button>
+              <button type="button" @click="openDrawer('plan')">📋 食谱规划</button>
+              <button type="button" :disabled="planning" @click="generatePlan">
+                {{ planning ? '✨ 配餐中…' : '✨ 生成食谱' }}
+              </button>
+              <button type="button" class="primary" :disabled="!plan?.meals?.length" @click="startKitchenCooking">🍳 开始烹饪</button>
+              <button type="button" class="stage-shopping-btn" @click="oneClickShopping">🛒 一键生成购物清单</button>
+            </div>
+          </footer>
+
+          <div v-if="kitchenImmersive" class="immersive-toolbar">
+            <button type="button" @click="resetKitchenView">↺ 重置视角</button>
+            <button type="button" class="primary" @click="exitImmersive">退出沉浸 · 返回 HUD</button>
+          </div>
+        </div>
+      </main>
+
+      <PantryRecipeBook
+        v-if="recipeBookOpen"
+        :style="{ top: `${kitchenHudHeight}px` }"
+        :plan="plan"
+        :page="recipeBookPage"
+        :items="items"
+        :profile="kitchenProfile"
+        :drawer-open="drawerOpen"
+        :fallback="recipeBookFallback"
+        :planning="planning"
+        :adding-to-plan="recipeBookAdding"
+        :plan-added="recipeBookPlanTick"
+        :shopping="planShoppingGroups"
+        :weather="weather"
+        @update:open="handleRecipeBookVisibility"
+        @update:page="handleRecipeBookPage"
+        @generate="generatePlan"
+        @start-cook="handleRecipeBookStartCook"
+        @ask-chef="handleRecipeBookAsk"
+        @locate-ingredient="handleRecipeBookLocate"
+        @add-shopping="handleRecipeBookAddShopping"
+        @add-to-plan="handleRecipeBookAddToPlan"
+      />
+
+      <aside class="kitchen-drawer" :class="{ 'is-open': drawerOpen }" aria-label="AI 厨房面板">
+        <header class="kitchen-drawer-head">
+          <div class="drawer-tab-list">
+            <button
+              v-for="tab in kitchenTabs"
+              :key="tab.key"
+              type="button"
+              class="drawer-tab"
+              :class="{ active: activeTab === tab.key }"
+              @click="openDrawer(tab.key)"
+            >
+              <span>{{ tab.icon }}</span>
+              <span>{{ tab.label }}</span>
+            </button>
+          </div>
+          <button type="button" class="drawer-collapse" title="收起面板" aria-label="收起面板" @click="drawerOpen = false">›</button>
+        </header>
+
+        <div class="kitchen-drawer-body" :class="`is-${activeTab}`">
+          <div v-if="activeTab === 'ai'" class="drawer-pane pane-ai">
+            <Suspense>
+              <AiChefChat
+                ref="aiChefRef"
+                embedded
+                :kitchen-context="aiKitchenContext"
+                @open-inventory="openDrawer('inventory')"
+                @open-plan="handleOpenPlanFromAi"
+                @generate-plan="generatePlan"
+              />
+              <template #fallback>
+                <div class="pane-loading">正在点亮 AI 厨师…</div>
+              </template>
+            </Suspense>
+          </div>
+
+          <div v-else-if="activeTab === 'inventory'" class="drawer-pane">
+            <div class="pane-heading">
+              <div>
+                <strong>家庭库存表</strong>
+                <span>共 {{ stats.total }} 项 · 临期 {{ stats.expiring }} · 过期 {{ stats.expired }}</span>
+              </div>
+              <button type="button" class="pane-action" @click="openCreate">＋ 添加</button>
+            </div>
+            <el-alert
+              v-if="errorMessage"
+              :title="errorMessage"
+              type="error"
+              show-icon
+              :closable="false"
+              class="mb"
+            />
+            <div v-if="reminder && (reminder.counts.expiring || reminder.counts.expired)" class="drawer-reminder-card">
+              <div class="drawer-reminder-copy">
+                <strong>{{ reminder.message }}</strong>
+                <div class="drawer-reminder-chips">
+                  <span
+                    v-for="item in [...reminder.expired, ...reminder.expiring].slice(0, 6)"
+                    :key="item.id"
+                    class="drawer-reminder-chip"
+                    :class="item.status"
+                  >
+                    {{ item.name }} · {{ item.status_text }}
+                  </span>
+                </div>
+              </div>
+              <div class="drawer-reminder-actions">
+                <button type="button" :disabled="notifySending" @click="sendDigest">
+                  {{ notifySending ? '发送中…' : '发送今日摘要（模拟邮件）' }}
+                </button>
+                <button
+                  v-for="item in reminder.urgent"
+                  :key="item.id"
+                  type="button"
+                  class="urgent"
+                  :disabled="rescuingId === item.id"
+                  @click="rescueItem(item)"
+                >
+                  🚨 {{ item.name }} · 建议做法：{{ rescueActionText(item) }}
+                </button>
+              </div>
+            </div>
         <div class="toolbar">
           <el-input
             v-model="filters.query"
@@ -2283,38 +3957,43 @@ onUnmounted(() => {
             ref="tableRef"
             :data="items"
             size="small"
-            stripe
             row-key="id"
+            class="inventory-table"
             @selection-change="onTableSelection"
           >
-            <el-table-column type="selection" width="48" />
-            <el-table-column prop="name" label="食材" min-width="140" />
-            <el-table-column prop="category_label" label="分类" width="100" />
-            <el-table-column label="数量" width="100">
-              <template #default="{ row }">{{ row.quantity }} {{ row.unit }}</template>
-            </el-table-column>
-            <el-table-column label="购买日期" width="120">
-              <template #default="{ row }">{{ formatDate(row.purchased_at) }}</template>
-            </el-table-column>
-            <el-table-column label="保质期" width="120">
-              <template #default="{ row }">{{ formatDate(row.expires_at) }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="150">
+            <el-table-column type="selection" width="34" />
+            <el-table-column label="食材" min-width="112">
               <template #default="{ row }">
-                <el-tag size="small" :type="statusType(row.status)">{{ row.status_text }}</el-tag>
+                <div class="inv-name">
+                  <strong :title="row.name">{{ row.name }}</strong>
+                  <small>{{ row.category_label }}</small>
+                </div>
               </template>
             </el-table-column>
-            <el-table-column label="备注" width="180">
+            <el-table-column label="数量" width="56">
               <template #default="{ row }">
-                <el-tooltip :content="row.note || '—'" placement="top" :show-after="200">
-                  <span class="note-ellipsis">{{ shortNote(row.note) }}</span>
-                </el-tooltip>
+                <span class="inv-qty">{{ row.quantity }}<small>{{ row.unit }}</small></span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="150" fixed="right">
+            <el-table-column label="日期" width="104">
               <template #default="{ row }">
-                <el-button size="small" text type="primary" @click="openEdit(row)">编辑</el-button>
-                <el-button size="small" text type="danger" @click="removeItem(row)">删除</el-button>
+                <div class="inv-dates">
+                  <span><em>购</em>{{ formatDate(row.purchased_at) }}</span>
+                  <span><em>到</em>{{ formatDate(row.expires_at) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="78">
+              <template #default="{ row }">
+                <el-tag size="small" class="inv-status" :type="statusType(row.status)">{{ row.status_text }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="82" fixed="right">
+              <template #default="{ row }">
+                <div class="inventory-ops">
+                  <button type="button" class="inv-op edit" @click="openEdit(row)">编辑</button>
+                  <button type="button" class="inv-op danger" @click="removeItem(row)">删除</button>
+                </div>
               </template>
             </el-table-column>
           </el-table>
@@ -2342,11 +4021,15 @@ onUnmounted(() => {
             还没有食材，点击右上角「添加食材」开始管理。
           </div>
         </div>
-      </el-tab-pane>
+          </div>
 
-
-
-      <el-tab-pane label="食谱规划" name="plan">
+          <div v-else-if="activeTab === 'plan'" class="drawer-pane pane-plan">
+            <div class="pane-heading">
+              <div>
+                <strong>AI 食谱规划</strong>
+                <span>优先消耗临期食材，缺少的食材自动补购</span>
+              </div>
+            </div>
         <div class="card plan-controls">
           <div class="plan-form">
             <div class="plan-field">
@@ -2388,10 +4071,7 @@ onUnmounted(() => {
                 <el-option :value="0" label="不限预算" />
               </el-select>
             </div>
-            <WeatherWidget
-              @change="applyWeather"
-              @loading="weatherLoading = $event"
-            />
+            <p class="plan-weather-hint">天气可在顶部 HUD 切换，当前城市会同步到食谱规划。</p>
             <div class="plan-field plan-preference">
               <span>想吃什么 / 要求</span>
               <el-input
@@ -2405,7 +4085,7 @@ onUnmounted(() => {
               type="primary"
               class="plan-generate-btn"
               :loading="planning"
-              :disabled="planning || weatherLoading"
+              :disabled="planning"
               @click="generatePlan"
             >
               <el-icon><MagicStick /></el-icon>
@@ -2546,18 +4226,41 @@ onUnmounted(() => {
           </div>
 
           <div class="meal-grid">
+            <article v-if="planMissingBreakfast" class="card meal-card is-recorded breakfast-recorded">
+              <div class="meal-cover tone-0">
+                <span class="meal-cover-thumb" aria-hidden="true">🥣</span>
+                <span class="meal-cover-type">早餐</span>
+                <span class="meal-cover-calorie">✅ 已记录</span>
+              </div>
+              <div class="meal-content flex flex-col h-full">
+                <div class="meal-main flex-grow">
+                  <div class="meal-head">
+                    <strong>早餐已记录</strong>
+                    <span class="meal-expand-hint">本方案未单独生成早餐菜谱</span>
+                  </div>
+                  <p class="breakfast-recorded-text">
+                    早餐已按「已完成 / 已记录」处理，不会从今日列表中悄悄消失。若需要单独的早餐食谱，可重新生成三餐方案。
+                  </p>
+                </div>
+              </div>
+            </article>
             <article
               v-for="(meal, mealIndex) in plan.meals"
-              v-show="!isMealDone(plan, mealIndex)"
               :key="meal.meal_type + meal.name"
+              :data-recipe-meal-index="mealIndex"
               class="card meal-card flex flex-col h-full"
-              :class="{ expanded: isMealExpanded(plan, mealIndex) }"
+              :class="{
+                expanded: isMealExpanded(plan, mealIndex),
+                'is-done': isMealDone(plan, mealIndex),
+                'is-book-active': recipeBookOpen && recipeBookPage === mealIndex + 1,
+              }"
               @click="toggleMealDetails(plan, mealIndex)"
             >
               <div class="meal-cover" :class="`tone-${mealIndex % 4}`">
                 <span class="meal-cover-thumb" aria-hidden="true">{{ mealEmoji(meal.name) }}</span>
                 <span class="meal-cover-type">{{ meal.meal_type }}</span>
                 <span class="meal-cover-calorie">🔥 {{ meal.nutrition.energy_kcal || 0 }} kcal</span>
+                <span v-if="isMealDone(plan, mealIndex)" class="meal-done-badge">✅ 已完成 · 已记录</span>
               </div>
 
               <div class="meal-content flex flex-col h-full">
@@ -2646,8 +4349,14 @@ onUnmounted(() => {
                   <el-button class="ask-assistant" plain round @click.stop="askAssistant(meal)">
                     ❓ 问助手
                   </el-button>
-                  <el-button class="start-cooking" type="primary" round @click.stop="startCooking(plan, meal, mealIndex)">
-                    👨‍🍳 开始烹饪
+                  <el-button
+                    class="start-cooking"
+                    type="primary"
+                    round
+                    :disabled="isMealDone(plan, mealIndex)"
+                    @click.stop="startCooking(plan, meal, mealIndex)"
+                  >
+                    {{ isMealDone(plan, mealIndex) ? '✅ 已完成' : '👨‍🍳 开始烹饪' }}
                   </el-button>
                 </div>
 
@@ -2666,7 +4375,13 @@ onUnmounted(() => {
                   <div class="trace-title">全部需要补购（合计）</div>
                   <p class="shopping-sub">按类别汇总，一眼看清还差什么。</p>
                 </div>
-                <el-button type="success" size="small" @click="openShoppingList">🛒 一键生成购物清单</el-button>
+                <div class="shopping-head-actions">
+                  <el-button class="enterprise-supply-entry" type="primary" plain size="small" @click="goEnterpriseSupply">
+                    <el-icon><OfficeBuilding /></el-icon>
+                    去企业版协同要货
+                  </el-button>
+                  <el-button type="success" size="small" @click="openShoppingList">🛒 一键生成购物清单</el-button>
+                </div>
               </div>
               <el-collapse v-model="shoppingCollapse" class="shopping-collapse">
                 <el-collapse-item name="fresh">
@@ -2715,241 +4430,69 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-      </el-tab-pane>
-
-      <el-tab-pane label="⭐ 我的收藏" name="favorites">
-        <FavoritesView />
-      </el-tab-pane>
-    </el-tabs>
-
-    <div v-if="isHealthProfilePage" class="profile-standalone">
-      <section class="profile-ai-banner">
-        <div class="profile-ai-banner-copy">
-          <span class="profile-ai-banner-icon">📑</span>
-          <div>
-            <strong>懒得手动填？上传体检单，让 AI 自动为您建档</strong>
-            <p>支持体检报告、化验单图片或 PDF，AI 自动识别关键指标。</p>
           </div>
-        </div>
-        <el-button class="profile-upload-btn" @click="openProfileUpload">
-          <span class="profile-upload-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 16V4" />
-              <path d="m7 9 5-5 5 5" />
-              <path d="M5 20h14" />
-            </svg>
-          </span>
-          上传体检单
-        </el-button>
-        <input
-          ref="profileUploadInput"
-          class="profile-upload-input"
-          type="file"
-          accept="image/*,.pdf"
-          @change="handleProfileUpload"
-        />
-      </section>
 
-      <div class="profile-workspace">
-        <div class="profile-grid">
-          <section class="profile-panel">
-          <header class="profile-panel-head">
-            <div class="profile-panel-icon">🩺</div>
-            <div>
-              <h2>基础健康状况</h2>
-              <p>可多选，AI 会据此调整风险提醒与食谱建议。</p>
+          <div v-else-if="activeTab === 'shopping'" class="drawer-pane pane-shopping">
+            <div class="pane-heading">
+              <div>
+                <strong>购物清单</strong>
+                <span>自动汇总当前食谱与菜谱库加入的缺料</span>
+              </div>
+              <button type="button" class="pane-action primary" :disabled="!plan && !shoppingExtras.length" @click="openShoppingList">🛒 完整清单</button>
             </div>
-          </header>
-          <div class="profile-chip-group">
-            <button
-              v-for="item in profile?.options?.conditions || []"
-              :key="item.value"
-              type="button"
-              class="profile-chip"
-              :class="{ 'is-selected': profileForm.conditions.includes(item.value) }"
-              :aria-pressed="profileForm.conditions.includes(item.value)"
-              @click="toggleProfileValue(profileForm.conditions, item.value)"
-            >
-              <span v-if="profileForm.conditions.includes(item.value)" class="profile-chip-mark">✓</span>
-              {{ item.label }}
-            </button>
-          </div>
-        </section>
-
-        <section class="profile-panel">
-          <header class="profile-panel-head">
-            <div class="profile-panel-icon">🎯</div>
-            <div>
-              <h2>我的饮食目标</h2>
-              <p>告诉我们你当前最想达成的方向。</p>
-            </div>
-          </header>
-          <div class="profile-chip-group">
-            <button
-              v-for="item in profile?.options?.goals || []"
-              :key="item.value"
-              type="button"
-              class="profile-chip"
-              :class="{ 'is-selected': profileForm.goals.includes(item.value) }"
-              :aria-pressed="profileForm.goals.includes(item.value)"
-              @click="toggleProfileValue(profileForm.goals, item.value)"
-            >
-              <span v-if="profileForm.goals.includes(item.value)" class="profile-chip-mark">✓</span>
-              {{ item.label }}
-            </button>
-          </div>
-        </section>
-
-        <section class="profile-panel profile-panel--wide">
-          <header class="profile-panel-head">
-            <div class="profile-panel-icon">🥜</div>
-            <div>
-              <h2>过敏与忌口</h2>
-              <p>输入后按回车添加，越完整，AI 的避雷提醒越准确。</p>
-            </div>
-          </header>
-
-          <div class="profile-field">
-            <label class="profile-field-label">过敏原 / 忌口</label>
-            <div class="allergy-quick-group">
-              <button
-                v-for="item in ALLERGY_PRESETS"
-                :key="item"
-                type="button"
-                class="allergy-quick-chip"
-                :class="{ 'is-added': profileForm.allergies.includes(item) }"
-                :disabled="profileForm.allergies.includes(item)"
-                @click="addPresetAllergy(item)"
-              >
-                + {{ item }}
-              </button>
-            </div>
-            <div
-              class="allergy-tag-input"
-              :class="{ 'is-focused': allergyFocused }"
-              @click="focusAllergyInput"
-            >
-              <span
-                v-for="item in profileForm.allergies"
-                :key="item"
-                class="allergy-tag"
-              >
-                {{ item }}
-                <button
-                  type="button"
-                  class="allergy-tag-remove"
-                  :aria-label="`删除忌口 ${item}`"
-                  @click.stop="removeAllergy(item)"
-                >
-                  ×
+            <template v-if="plan || shoppingExtras.length">
+              <div class="shopping-tab-card">
+                <div class="shopping-tab-head">
+                  <strong>生鲜补购</strong>
+                  <span>{{ planShoppingGroups.fresh.length }} 项</span>
+                </div>
+                <div v-if="planShoppingGroups.fresh.length" class="shopping-pill-list">
+                  <span v-for="item in planShoppingGroups.fresh" :key="item.name" class="shopping-pill">
+                    {{ item.name }} <small>{{ item.amount }}</small>
+                  </span>
+                </div>
+                <p v-else class="hint">生鲜已经备齐，无需额外补购。</p>
+              </div>
+              <div class="shopping-tab-card">
+                <div class="shopping-tab-head">
+                  <strong>常备调料</strong>
+                  <span>{{ planShoppingGroups.staples.length }} 项</span>
+                </div>
+                <div v-if="planShoppingGroups.staples.length" class="shopping-pill-list">
+                  <span v-for="item in planShoppingGroups.staples" :key="item" class="shopping-pill">
+                    {{ item }}
+                  </span>
+                </div>
+                <p v-else class="hint">暂无调料缺口。</p>
+              </div>
+              <div class="shopping-tab-actions">
+                <button type="button" class="primary" @click="openShoppingList">打开采购清单并选规格 →</button>
+                <button type="button" class="enterprise-action" @click="goEnterpriseSupply">
+                  <el-icon><OfficeBuilding /></el-icon>
+                  去企业版协同要货
                 </button>
-              </span>
-              <input
-                ref="allergyField"
-                v-model="allergyDraft"
-                class="allergy-tag-field"
-                type="text"
-                placeholder="+ 添加忌口"
-                aria-label="添加忌口"
-                @keydown="handleAllergyKeydown"
-                @focus="allergyFocused = true"
-                @blur="onAllergyBlur"
-              />
-              <button
-                type="button"
-                class="allergy-add-btn"
-                @click.stop="addAllergy()"
-              >
-                添加
-              </button>
+                <button type="button" @click="openDrawer('plan')">返回食谱规划</button>
+              </div>
+              <p class="shop-hint">清单会随食谱替换实时更新；支持生鲜规格、调料加购与分享采购清单。</p>
+            </template>
+            <div v-else class="pane-empty">
+              <span>🛒</span>
+              <p>还没有食谱方案，先去「食谱规划」生成一份，再回来查看自动汇总的购物清单。</p>
+              <button type="button" class="pane-action primary" @click="openDrawer('plan')">去生成食谱</button>
             </div>
           </div>
 
-          <div class="profile-field">
-            <label class="profile-field-label">补充说明</label>
-            <el-input
-              v-model="profileForm.notes"
-              class="profile-notes-input"
-              type="textarea"
-              :rows="3"
-              maxlength="300"
-              show-word-limit
-              placeholder="例如：医生建议每天盐不超过 5g"
-            />
+          <div v-else-if="activeTab === 'favorites'" class="drawer-pane pane-favorites">
+            <FavoritesView />
           </div>
-
-          <div class="profile-save-row">
-            <span v-if="isProfileDirty" class="profile-unsaved">
-              <i aria-hidden="true"></i>
-              未保存
-            </span>
-            <el-button
-              type="primary"
-              class="profile-top-save profile-bottom-save"
-              :loading="profileSaving"
-              @click="saveProfile"
-            >
-              <span class="profile-save-icon" aria-hidden="true">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
-                  <path d="M17 21v-8H7v8" />
-                  <path d="M7 3v5h8" />
-                </svg>
-              </span>
-              保存并同步至全系统
-            </el-button>
-          </div>
-        </section>
         </div>
+      </aside>
 
-        <aside class="profile-twin-column">
-          <HealthTwin3D
-            v-if="showHealthTwin3D"
-            :conditions="profileForm.conditions"
-            :goals="profileForm.goals"
-            :allergies="profileForm.allergies"
-            :scan-tick="healthTwinScanTick"
-            @select="handleHealthTwinSelect"
-          />
-          <HealthTwin2D
-            v-else
-            :conditions="profileForm.conditions"
-            :goals="profileForm.goals"
-            :allergies="profileForm.allergies"
-            @select="handleHealthTwinSelect"
-          />
-        </aside>
-      </div>
+      <button v-if="!drawerOpen" type="button" class="drawer-fab" @click="drawerOpen = true">
+        <span>‹</span> 打开厨房面板
+      </button>
 
-      <section class="profile-ai-summary" :class="{ 'is-loading': healthTipLoading }">
-        <div class="profile-ai-summary-avatar">🤖</div>
-        <div class="profile-ai-summary-body">
-          <div class="profile-ai-summary-title">
-            <strong>AI 专属健康档案助理</strong>
-            <span
-              class="profile-ai-live"
-              :class="{ 'is-pending': profileAssistantState.pending }"
-            >
-              <i></i>
-              {{ profileAssistantState.title }}
-            </span>
-          </div>
-          <p class="profile-ai-summary-text">
-            {{ profileAssistantState.text }}
-          </p>
-        </div>
-      </section>
-
-      <p class="profile-privacy-note">
-        健康画像只保存在你的账号下，仅用于生成食谱建议，不会展示给其他用户。
-      </p>
+      <div v-if="loading" class="kitchen-loading"><span class="spinner"></span> 正在同步家庭库存…</div>
     </div>
 
     <el-dialog v-model="familyDialogOpen" title="家庭成员" width="min(92vw, 480px)" class="family-dialog">
@@ -3153,6 +4696,10 @@ onUnmounted(() => {
       <div class="shopping-toolbar">
         <p class="hint">生鲜按电商实际售卖单位展示，括号内保留菜谱用量；调料请按家里实际情况勾选补货。</p>
         <div class="shopping-toolbar-actions">
+          <el-button class="enterprise-supply-btn" type="success" plain size="small" @click="goEnterpriseSupply">
+            <el-icon><OfficeBuilding /></el-icon>
+            去企业版协同要货
+          </el-button>
           <el-button text size="small" @click="saveShoppingList">💾 保存清单</el-button>
           <el-button text size="small" @click="shareShoppingList">分享给家人</el-button>
         </div>
@@ -3253,7 +4800,14 @@ onUnmounted(() => {
       </template>
     </el-dialog>
 
-    <el-drawer v-model="cookingOpen" :with-header="false" direction="rtl" size="min(94vw, 680px)" class="cooking-drawer">
+    <el-drawer
+      v-model="cookingOpen"
+      :with-header="false"
+      direction="rtl"
+      size="min(94vw, 680px)"
+      class="cooking-drawer"
+      modal-class="kitchen-cook-overlay"
+    >
       <div v-if="cookingContext" class="cook-panel">
         <div class="cook-top">
           <button type="button" class="cook-close" aria-label="关闭烹饪步骤" @click="cookingOpen = false">×</button>
@@ -4017,7 +5571,806 @@ onUnmounted(() => {
 }
 
 .health-profile-page {
-  padding-bottom: 132px;
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #051937 !important;
+}
+
+.health-cockpit {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: #051937;
+}
+
+/* ===== 健康画像 360° 驾驶舱：左侧约束控制台（深色玻璃，不再使用白底表单） ===== */
+.hp-console {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  border-radius: 15px;
+  background:
+    linear-gradient(180deg, rgba(8, 38, 73, 0.86), rgba(4, 21, 44, 0.9));
+  box-shadow:
+    inset 0 1px 0 rgba(125, 230, 255, 0.08),
+    inset 0 0 26px rgba(0, 150, 230, 0.05),
+    0 9px 24px rgba(1, 10, 28, 0.2);
+  backdrop-filter: blur(8px);
+}
+
+.hp-console-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 9px 11px 8px;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.12);
+}
+
+.hp-console-kicker {
+  display: block;
+  color: #74b4d1;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.hp-console-head h2 {
+  margin: 2px 0 0;
+  color: #f2feff;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.hp-console-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 1px solid rgba(45, 226, 181, 0.25);
+  border-radius: 999px;
+  color: #6ff2d1;
+  font-size: 9px;
+  background: rgba(45, 226, 181, 0.08);
+}
+
+.hp-console-state i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.hp-console-state.is-dirty {
+  color: #ffd77e;
+  border-color: rgba(255, 200, 87, 0.28);
+  background: rgba(255, 200, 87, 0.09);
+}
+
+.hp-console-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 7px 9px 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(56, 189, 248, 0.34) transparent;
+}
+
+.hp-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hp-group-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hp-group-head > span {
+  color: #69b4d6;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+}
+
+.hp-group-head strong {
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: #e1f8ff;
+  font-size: 10.8px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hp-group-head em {
+  flex: 0 0 auto;
+  color: #86b4ca;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 8.5px;
+  font-style: normal;
+}
+
+.hp-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  gap: 4px;
+  min-width: 0;
+}
+
+.hp-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 7px;
+  overflow: hidden;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 8px;
+  color: #a8cfdf;
+  font: inherit;
+  font-size: 10.2px;
+  line-height: 1.25;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(5, 30, 58, 0.56);
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.hp-chip:hover {
+  border-color: rgba(0, 229, 255, 0.36);
+  color: #c8efff;
+}
+
+.hp-chip > i {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  border-radius: 4px;
+  color: #7bb8d0;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 800;
+  background: rgba(56, 189, 248, 0.06);
+}
+
+.hp-chip.is-on {
+  border-color: rgba(0, 229, 255, 0.48);
+  color: #e9fdff;
+  background: linear-gradient(135deg, rgba(0, 229, 255, 0.2), rgba(45, 226, 181, 0.1));
+  box-shadow: inset 0 0 12px rgba(0, 229, 255, 0.08);
+}
+
+.hp-chip.is-on > i {
+  border-color: transparent;
+  color: #042536;
+  background: #6ff2ff;
+}
+
+.hp-chip--goal.is-on {
+  border-color: rgba(45, 226, 181, 0.48);
+  background: linear-gradient(135deg, rgba(45, 226, 181, 0.18), rgba(56, 189, 248, 0.1));
+}
+
+.hp-chip--goal.is-on > i {
+  background: #2de2b5;
+}
+
+.hp-allergy-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.hp-allergy-presets button {
+  padding: 2px 7px;
+  border: 1px dashed rgba(56, 189, 248, 0.28);
+  border-radius: 999px;
+  color: #9bc5d6;
+  font: inherit;
+  font-size: 8.8px;
+  line-height: 1.4;
+  cursor: pointer;
+  background: rgba(5, 30, 58, 0.46);
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.hp-allergy-presets button:hover:not(:disabled) {
+  border-color: rgba(0, 229, 255, 0.55);
+  color: #dffcff;
+}
+
+.hp-allergy-presets button.is-added,
+.hp-allergy-presets button:disabled {
+  border-style: solid;
+  border-color: rgba(45, 226, 181, 0.34);
+  color: #5fe8c3;
+  cursor: default;
+  background: rgba(45, 226, 181, 0.08);
+}
+
+.hp-allergy-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-height: 32px;
+  padding: 3px 4px;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 9px;
+  cursor: text;
+  background: rgba(3, 22, 46, 0.72);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hp-allergy-box.is-focused {
+  border-color: rgba(0, 229, 255, 0.62);
+  box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.08);
+}
+
+.hp-allergy-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 2px 4px 2px 6px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 6px;
+  color: #e9fbff;
+  font-size: 10px;
+  line-height: 1.3;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.hp-allergy-tag button {
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #8fd7ee;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  background: rgba(4, 24, 50, 0.6);
+}
+
+.hp-allergy-tag button:hover {
+  color: #ffffff;
+  background: rgba(255, 107, 114, 0.6);
+}
+
+.hp-allergy-field {
+  flex: 1 1 68px;
+  min-width: 54px;
+  height: 20px;
+  padding: 0 3px;
+  border: 0;
+  outline: 0;
+  color: #e6fdff;
+  font: inherit;
+  font-size: 10px;
+  background: transparent;
+}
+
+.hp-allergy-field::placeholder {
+  color: #6f9cb3;
+}
+
+.hp-allergy-add {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid rgba(0, 229, 255, 0.34);
+  border-radius: 6px;
+  color: #8fefff;
+  font: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+  background: rgba(0, 229, 255, 0.1);
+}
+
+.hp-allergy-add:hover {
+  border-color: rgba(0, 229, 255, 0.7);
+  color: #ffffff;
+}
+
+.hp-allergy-hint {
+  margin: 0;
+  color: #89b7ca;
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.hp-notes-input {
+  width: 100%;
+}
+
+.hp-notes-input :deep(.el-textarea__inner) {
+  min-height: 40px !important;
+  padding: 5px 7px;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 8px;
+  color: #e6fdff;
+  font-size: 10px;
+  line-height: 1.45;
+  background: rgba(3, 22, 46, 0.72);
+  box-shadow: none;
+  resize: none;
+}
+
+.hp-notes-input :deep(.el-textarea__inner):focus {
+  border-color: rgba(0, 229, 255, 0.62);
+  box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.08);
+}
+
+.hp-notes-input :deep(.el-textarea__inner::placeholder) {
+  color: #557f97;
+}
+
+.hp-console-foot {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 5px 10px;
+  border-top: 1px solid rgba(56, 189, 248, 0.12);
+}
+
+.hp-live-link {
+  position: relative;
+  display: flex;
+  flex: 1 1 48px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-height: 48px;
+  overflow: hidden;
+  padding: 5px 8px;
+  border: 1px solid rgba(45, 226, 181, 0.18);
+  border-radius: 9px;
+  background:
+    linear-gradient(120deg, rgba(45, 226, 181, 0.08), rgba(56, 189, 248, 0.04)),
+    rgba(4, 26, 49, 0.55);
+}
+
+.hp-live-link::before {
+  content: 'LIVE';
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  color: rgba(85, 219, 189, 0.055);
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 36px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.hp-live-link::after {
+  content: '';
+  position: absolute;
+  right: -18px;
+  bottom: -28px;
+  width: 104px;
+  height: 104px;
+  border: 1px solid rgba(45, 226, 181, 0.12);
+  border-radius: 50%;
+  box-shadow: 0 0 0 13px rgba(45, 226, 181, 0.035), 0 0 0 27px rgba(56, 189, 248, 0.025);
+  pointer-events: none;
+}
+
+.hp-live-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  z-index: 1;
+}
+
+.hp-live-head > span {
+  color: #b9f4e5;
+  font-size: 9.2px;
+  font-weight: 800;
+}
+
+.hp-live-head > em {
+  color: #4d9d8b;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 6.8px;
+  font-style: normal;
+  letter-spacing: 0.12em;
+}
+
+.hp-live-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  z-index: 1;
+}
+
+.hp-live-pills span {
+  padding: 1px 5px;
+  border: 1px solid rgba(45, 226, 181, 0.22);
+  border-radius: 4px;
+  color: #85d9c3;
+  font-size: 7.9px;
+  line-height: 1.4;
+  background: rgba(45, 226, 181, 0.06);
+}
+
+.hp-live-metrics {
+  z-index: 1;
+  display: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.hp-live-metrics > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  padding: 6px 7px;
+  border: 1px solid rgba(56, 189, 248, 0.13);
+  border-radius: 6px;
+  background: rgba(4, 22, 43, 0.5);
+}
+
+.hp-live-metrics b {
+  color: #bff7e9;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.hp-live-metrics small {
+  color: #6e9d92;
+  font-size: 7.5px;
+  line-height: 1.3;
+}
+
+@media (min-height: 950px) {
+  .hp-live-metrics {
+    display: grid;
+  }
+}
+
+@media (max-height: 800px) {
+  .hp-live-link {
+    display: none;
+  }
+
+  .hp-console-scroll {
+    gap: 4px;
+    padding: 5px 8px 3px;
+  }
+
+  .hp-group {
+    gap: 3px;
+  }
+
+  .hp-chip {
+    gap: 3px;
+    min-height: 22px;
+    padding: 3px 6px;
+    font-size: 9.6px;
+  }
+
+  .hp-allergy-presets {
+    flex-wrap: nowrap;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .hp-allergy-presets::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hp-allergy-presets button {
+    flex: 0 0 auto;
+    padding: 1px 3px;
+    font-size: 7.4px;
+  }
+
+  .hp-summary-note,
+  .hp-privacy {
+    display: none;
+  }
+
+  .hp-save-sync {
+    height: 29px;
+  }
+}
+
+.hp-console-bottom {
+  display: grid;
+  gap: 3px;
+  flex: 0 0 auto;
+  padding: 6px 9px 7px;
+  border-top: 1px solid rgba(56, 189, 248, 0.16);
+  background: linear-gradient(180deg, rgba(5, 30, 58, 0.38), rgba(3, 20, 43, 0.74));
+}
+
+.hp-summary {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hp-summary-head,
+.hp-presets-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hp-summary-head > span,
+.hp-presets-head > span {
+  color: #b9e4f3;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.hp-summary-head em,
+.hp-presets-head em {
+  overflow: hidden;
+  color: #6f9eb7;
+  font-size: 8px;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hp-summary-tags {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 19px;
+  overflow: hidden;
+}
+
+.hp-summary-tag {
+  flex: 0 0 auto;
+  padding: 2px 5px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 5px;
+  color: #c7edf8;
+  font-size: 9.2px;
+  line-height: 1.35;
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.hp-summary-tag.is-goal {
+  color: #83f0d5;
+  border-color: rgba(45, 226, 181, 0.3);
+  background: rgba(45, 226, 181, 0.1);
+}
+
+.hp-summary-tag.is-allergy {
+  color: #ffb3b8;
+  border-color: rgba(255, 107, 114, 0.32);
+  background: rgba(255, 107, 114, 0.11);
+}
+
+.hp-summary-tag.is-more {
+  color: #8db8ca;
+  border-style: dashed;
+  background: transparent;
+}
+
+.hp-summary-empty {
+  margin: 0;
+  color: #779fb4;
+  font-size: 8.5px;
+  line-height: 1.35;
+}
+
+.hp-summary-note {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: #7ea8bc;
+  font-size: 8.3px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.hp-quick-presets {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hp-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.hp-preset {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 25px;
+  padding: 2px 4px;
+  overflow: hidden;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 6px;
+  color: #9dc7d6;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  background: rgba(5, 31, 60, 0.56);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.hp-preset strong {
+  overflow: hidden;
+  color: #d9f7ff;
+  font-size: 8.8px;
+  font-weight: 750;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hp-preset:hover {
+  border-color: rgba(0, 229, 255, 0.46);
+  background: rgba(9, 46, 82, 0.66);
+}
+
+.hp-preset.is-active {
+  border-color: rgba(45, 226, 181, 0.5);
+  background: linear-gradient(135deg, rgba(45, 226, 181, 0.14), rgba(56, 189, 248, 0.08));
+}
+
+.hp-preset.is-active strong {
+  color: #79f3d5;
+}
+
+.hp-save-sync {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 31px;
+  padding: 0 12px;
+  border: 1px solid rgba(125, 255, 224, 0.28);
+  border-radius: 9px;
+  color: #032f26;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 850;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  background: linear-gradient(135deg, #8cf5dc, #2de2b5);
+  box-shadow: 0 8px 20px rgba(45, 226, 181, 0.19);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+}
+
+.hp-save-sync > span {
+  font-size: 11px;
+}
+
+.hp-save-sync > i {
+  margin-left: auto;
+  font-size: 12px;
+  font-style: normal;
+}
+
+.hp-save-sync:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(45, 226, 181, 0.28);
+  filter: brightness(1.04);
+}
+
+.hp-save-sync.is-dirty {
+  box-shadow: 0 0 0 2px rgba(255, 200, 87, 0.2), 0 8px 20px rgba(45, 226, 181, 0.2);
+}
+
+.hp-save-sync:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.hp-privacy {
+  margin: 0;
+  color: #678da2;
+  font-size: 7.6px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.hp-top-btn--upload {
+  color: #afd9e9;
+  border-color: rgba(125, 211, 252, 0.22);
+  background: rgba(8, 38, 72, 0.5);
+}
+
+.hp-top-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  border-radius: 999px;
+  color: #a9e4ff;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(7, 36, 70, 0.76);
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.hp-top-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(0, 229, 255, 0.7);
+  background: rgba(10, 51, 94, 0.86);
+}
+
+.hp-top-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.hp-top-btn--save {
+  color: #042536;
+  border-color: transparent;
+  background: linear-gradient(135deg, #7fe8ff, #2de2b5);
+  box-shadow: 0 7px 18px rgba(0, 229, 255, 0.18);
+}
+
+.hp-top-btn--save.is-dirty {
+  box-shadow: 0 0 0 2px rgba(255, 200, 87, 0.28), 0 7px 18px rgba(0, 229, 255, 0.18);
+}
+
+.hp-top-btn--save:disabled {
+  opacity: 0.7;
 }
 
 .profile-standalone {
@@ -5140,6 +7493,27 @@ onUnmounted(() => {
   border-color: #cfe3d9;
 }
 
+.meal-card.is-book-active {
+  border-color: rgba(224, 157, 88, 0.86);
+  box-shadow: 0 0 0 2px rgba(247, 197, 133, 0.28), 0 16px 30px rgba(160, 103, 52, 0.14);
+}
+
+.meal-card.is-book-active::after {
+  content: '📖 当前书页';
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 2;
+  padding: 3px 7px;
+  border-radius: 999px;
+  color: #5a3c22;
+  font-size: 9px;
+  font-weight: 800;
+  background: rgba(255, 239, 209, 0.94);
+  box-shadow: 0 4px 10px rgba(112, 73, 36, 0.12);
+  pointer-events: none;
+}
+
 .meal-expand-hint {
   margin-left: auto;
   color: #8aa196;
@@ -5430,6 +7804,41 @@ onUnmounted(() => {
   border-radius: 999px !important;
   background: #0f6b52 !important;
   color: #ffffff !important;
+}
+
+.shopping-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.shopping-head .enterprise-supply-entry {
+  border: 1px solid #8fc9ae !important;
+  background: #f7fdf9 !important;
+  color: #17664d !important;
+  font-weight: 650;
+}
+
+.shopping-head .enterprise-supply-entry:hover {
+  background: #e9f8ef !important;
+}
+
+.shopping-toolbar-actions .enterprise-supply-btn {
+  margin-right: 6px;
+  border-color: #b7dcc7;
+  background: #f5fcf7;
+  color: #17664d;
+}
+
+.shopping-tab-actions button.enterprise-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-color: #b8dac7;
+  background: #f6fcf8;
+  color: #17664d;
+  font-weight: 650;
 }
 
 .shopping-columns {
@@ -5876,6 +8285,25 @@ onUnmounted(() => {
   }
 }
 
+/*
+ * 厨房页里的 Element Plus 弹层（烹饪抽屉、采购清单、家庭/添加/导入、二次确认等）
+ * 全部经 teleport 挂在 body 上，但它们仍属于厨房工作流。统一从 HUD 下沿开始，
+ * 这样全局导航、家庭信息、健康画像和临期胶囊永远不被遮住。
+ */
+:global(html.kitchen-viewport-lock .el-overlay) {
+  top: var(--kitchen-hud-bottom, 62px) !important;
+  height: auto !important;
+}
+
+:global(html.kitchen-viewport-lock .el-overlay-dialog) {
+  top: var(--kitchen-hud-bottom, 62px) !important;
+  height: auto !important;
+}
+
+:global(html.kitchen-viewport-lock .el-overlay-message-box) {
+  top: var(--kitchen-hud-bottom, 62px) !important;
+}
+
 .cooking-drawer :deep(.el-drawer__body) {
   padding: 0;
   overflow: hidden;
@@ -6267,7 +8695,31 @@ onUnmounted(() => {
   }
 
   .health-profile-page {
-    padding-bottom: 190px;
+    padding-bottom: 0;
+  }
+}
+
+/* 手机：驾驶舱整页本地滚动，底部导航保持可见；不再裁切 / 叠压。 */
+@media (max-width: 767px) {
+  .health-profile-page {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .health-cockpit {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+  }
+
+  .hp-console {
+    height: auto;
+    overflow: visible;
+  }
+
+  .hp-console-scroll {
+    overflow: visible;
   }
 }
 
@@ -6415,13 +8867,16 @@ onUnmounted(() => {
 
 /* ===== 健康画像：左侧表单不变，右侧 3D 健康孪生 ===== */
 .profile-standalone {
-  max-width: 1320px;
+  max-width: 1520px;
 }
 
 .profile-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 430px);
-  gap: 16px;
+  /* 左侧保留“基础健康状况 / 我的饮食目标”正常双列，同时把更多宽度让给 360 大屏。
+     480px 时每张表单卡约 240px，9 个健康勾选按钮不会再被挤成一人一行；
+     宽屏时左栏按比例呼吸，但不会压过右侧大屏形成头重脚轻。 */
+  grid-template-columns: minmax(480px, 1.1fr) minmax(0, 1.55fr);
+  gap: 18px;
   align-items: start;
 }
 
@@ -6437,6 +8892,2644 @@ onUnmounted(() => {
 
   .profile-twin-column {
     position: static;
+  }
+}
+
+@media (min-width: 1101px) {
+  .profile-grid {
+    align-content: start;
+  }
+
+  .profile-panel {
+    min-width: 0;
+  }
+}
+
+/* ===== 3D 智膳小厨房 ===== */
+.kitchen-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 26px;
+  align-items: center;
+  margin-bottom: 18px;
+  padding: 26px 28px;
+  overflow: hidden;
+  border: 1px solid rgba(133, 231, 204, 0.16);
+  border-radius: 26px;
+  background:
+    radial-gradient(circle at 84% 18%, rgba(255, 169, 94, 0.26), transparent 42%),
+    radial-gradient(circle at 8% 88%, rgba(76, 214, 182, 0.16), transparent 45%),
+    linear-gradient(135deg, #0d2a32 0%, #0c2029 48%, #101a2b 100%);
+  box-shadow: 0 22px 54px rgba(13, 48, 52, 0.2);
+  color: #edfffa;
+}
+
+.kitchen-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px);
+  background-size: 34px 34px;
+  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.55), transparent 66%);
+  pointer-events: none;
+}
+
+.kitchen-hero-copy {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.kitchen-hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid rgba(143, 255, 224, 0.26);
+  border-radius: 999px;
+  background: rgba(4, 24, 30, 0.42);
+  color: #8fe9d3;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.kitchen-hero h2 {
+  margin: 12px 0 8px;
+  color: #f4fffb;
+  font-size: clamp(22px, 2.2vw, 30px);
+  font-weight: 800;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
+}
+
+.kitchen-hero-desc {
+  max-width: 640px;
+  margin: 0;
+  color: #b8d8cf;
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.kitchen-hero-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.kitchen-hero-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  color: #d7f2ea;
+  font-size: 11.5px;
+  line-height: 1.3;
+  backdrop-filter: blur(8px);
+}
+
+.kitchen-hero-chip.warn {
+  border-color: rgba(255, 185, 92, 0.28);
+  background: rgba(255, 178, 80, 0.1);
+  color: #ffce85;
+}
+
+.kitchen-hero-chip.danger {
+  border-color: rgba(255, 130, 115, 0.28);
+  background: rgba(255, 120, 104, 0.1);
+  color: #ffa49a;
+}
+
+.kitchen-hero-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  color: #93b9ae;
+  font-size: 10.5px;
+}
+
+.kitchen-hero-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.kitchen-legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6fe3c2;
+  box-shadow: 0 0 8px rgba(111, 227, 194, 0.85);
+}
+
+.kitchen-legend-dot.expiring {
+  background: #ffb347;
+  box-shadow: 0 0 8px rgba(255, 179, 71, 0.9);
+}
+
+.kitchen-legend-dot.expired {
+  background: #ff6f61;
+  box-shadow: 0 0 8px rgba(255, 111, 97, 0.9);
+}
+
+.kitchen-hero-tip {
+  color: #719b90;
+}
+
+.kitchen-hero-stage {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 280px;
+  min-width: 0;
+}
+
+.kitchen-hero-stage :deep(.kitchen-shell) {
+  width: 100%;
+  height: 100%;
+}
+
+/* 已完成 / 缺失早餐的显式占位，不再悄悄消失 */
+.meal-card.is-done {
+  border-color: #bfe7d4;
+  background: #f7fdf9;
+}
+
+.meal-card.is-done .meal-cover {
+  filter: saturate(0.58);
+  opacity: 0.8;
+}
+
+.meal-done-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 3px 8px;
+  border: 1px solid rgba(33, 130, 94, 0.2);
+  border-radius: 999px;
+  background: rgba(238, 255, 246, 0.94);
+  color: #1f7a5b;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  box-shadow: 0 4px 12px rgba(24, 96, 70, 0.12);
+}
+
+.breakfast-recorded {
+  border-style: dashed;
+  border-color: #ecc78a;
+  background: #fffdf5;
+}
+
+.breakfast-recorded .meal-cover {
+  background: linear-gradient(135deg, #fff8e9, #ffe3b7);
+}
+
+.breakfast-recorded-text {
+  margin: 12px 0 0;
+  color: #796748;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+@media (max-width: 1100px) {
+  .kitchen-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kitchen-hero-stage {
+    justify-self: center;
+    max-width: 520px;
+    height: 300px;
+  }
+}
+
+@media (max-width: 767px) {
+  .kitchen-hero {
+    padding: 18px 16px;
+    border-radius: 20px;
+  }
+
+  .kitchen-hero h2 {
+    font-size: 21px;
+  }
+
+  .kitchen-hero-desc {
+    font-size: 12px;
+  }
+
+  .kitchen-hero-chip {
+    font-size: 10.5px;
+  }
+
+  .kitchen-hero-tip {
+    display: none;
+  }
+
+  .kitchen-hero-stage {
+    height: 260px;
+  }
+}
+
+/* ============================================================
+   3D 智膳厨房与 AI 厨师助手：全屏场景 + 玻璃 HUD + 可折叠抽屉
+   ============================================================ */
+
+.pantry-page.kitchen-page-shell {
+  position: relative;
+  /* 锁死“侧栏之外的剩余视口”，既不会横向溢出，也不会把底部三餐卡切到视口外。 */
+  width: calc(100vw - var(--sidebar-w));
+  max-width: calc(100vw - var(--sidebar-w));
+  height: calc(100vh - var(--header-h));
+  height: calc(100dvh - var(--header-h));
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #0b2b30 !important;
+  overscroll-behavior: none;
+}
+
+.pantry-page.kitchen-page-shell.is-immersive {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  /* 真正盖住全局顶栏/侧栏，沉浸工具条才不会被 header 拦截点击。 */
+  margin: 0;
+  border-radius: 0;
+}
+
+.kitchen-page {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: #f7f3e6;
+  background:
+    radial-gradient(circle at 50% 32%, rgba(125, 190, 165, 0.2), transparent 48%),
+    linear-gradient(180deg, #0b2b32 0%, #0a2329 58%, #071a1f 100%);
+}
+
+.kitchen-stage-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.kitchen-stage {
+  --stage-footer-gap: 16px;
+  --stage-footer-height: 84px;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 0;
+  background: #0b2830;
+  box-shadow: inset 0 0 120px rgba(0, 0, 0, 0.32);
+}
+
+/* ---------- 顶部玻璃 HUD ---------- */
+
+.kitchen-hud {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 18px 10px;
+  background: linear-gradient(180deg, rgba(5, 24, 29, 0.95) 0%, rgba(5, 24, 29, 0.76) 76%, rgba(5, 24, 29, 0) 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(14px);
+}
+
+/* 第一行：家庭/房间统计天气/全部入口；第二行：健康画像 + 单行临期胶囊。 */
+.hud-main {
+  display: grid;
+  grid-template-columns: minmax(210px, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.hud-sub {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hud-left,
+.hud-center,
+.hud-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hud-center {
+  justify-content: center;
+  flex-wrap: nowrap;
+  overflow: visible;
+}
+
+.hud-right {
+  justify-content: flex-end;
+}
+
+.hud-family {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 14px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  transition: background 0.2s ease;
+}
+
+.hud-family:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.hud-logo {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  font-size: 21px;
+  background: linear-gradient(145deg, #f9e3b6, #e8c88e);
+  box-shadow: 0 7px 18px rgba(0, 0, 0, 0.28), inset 0 -2px 0 rgba(136, 93, 33, 0.12);
+}
+
+.hud-family-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.hud-family-copy strong {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #fffaf0;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.hud-family-copy small {
+  margin-top: 2px;
+  color: rgba(234, 244, 236, 0.58);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.hud-invite {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 209, 138, 0.26);
+  border-radius: 999px;
+  color: #ffe9c2;
+  font-size: 11px;
+  cursor: pointer;
+  background: rgba(255, 209, 138, 0.09);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.hud-invite:hover {
+  background: rgba(255, 209, 138, 0.17);
+  border-color: rgba(255, 209, 138, 0.48);
+}
+
+.hud-invite span {
+  color: rgba(255, 233, 194, 0.62);
+}
+
+.hud-invite b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.12em;
+  font-size: 12px;
+}
+
+.hud-invite em {
+  color: rgba(255, 233, 194, 0.52);
+  font-style: normal;
+  font-size: 10px;
+}
+
+.hud-stats-capsule {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 999px;
+  background: rgba(6, 28, 32, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(12px);
+}
+
+.hud-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: rgba(244, 249, 240, 0.76);
+  font-size: 11px;
+  white-space: nowrap;
+  background: transparent;
+}
+
+.hud-stat i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #8ee1bc;
+  box-shadow: 0 0 9px rgba(142, 225, 188, 0.7);
+}
+
+.hud-stat b {
+  color: #fffdf5;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.hud-stat.expiring i {
+  background: #ffd17d;
+  box-shadow: 0 0 9px rgba(255, 209, 125, 0.7);
+}
+
+.hud-stat.expiring.alert {
+  border-color: rgba(255, 209, 125, 0.42);
+  background: rgba(255, 190, 80, 0.12);
+}
+
+.hud-stat.expired i {
+  background: #ff8d7f;
+  box-shadow: 0 0 9px rgba(255, 141, 127, 0.7);
+}
+
+.hud-stat.expired.alert {
+  border-color: rgba(255, 141, 127, 0.45);
+  background: rgba(255, 120, 108, 0.13);
+}
+
+.hud-weather-widget {
+  flex: 0 0 auto;
+}
+
+.hud-weather-widget :deep(.weather-widget) {
+  color: #f8f4e7;
+}
+
+.hud-weather-widget :deep(.weather-trigger) {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  color: #f8f4e7;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: none;
+}
+
+.hud-weather-widget :deep(.weather-trigger:hover) {
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.hud-weather-widget :deep(.weather-line strong),
+.hud-weather-widget :deep(.weather-line span),
+.hud-weather-widget :deep(.weather-chevron) {
+  color: #f8f4e7;
+}
+
+/* HUD 只展示短天气，完整城市/天气现象通过原生 title 悬停查看。 */
+.hud-weather-widget :deep(.weather-line strong) {
+  max-width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-weather-widget :deep(.weather-line span) {
+  max-width: 124px;
+}
+
+.hud-weather-widget :deep(.weather-menu) {
+  color: #244336;
+  background: #fffdf7;
+  border-color: rgba(134, 170, 151, 0.28);
+}
+
+/* 第二行左侧健康画像：只放 3 个核心标签，其余在「+N」里。 */
+.hud-sub .hud-profile {
+  flex: 0 0 auto;
+  max-width: 390px;
+}
+
+.hud-sub .hud-profile-tags {
+  overflow: hidden;
+}
+
+.hud-profile {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  max-width: 390px;
+  min-width: 0;
+  padding: 4px 7px 4px 8px;
+  border: 1px solid rgba(143, 228, 194, 0.24);
+  border-radius: 999px;
+  color: #c9f5e3;
+  font-size: 11px;
+  cursor: pointer;
+  background: rgba(95, 190, 154, 0.11);
+  transition: background 0.2s ease;
+}
+
+.hud-profile:hover {
+  background: rgba(95, 190, 154, 0.2);
+}
+
+.hud-profile-icon {
+  flex: 0 0 auto;
+  font-size: 11px;
+}
+
+.hud-profile-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hud-profile-tag {
+  flex: 0 0 auto;
+  max-width: 74px;
+  overflow: hidden;
+  padding: 2px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  color: #d6f8e9;
+  font-size: 9.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.hud-profile-tag.is-empty {
+  color: rgba(214, 248, 233, 0.6);
+}
+
+.hud-profile-tag.is-allergy {
+  color: #ffe1d6;
+  border-color: rgba(255, 168, 139, 0.38);
+  background: rgba(255, 122, 91, 0.2);
+}
+
+.hud-profile-tag.is-condition {
+  color: #d6f8e9;
+  border-color: rgba(143, 228, 194, 0.28);
+  background: rgba(112, 207, 170, 0.16);
+}
+
+.hud-profile-tag.is-goal {
+  color: #fff0c9;
+  border-color: rgba(255, 214, 143, 0.26);
+  background: rgba(242, 181, 94, 0.14);
+}
+
+.hud-profile-tag.is-more {
+  color: rgba(224, 248, 236, 0.74);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.hud-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 999px;
+  color: rgba(255, 249, 235, 0.86);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.07);
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.hud-action:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+  transform: translateY(-1px);
+}
+
+.hud-action.primary {
+  color: #11352c;
+  font-weight: 700;
+  border-color: transparent;
+  background: linear-gradient(145deg, #b8f1d4, #72d5b0);
+  box-shadow: 0 6px 18px rgba(25, 145, 110, 0.3);
+}
+
+.hud-action.primary:hover {
+  background: linear-gradient(145deg, #c9f7e0, #7fe0bb);
+}
+
+.hud-action.icon {
+  width: 34px;
+  padding: 0;
+  font-size: 17px;
+}
+
+.hud-action:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  transform: none;
+}
+
+.kitchen-error-toast {
+  position: absolute;
+  top: calc(var(--kitchen-hud-height, 104px) + 8px);
+  left: 50%;
+  z-index: 21;
+  max-width: min(520px, calc(100% - 36px));
+  padding: 8px 13px;
+  border: 1px solid rgba(255, 150, 135, 0.36);
+  border-radius: 999px;
+  color: #ffd9d3;
+  font-size: 12px;
+  background: rgba(83, 28, 25, 0.86);
+  transform: translateX(-50%);
+  backdrop-filter: blur(12px);
+}
+
+/* ---------- 顶部第二行：单行临期胶囊 ---------- */
+
+.hud-reminder-inline {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: visible;
+}
+
+.kitchen-reminder-strip {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 6px 4px 10px;
+  overflow: visible;
+  border: 1px solid rgba(255, 209, 125, 0.26);
+  border-radius: 18px;
+  background: rgba(20, 35, 32, 0.58);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+}
+
+.reminder-digest-btn {
+  flex: 0 0 auto;
+  padding: 4px 9px;
+  border: 1px solid rgba(255, 196, 104, 0.36);
+  border-radius: 999px;
+  color: #ffe2b0;
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  background: linear-gradient(135deg, rgba(255, 180, 80, 0.18), rgba(31, 139, 128, 0.2));
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.reminder-digest-btn:hover:not(:disabled) {
+  border-color: rgba(255, 211, 136, 0.7);
+  background: linear-gradient(135deg, rgba(255, 180, 80, 0.28), rgba(38, 170, 154, 0.28));
+  transform: translateY(-1px);
+}
+
+.reminder-digest-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.digest-short {
+  display: none;
+}
+
+.reminder-label {
+  flex: 0 0 auto;
+  color: #ffd596;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.reminder-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: clamp(110px, 18vw, 190px);
+  padding: 4px 9px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  color: #fff3dc;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(255, 188, 91, 0.15);
+}
+
+.reminder-pill.expired {
+  color: #ffd4ce;
+  background: rgba(255, 122, 108, 0.18);
+}
+
+.reminder-pill:hover {
+  background: rgba(255, 196, 104, 0.26);
+}
+
+.reminder-more {
+  flex: 0 0 auto;
+  border: 0;
+  color: #ffe4b7;
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+}
+
+/* ---------- 场景内悬浮元素 ---------- */
+
+.stage-badge {
+  position: absolute;
+  left: 18px;
+  bottom: calc(var(--stage-footer-gap) + 8px + var(--stage-footer-height));
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  color: rgba(244, 250, 242, 0.7);
+  font-size: 11px;
+  background: rgba(7, 26, 31, 0.5);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.stage-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #8ee1bc;
+  box-shadow: 0 0 8px rgba(142, 225, 188, 0.8);
+}
+
+.stage-badge span {
+  color: rgba(244, 250, 242, 0.35);
+}
+
+.stage-tools {
+  position: absolute;
+  left: 18px;
+  bottom: calc(var(--stage-footer-gap) + 46px + var(--stage-footer-height));
+  z-index: 16;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-width: 300px;
+}
+
+.stage-tools button,
+.immersive-toolbar button,
+.stage-footer-actions button {
+  padding: 7px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: rgba(255, 250, 238, 0.82);
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(8, 28, 33, 0.62);
+  backdrop-filter: blur(10px);
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.stage-tools button:hover,
+.immersive-toolbar button:hover,
+.stage-footer-actions button:hover {
+  background: rgba(28, 63, 62, 0.86);
+  border-color: rgba(255, 255, 255, 0.3);
+  transform: translateY(-1px);
+}
+
+.stage-tools button.immersive-btn {
+  color: #10392d;
+  font-weight: 700;
+  border-color: transparent;
+  background: linear-gradient(145deg, #ffdf9e, #f1bd68);
+}
+
+.stage-footer-actions button.primary,
+.immersive-toolbar button.primary {
+  color: #11372c;
+  font-weight: 700;
+  border-color: transparent;
+  background: linear-gradient(145deg, #b9f2d6, #72d6b0);
+}
+
+.stage-footer-actions button.stage-book-btn {
+  color: #4a3522;
+  font-weight: 800;
+  border-color: rgba(255, 226, 183, 0.72);
+  background: linear-gradient(145deg, #ffe6be, #f3c47f);
+  box-shadow: 0 6px 16px rgba(3, 20, 24, 0.18);
+}
+
+.stage-footer-actions button.stage-book-btn:hover {
+  background: linear-gradient(145deg, #fff0d4, #f6ce92);
+}
+
+.stage-footer-actions button.stage-shopping-btn {
+  color: #ffe3b5;
+  border-color: rgba(255, 203, 125, 0.36);
+  background: rgba(255, 178, 78, 0.14);
+}
+
+.stage-footer-actions button.stage-shopping-btn:hover {
+  border-color: rgba(255, 211, 147, 0.66);
+  background: rgba(255, 178, 78, 0.24);
+}
+
+.stage-footer-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* 食材详情弹窗：位于 HUD 之下、右侧抽屉之上，居中玻璃卡，禁止左上角裁切。 */
+.kitchen-detail-layer {
+  position: absolute;
+  top: var(--kitchen-hud-height, 104px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(3, 18, 22, 0.58);
+  backdrop-filter: blur(7px) saturate(0.94);
+  animation: kitchen-detail-fade 0.18s ease-out;
+}
+
+@keyframes kitchen-detail-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.kitchen-detail-modal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 100%);
+  max-height: min(680px, 100%);
+  overflow: hidden;
+  color: #28463a;
+  border: 1px solid rgba(255, 250, 229, 0.74);
+  border-radius: 26px;
+  background:
+    radial-gradient(circle at 92% 0%, rgba(255, 205, 132, 0.22), transparent 42%),
+    radial-gradient(circle at 0% 100%, rgba(119, 208, 181, 0.2), transparent 46%),
+    linear-gradient(155deg, rgba(255, 252, 241, 0.98), rgba(239, 251, 244, 0.96) 58%, rgba(228, 247, 237, 0.97));
+  box-shadow: 0 30px 90px rgba(2, 15, 18, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(24px) saturate(1.08);
+  animation: kitchen-detail-in 0.22s cubic-bezier(0.2, 0.85, 0.3, 1);
+}
+
+@keyframes kitchen-detail-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.detail-modal-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 17px 16px 14px 18px;
+  border-bottom: 1px solid rgba(121, 160, 138, 0.16);
+  background: linear-gradient(180deg, rgba(255, 253, 244, 0.88), rgba(244, 252, 246, 0.58));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.detail-emoji {
+  display: grid;
+  flex: 0 0 auto;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border-radius: 15px;
+  font-size: 26px;
+  background: linear-gradient(145deg, #fff9ea, #dff4e8);
+  box-shadow: 0 8px 18px rgba(48, 97, 72, 0.12), inset 0 -3px 0 rgba(64, 131, 97, 0.08);
+}
+
+.detail-title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.detail-title small {
+  color: #7e9a89;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.detail-title h3 {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  color: #1f4738;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.45;
+}
+
+.detail-close {
+  flex: 0 0 auto;
+  width: 31px;
+  height: 31px;
+  margin-top: 1px;
+  border: 1px solid rgba(120, 158, 137, 0.24);
+  border-radius: 50%;
+  color: #5f7a6b;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  background: rgba(255, 253, 244, 0.78);
+  transition: background 0.18s ease, transform 0.18s ease;
+}
+
+.detail-close:hover {
+  background: #fff9e9;
+  transform: rotate(4deg);
+}
+
+.detail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 18px 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c4d6ca transparent;
+}
+
+.detail-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 11px;
+}
+
+.detail-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.detail-status-badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.detail-status-badge.status-expired {
+  color: #a8453a;
+  background: rgba(255, 112, 98, 0.16);
+}
+
+.detail-status-badge.status-expiring {
+  color: #8a5a18;
+  background: rgba(255, 180, 73, 0.2);
+}
+
+.detail-status-badge.status-fresh {
+  color: #20755b;
+  background: rgba(86, 200, 163, 0.18);
+}
+
+.detail-status-badge.status-no_expiry {
+  color: #4f6a62;
+  background: rgba(112, 143, 134, 0.14);
+}
+
+.detail-share {
+  color: #8ba194;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid rgba(129, 173, 149, 0.18);
+  border-radius: 15px;
+  background: rgba(223, 243, 232, 0.48);
+}
+
+.detail-grid > div {
+  min-width: 0;
+}
+
+.detail-grid .detail-note {
+  grid-column: 1 / -1;
+}
+
+.detail-grid dt {
+  color: #839a8c;
+  font-size: 10.5px;
+}
+
+.detail-grid dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  color: #2d4b3e;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.55;
+}
+
+.detail-grid dd.status-expired {
+  color: #b54c41;
+}
+
+.detail-grid dd.status-expiring {
+  color: #a16a1f;
+}
+
+.detail-grid dd.status-fresh {
+  color: #237b60;
+}
+
+.detail-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px 16px;
+  border-top: 1px solid rgba(126, 162, 141, 0.14);
+  background: linear-gradient(180deg, rgba(255, 252, 243, 0.42), rgba(238, 251, 244, 0.7));
+}
+
+.detail-actions button {
+  flex: 1 1 130px;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid #cbe2d5;
+  border-radius: 12px;
+  color: #2a5e4b;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+  background: rgba(255, 255, 252, 0.92);
+  transition: background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.detail-actions button:hover {
+  background: #f4fcf7;
+  box-shadow: 0 6px 14px rgba(44, 99, 75, 0.1);
+  transform: translateY(-1px);
+}
+
+.detail-actions button.primary {
+  color: #fffef8;
+  border-color: transparent;
+  background: linear-gradient(135deg, #2f927c, #176c63);
+  box-shadow: 0 8px 18px rgba(23, 108, 99, 0.22);
+}
+
+.detail-actions button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+  transform: none;
+}
+
+/* 场景底部操作条 */
+.kitchen-stage-footer {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 16px;
+  z-index: 14;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  background: rgba(7, 25, 30, 0.62);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.2);
+  backdrop-filter: blur(14px);
+  transition: right 0.24s ease;
+}
+
+.kitchen-page.drawer-open .kitchen-stage-footer {
+  right: calc(min(520px, 94vw) + 28px);
+}
+
+.stage-meal-strip {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: stretch;
+  gap: 7px;
+  min-width: 0;
+  overflow: visible;
+}
+
+.stage-meal-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.stage-meal-card {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 49px;
+  overflow: hidden;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 13px;
+  color: #29483b;
+  text-align: left;
+  cursor: pointer;
+  background: linear-gradient(145deg, rgba(255, 253, 244, 0.95), rgba(234, 249, 241, 0.9));
+  box-shadow: 0 7px 18px rgba(1, 18, 22, 0.16);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.stage-meal-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(1, 18, 22, 0.24);
+}
+
+.stage-meal-card small {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 4px;
+  max-width: 100%;
+  color: #60917c;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: normal;
+}
+
+.stage-meal-card small span {
+  white-space: nowrap;
+}
+
+.stage-meal-card strong {
+  display: -webkit-box;
+  min-height: 2.7em;
+  overflow: hidden;
+  color: #244538;
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.stage-meal-more {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 0 8px;
+  color: rgba(227, 250, 238, 0.72);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.stage-footer-info {
+  display: flex;
+  flex: 1 1 240px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.stage-plan-chip {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border-radius: 999px;
+  color: rgba(255, 248, 233, 0.62);
+  font-size: 11px;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.stage-plan-chip.ready {
+  color: #d8faea;
+  background: rgba(111, 209, 170, 0.15);
+}
+
+.stage-plan-chip.planning {
+  color: #ffe7ba;
+  background: rgba(237, 176, 94, 0.18);
+}
+
+.stage-shop-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 220, 164, 0.28);
+  border-radius: 999px;
+  color: #ffe4b8;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(255, 200, 120, 0.1);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.stage-shop-chip:hover {
+  border-color: rgba(255, 220, 164, 0.5);
+  background: rgba(255, 200, 120, 0.18);
+}
+
+.stage-shop-chip b {
+  font-size: 12px;
+}
+
+.stage-summary {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow: hidden;
+  color: rgba(255, 249, 235, 0.52);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-footer-actions {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stage-footer-actions button {
+  margin: 0;
+}
+
+/* 沉浸式工具条 */
+.immersive-toolbar {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  z-index: 4100;
+  display: flex;
+  gap: 8px;
+}
+
+.pantry-page.is-immersive .kitchen-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  border-radius: 0;
+}
+
+.pantry-page.is-immersive .kitchen-hud,
+.pantry-page.is-immersive .kitchen-drawer,
+.pantry-page.is-immersive .drawer-fab,
+.pantry-page.is-immersive .stage-badge,
+.pantry-page.is-immersive .stage-tools,
+.pantry-page.is-immersive .kitchen-stage-footer {
+  display: none;
+}
+
+/* ---------- 右侧可折叠抽屉 ---------- */
+
+.kitchen-drawer {
+  position: absolute;
+  top: calc(var(--kitchen-hud-height, 104px) + 2px);
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 94vw);
+  overflow: hidden;
+  color: #254237;
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 28px 0 0 0;
+  background:
+    radial-gradient(circle at 92% 4%, rgba(191, 235, 213, 0.62), transparent 38%),
+    radial-gradient(circle at 0% 100%, rgba(255, 232, 188, 0.5), transparent 42%),
+    linear-gradient(155deg, rgba(255, 252, 243, 0.94), rgba(242, 252, 246, 0.92) 52%, rgba(231, 248, 239, 0.94));
+  box-shadow: -18px 0 54px rgba(2, 17, 21, 0.32), 0 20px 50px rgba(2, 17, 21, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  backdrop-filter: blur(26px) saturate(1.16);
+  transform: translateX(102%);
+  transition: transform 0.26s cubic-bezier(0.22, 0.78, 0.3, 1);
+}
+
+.kitchen-drawer.is-open {
+  transform: translateX(0);
+}
+
+.kitchen-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 11px 12px 9px;
+  border-bottom: 1px solid rgba(126, 162, 141, 0.18);
+  background: linear-gradient(180deg, rgba(255, 252, 243, 0.86), rgba(245, 253, 248, 0.62));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+.drawer-tab-list {
+  display: flex;
+  flex: 1;
+  gap: 5px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.drawer-tab-list::-webkit-scrollbar {
+  display: none;
+}
+
+.drawer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: #6f8577;
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.drawer-tab:hover {
+  color: #2e6651;
+  background: rgba(220, 243, 230, 0.6);
+}
+
+.drawer-tab.active {
+  color: #1e5c46;
+  border-color: rgba(255, 255, 255, 0.82);
+  font-weight: 700;
+  background: linear-gradient(145deg, rgba(255, 253, 244, 0.96), rgba(219, 245, 230, 0.92));
+  box-shadow: 0 4px 12px rgba(48, 110, 82, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.drawer-collapse {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border: 1px solid rgba(124, 164, 141, 0.24);
+  border-radius: 50%;
+  color: #547061;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  background: linear-gradient(145deg, rgba(255, 253, 246, 0.95), rgba(232, 248, 240, 0.9));
+  box-shadow: 0 3px 10px rgba(47, 97, 76, 0.08);
+}
+
+.drawer-collapse:hover {
+  background: linear-gradient(145deg, #fffdf5, #dff4e9);
+}
+
+.kitchen-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 14px 22px;
+  scrollbar-width: thin;
+  scrollbar-color: #c4d6ca #edf4ef;
+}
+
+.kitchen-drawer-body.is-ai {
+  padding: 0;
+  overflow: hidden;
+}
+
+.drawer-pane {
+  min-width: 0;
+}
+
+.drawer-pane.pane-ai {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-pane.pane-ai > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.drawer-pane.pane-favorites :deep(.page) {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0 0 20px;
+  min-height: 0;
+  background: transparent;
+}
+
+/* 收藏抽屉：头部固定为「左标题 + 右紧凑按钮」的横向卡片，标题绝不竖排。 */
+.drawer-pane.pane-favorites :deep(.favorites-hero) {
+  display: grid;
+  grid-template-columns: minmax(96px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0 0 14px;
+  padding: 12px 13px;
+  border-radius: 17px;
+}
+
+.drawer-pane.pane-favorites :deep(.favorites-hero-copy) {
+  min-width: 0;
+}
+
+.drawer-pane.pane-favorites :deep(.favorites-eyebrow) {
+  display: block;
+  overflow: hidden;
+  font-size: 8px;
+  letter-spacing: 0.11em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-pane.pane-favorites :deep(.favorites-title) {
+  margin: 3px 0 4px;
+  font-size: 23px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.drawer-pane.pane-favorites :deep(.favorites-subtitle) {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 10.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.drawer-pane.pane-favorites :deep(.favorites-hero-side) {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-pane.pane-favorites :deep(.hero-dish) {
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 999px;
+}
+
+.drawer-pane.pane-favorites :deep(.hero-dish-thumb),
+.drawer-pane.pane-favorites :deep(.hero-dish-meta strong) {
+  display: none;
+}
+
+.drawer-pane.pane-favorites :deep(.hero-dish-meta span) {
+  color: #8a5d34;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.drawer-pane.pane-favorites :deep(.hero-actions) {
+  gap: 5px;
+}
+
+.drawer-pane.pane-favorites :deep(.hero-actions .el-button) {
+  height: 27px;
+  margin-left: 0 !important;
+  padding: 0 9px;
+  font-size: 10.5px;
+}
+
+.drawer-pane.pane-favorites :deep(.favorite-grid),
+.drawer-pane.pane-favorites :deep(.favorite-loading) {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.drawer-pane.pane-favorites :deep(.favorite-card) {
+  width: 100%;
+  min-height: 0;
+  padding: 15px;
+  border-radius: 16px;
+}
+
+.drawer-pane.pane-plan .plan-controls {
+  padding: 13px;
+  border-radius: 15px;
+}
+
+.drawer-pane.pane-plan .plan-form {
+  gap: 9px 10px;
+}
+
+.drawer-pane.pane-plan .plan-preference {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.drawer-pane.pane-plan .plan-generate-btn {
+  width: 100%;
+}
+
+.drawer-pane.pane-plan .plan-weather-hint {
+  flex: 1 1 100%;
+  margin: 0;
+  color: #7e9286;
+  font-size: 11px;
+}
+
+.drawer-pane .toolbar {
+  gap: 7px;
+}
+
+.drawer-pane .toolbar .el-input {
+  flex: 1 1 150px;
+}
+
+.drawer-pane .toolbar .el-select {
+  width: 120px;
+}
+
+.drawer-pane .table-card {
+  overflow: hidden;
+}
+
+.pane-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 11px;
+}
+
+.pane-heading > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pane-heading strong {
+  color: #234536;
+  font-size: 15px;
+}
+
+.pane-heading span {
+  margin-top: 3px;
+  color: #84998b;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pane-action {
+  flex: 0 0 auto;
+  padding: 7px 11px;
+  border: 1px solid #cfe4d8;
+  border-radius: 999px;
+  color: #2b624e;
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  background: #fff;
+  transition: background 0.18s ease, transform 0.18s ease;
+}
+
+.pane-action:hover {
+  background: #effaf3;
+  transform: translateY(-1px);
+}
+
+.pane-action.primary {
+  color: #fffef8;
+  border-color: transparent;
+  background: linear-gradient(135deg, #2f927c, #176c63);
+}
+
+.pane-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.pane-empty,
+.pane-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 320px;
+  padding: 28px;
+  color: #7c9285;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.pane-empty > span {
+  font-size: 38px;
+}
+
+/* 抽屉内临期提醒 */
+.drawer-reminder-card {
+  margin-bottom: 11px;
+  padding: 11px;
+  border: 1px solid #f2dfbb;
+  border-radius: 14px;
+  background: linear-gradient(145deg, #fffaf0, #fffdf7);
+}
+
+.drawer-reminder-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.drawer-reminder-copy strong {
+  color: #7b5a22;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.drawer-reminder-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.drawer-reminder-chip {
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: #926c2d;
+  font-size: 10.5px;
+  background: rgba(255, 207, 125, 0.22);
+}
+
+.drawer-reminder-chip.expired {
+  color: #a64a42;
+  background: rgba(255, 138, 124, 0.16);
+}
+
+.drawer-reminder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.drawer-reminder-actions button {
+  padding: 6px 9px;
+  border: 1px solid #eed8b6;
+  border-radius: 999px;
+  color: #76551f;
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  background: #fff;
+}
+
+.drawer-reminder-actions button.urgent {
+  color: #9a5d1f;
+  border-color: #f0c995;
+  background: #fff5df;
+}
+
+.drawer-reminder-actions button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* 购物清单页签 */
+.shopping-tab-card {
+  margin-bottom: 11px;
+  padding: 14px;
+  border: 1px solid #e2eee7;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 8px 22px rgba(39, 83, 64, 0.05);
+}
+
+.shopping-tab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.shopping-tab-head strong {
+  color: #264839;
+  font-size: 13.5px;
+}
+
+.shopping-tab-head span {
+  color: #7f9688;
+  font-size: 11px;
+}
+
+.shopping-pill-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.shopping-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: 999px;
+  color: #2d5f4b;
+  font-size: 12px;
+  background: #eef9f2;
+}
+
+.shopping-pill small {
+  color: #839a8b;
+  font-size: 10.5px;
+}
+
+.shopping-tab-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 14px;
+}
+
+.shopping-tab-actions button {
+  padding: 8px 12px;
+  border: 1px solid #cfe4d8;
+  border-radius: 999px;
+  color: #2b624e;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  background: #fff;
+}
+
+.shopping-tab-actions button.primary {
+  color: #fffef8;
+  border-color: transparent;
+  background: linear-gradient(135deg, #2f927c, #176c63);
+}
+
+.shop-hint {
+  margin: 10px 2px 0;
+  color: #8a9d91;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* 收起抽屉后的展开按钮 */
+.drawer-fab {
+  position: absolute;
+  top: 46%;
+  right: 16px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  color: #fdf7e9;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  background: rgba(8, 31, 35, 0.76);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(12px);
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+
+.drawer-fab:hover {
+  background: rgba(24, 58, 57, 0.92);
+  transform: translateY(-1px);
+}
+
+.drawer-fab span {
+  font-size: 19px;
+  line-height: 0.8;
+}
+
+.kitchen-loading {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  color: #fff6e5;
+  font-size: 12px;
+  background: rgba(7, 28, 33, 0.82);
+  transform: translate(-50%, -50%);
+  backdrop-filter: blur(12px);
+}
+
+.kitchen-loading .spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #ffd18a;
+  border-radius: 50%;
+  animation: kitchen-canvas-spin 0.9s linear infinite;
+}
+
+@keyframes kitchen-canvas-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 抽屉内统一为奶油白 / 浅薄荷玻璃拟态 */
+.kitchen-drawer .card:not(.chat),
+.kitchen-drawer .table-card,
+.kitchen-drawer .shopping-tab-card,
+.kitchen-drawer .drawer-reminder-card,
+.kitchen-drawer .meal-card {
+  border: 1px solid rgba(255, 255, 255, 0.76);
+  border-radius: 18px;
+  background: linear-gradient(150deg, rgba(255, 253, 246, 0.82), rgba(239, 251, 244, 0.76));
+  box-shadow: 0 10px 26px rgba(49, 94, 73, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(12px);
+}
+
+.kitchen-drawer .table-card {
+  overflow: hidden;
+  padding: 6px;
+}
+
+.kitchen-drawer :deep(.el-table) {
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-header-bg-color: rgba(224, 244, 233, 0.68);
+  --el-table-row-hover-bg-color: rgba(214, 242, 227, 0.42);
+  --el-table-border-color: rgba(121, 160, 138, 0.18);
+  --el-table-text-color: #365445;
+  --el-table-header-text-color: #486a59;
+  overflow: hidden;
+  border-radius: 13px;
+  background: transparent;
+  color: #365445;
+}
+
+.kitchen-drawer :deep(.el-table::before) {
+  display: none;
+}
+
+.kitchen-drawer :deep(.el-table th.el-table__cell) {
+  background: rgba(224, 244, 233, 0.66);
+  color: #486a59;
+  font-weight: 700;
+}
+
+.kitchen-drawer :deep(.el-table td.el-table__cell) {
+  background: transparent;
+}
+
+.kitchen-drawer :deep(.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell) {
+  background: rgba(244, 252, 247, 0.5);
+}
+
+/* 库存表：压缩为「食材 / 数量 / 日期 / 状态 / 操作」五列，固定操作列不压住日期。 */
+.kitchen-drawer .inventory-table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.kitchen-drawer .inventory-table :deep(th.el-table__cell),
+.kitchen-drawer .inventory-table :deep(td.el-table__cell) {
+  padding-left: 5px;
+  padding-right: 5px;
+}
+
+.kitchen-drawer .inventory-table :deep(th.el-table__cell) {
+  font-size: 10px;
+  letter-spacing: -0.02em;
+}
+
+.kitchen-drawer .inventory-table :deep(td.el-table__cell) {
+  font-size: 10.5px;
+  vertical-align: middle;
+}
+
+.kitchen-drawer .inventory-table :deep(.el-table-fixed-column--right) {
+  background: linear-gradient(150deg, rgba(255, 253, 246, 0.98), rgba(239, 251, 244, 0.98));
+}
+
+.kitchen-drawer .inventory-table :deep(.el-table__row:hover .el-table-fixed-column--right) {
+  background: #eefaf3;
+}
+
+.kitchen-drawer .inventory-table :deep(.el-table-column--selection .cell) {
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
+.kitchen-drawer .inventory-table :deep(.el-checkbox) {
+  height: 18px;
+}
+
+.inv-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.inv-name strong {
+  overflow: hidden;
+  color: #315344;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inv-name small {
+  overflow: hidden;
+  color: #8a9d8f;
+  font-size: 8.5px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inv-qty {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1px;
+  color: #315344;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.inv-qty small {
+  color: #809487;
+  font-size: 8.5px;
+  font-weight: 500;
+}
+
+.inv-dates {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #546f60;
+  font-size: 9px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.inv-dates em {
+  margin-right: 2px;
+  color: #a2b3a7;
+  font-style: normal;
+}
+
+.inv-dates span:last-child {
+  color: #b7773d;
+}
+
+.kitchen-drawer .inv-status {
+  max-width: 100%;
+  height: 18px;
+  padding: 0 4px;
+  font-size: 8.5px;
+  line-height: 16px;
+}
+
+.inventory-ops {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.inv-op {
+  flex: 0 0 auto;
+  padding: 2px 3px;
+  border: 0;
+  border-radius: 6px;
+  color: #2f8067;
+  font: inherit;
+  font-size: 9.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  background: transparent;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.inv-op:hover {
+  background: rgba(206, 238, 222, 0.72);
+}
+
+.inv-op.danger {
+  color: #b65b4e;
+}
+
+.inv-op.danger:hover {
+  background: rgba(255, 218, 210, 0.62);
+}
+
+.kitchen-drawer :deep(.el-input__wrapper),
+.kitchen-drawer :deep(.el-select__wrapper) {
+  border-radius: 12px;
+  background: rgba(255, 253, 247, 0.78);
+  box-shadow: 0 0 0 1px rgba(127, 166, 145, 0.22) inset;
+}
+
+.kitchen-drawer .pane-action {
+  border-color: rgba(255, 255, 255, 0.8);
+  background: linear-gradient(145deg, rgba(255, 253, 246, 0.94), rgba(233, 249, 240, 0.9));
+  box-shadow: 0 4px 12px rgba(49, 94, 73, 0.08);
+}
+
+.kitchen-drawer .pane-action.primary {
+  color: #fffef8;
+  border-color: transparent;
+  background: linear-gradient(135deg, #2f927c, #176c63);
+}
+
+.kitchen-drawer .shopping-pill {
+  border: 1px solid rgba(255, 255, 255, 0.64);
+  background: linear-gradient(145deg, rgba(238, 250, 243, 0.9), rgba(223, 245, 232, 0.8));
+}
+
+.kitchen-drawer .shopping-tab-actions button {
+  border-color: rgba(255, 255, 255, 0.8);
+  background: linear-gradient(145deg, rgba(255, 253, 246, 0.94), rgba(233, 249, 240, 0.9));
+}
+
+.kitchen-drawer .drawer-reminder-actions button {
+  border-color: rgba(255, 255, 255, 0.8);
+  background: rgba(255, 253, 247, 0.86);
+}
+
+.kitchen-drawer .drawer-reminder-card {
+  border-color: rgba(255, 255, 255, 0.78);
+  background: linear-gradient(145deg, rgba(255, 251, 240, 0.88), rgba(244, 252, 247, 0.78));
+}
+
+.kitchen-drawer .meal-cover {
+  background: linear-gradient(135deg, #fff5e8, #f8ead6);
+}
+
+/* AI 厨师抽屉：覆盖 AssistantView 的冷白内层，统一为暖奶油玻璃拟态 */
+.pane-ai :deep(.assistant-page),
+.pane-ai :deep(.chat),
+.pane-ai :deep(.chat.card),
+.pane-ai :deep(.chat-list) {
+  background: transparent;
+}
+
+.pane-ai :deep(.embedded-head) {
+  border-bottom-color: rgba(155, 133, 96, 0.16);
+  background: linear-gradient(180deg, rgba(255, 251, 240, 0.66), rgba(243, 252, 246, 0.44));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.pane-ai :deep(.embedded-avatar) {
+  background: linear-gradient(145deg, #fff1d7, #d8f3e5);
+  box-shadow: inset 0 -3px 0 rgba(181, 135, 73, 0.12);
+}
+
+.pane-ai :deep(.embedded-actions button) {
+  color: #586d5c;
+  border-color: rgba(255, 255, 255, 0.8);
+  background: linear-gradient(145deg, rgba(255, 253, 246, 0.94), rgba(233, 249, 240, 0.86));
+}
+
+.pane-ai :deep(.knowledge-source) {
+  color: #7d8e7f;
+  border-color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 251, 240, 0.62);
+}
+
+.pane-ai :deep(.answer) {
+  border-color: rgba(255, 255, 255, 0.82);
+  background: linear-gradient(150deg, rgba(255, 253, 246, 0.9), rgba(240, 251, 244, 0.8));
+  box-shadow: 0 8px 22px rgba(78, 96, 72, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+.pane-ai :deep(.composer) {
+  border-top-color: rgba(155, 133, 96, 0.16);
+  background: linear-gradient(180deg, rgba(255, 252, 244, 0.7), rgba(243, 252, 246, 0.82));
+}
+
+.pane-ai :deep(.composer .el-textarea__inner) {
+  color: #405346;
+  border-color: rgba(188, 156, 111, 0.28) !important;
+  background: rgba(255, 253, 246, 0.82) !important;
+  box-shadow: 0 4px 12px rgba(96, 86, 60, 0.06);
+}
+
+.pane-ai :deep(.composer .el-textarea__inner:focus) {
+  border-color: rgba(211, 150, 82, 0.62) !important;
+  box-shadow: 0 0 0 3px rgba(238, 177, 108, 0.16) !important;
+}
+
+.pane-ai :deep(.composer .send-btn) {
+  color: #fffaf0 !important;
+  background: linear-gradient(135deg, #e59b53, #d6783c) !important;
+  box-shadow: 0 7px 18px rgba(196, 112, 50, 0.24) !important;
+}
+
+.pane-ai :deep(.composer .send-btn:hover) {
+  background: linear-gradient(135deg, #f0aa63, #df8448) !important;
+}
+
+.pane-ai :deep(.quick-prompts) {
+  border-top-color: rgba(155, 133, 96, 0.14);
+  background: rgba(255, 252, 244, 0.58);
+}
+
+.pane-ai :deep(.quick-chip) {
+  border-color: rgba(255, 255, 255, 0.8);
+  background: linear-gradient(145deg, rgba(255, 253, 246, 0.92), rgba(233, 249, 240, 0.84));
+}
+
+/* ---------- 响应式 ---------- */
+
+@media (max-width: 1400px) {
+  .hud-action span {
+    display: none;
+  }
+
+  .hud-profile {
+    max-width: 360px;
+  }
+
+  .hud-family-copy strong {
+    max-width: 140px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .hud-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  /* 小屏折叠邀请码/天气；健康画像只保留 3 个核心标签。 */
+  .hud-invite,
+  .hud-weather-widget {
+    display: none;
+  }
+
+  .hud-profile {
+    max-width: 270px;
+  }
+
+  .hud-center {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    order: 3;
+    overflow: visible;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .reminder-label {
+    display: none;
+  }
+
+  .digest-full {
+    display: none;
+  }
+
+  .digest-short {
+    display: inline;
+  }
+
+  .kitchen-drawer {
+    top: calc(var(--kitchen-hud-height, 104px) + 2px);
+    width: 100%;
+    border-radius: 22px 0 0 0;
+  }
+
+  /* 窄屏打开 AI 时整页覆盖，底部三餐卡不再被挤成一条缝。 */
+  .kitchen-page.drawer-open .kitchen-stage-footer {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+/* 1200 以下抽屉整页覆盖，底部三餐卡不再被 520px 抽屉压成窄条。 */
+@media (max-width: 1200px) {
+  .kitchen-drawer {
+    width: 100%;
+  }
+
+  .kitchen-page.drawer-open .kitchen-stage-footer {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+/* 平板/窄桌面：顶部健康画像与临期胶囊分两行，抽屉改为整页覆盖，避免右侧只剩十几像素。 */
+@media (max-width: 900px) {
+  .hud-sub {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .hud-sub .hud-profile {
+    max-width: 100%;
+  }
+
+  .hud-reminder-inline {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+
+  .kitchen-reminder-strip {
+    justify-content: flex-start;
+  }
+
+  .kitchen-drawer {
+    width: 100%;
+    border-radius: 22px 0 0 0;
+  }
+
+  .kitchen-page.drawer-open .kitchen-stage-footer {
+    right: 18px;
+  }
+}
+
+@media (max-width: 767px) {
+  .pantry-page.kitchen-page-shell {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100%;
+    min-height: 0;
+    border-radius: 0;
+  }
+
+  .kitchen-stage {
+    --stage-footer-gap: 10px;
+  }
+
+  .kitchen-hud {
+    gap: 5px;
+    padding: 8px 10px 10px;
+  }
+
+  .hud-main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px 6px;
+  }
+
+  .hud-left {
+    gap: 5px;
+  }
+
+  .hud-logo {
+    width: 32px;
+    height: 32px;
+    font-size: 18px;
+  }
+
+  .hud-family-copy strong {
+    max-width: 112px;
+    font-size: 12.5px;
+  }
+
+  .hud-family-copy small {
+    display: none;
+  }
+
+  .hud-invite {
+    display: none;
+  }
+
+  .hud-invite em {
+    display: none;
+  }
+
+  .hud-right {
+    gap: 5px;
+  }
+
+  .hud-action {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    font-size: 15px;
+  }
+
+  .hud-action.primary {
+    width: auto;
+    padding: 0 9px;
+  }
+
+  .hud-action span {
+    display: none;
+  }
+
+  .hud-center {
+    gap: 5px;
+  }
+
+  .hud-stat {
+    padding: 4px 7px;
+    font-size: 10px;
+  }
+
+  .hud-stat b {
+    font-size: 12px;
+  }
+
+  .hud-sub {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .hud-sub .hud-profile {
+    max-width: 100%;
+    padding: 4px 6px;
+  }
+
+  .hud-reminder-inline {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+
+  .hud-profile-tag {
+    max-width: 64px;
+    padding: 2px 5px;
+    font-size: 9px;
+  }
+
+  .kitchen-reminder-strip {
+    justify-content: flex-start;
+    padding: 4px 6px;
+  }
+
+  .reminder-pill {
+    padding: 3px 7px;
+    font-size: 10px;
+  }
+
+  .reminder-digest-btn {
+    padding: 3px 7px;
+    font-size: 10px;
+  }
+
+  .stage-tools {
+    left: 10px;
+    bottom: calc(var(--stage-footer-gap) + 42px + var(--stage-footer-height));
+    gap: 5px;
+    max-width: calc(100% - 20px);
+  }
+
+  .stage-tools button {
+    padding: 6px 9px;
+    font-size: 10.5px;
+  }
+
+  .stage-tools button.immersive-btn {
+    display: none;
+  }
+
+  .stage-badge {
+    left: 10px;
+    bottom: calc(var(--stage-footer-gap) + 8px + var(--stage-footer-height));
+    font-size: 10px;
+  }
+
+  .kitchen-stage-footer {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 15px;
+  }
+
+  .stage-meal-strip {
+    gap: 5px;
+  }
+
+  .stage-meal-card {
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 11px;
+  }
+
+  .stage-meal-card strong {
+    font-size: 11px;
+  }
+
+  .stage-footer-info {
+    gap: 6px;
+  }
+
+  .kitchen-page.drawer-open .kitchen-stage-footer {
+    right: 10px;
+  }
+
+  .stage-footer-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .stage-footer-actions button {
+    flex: 1 1 auto;
+    padding: 7px 10px;
+    font-size: 10.5px;
+  }
+
+  .kitchen-detail-layer {
+    padding: 10px;
+  }
+
+  .kitchen-detail-modal {
+    width: 100%;
+    max-height: 100%;
+    border-radius: 21px;
+  }
+
+  .detail-modal-head {
+    gap: 9px;
+    padding: 14px 12px 12px 14px;
+  }
+
+  .detail-title h3 {
+    font-size: 14px;
+  }
+
+  .detail-scroll {
+    padding: 12px 14px 3px;
+  }
+
+  .detail-actions {
+    padding: 10px 14px 13px;
+  }
+
+  .kitchen-drawer {
+    top: calc(var(--kitchen-hud-height, 140px) + 1px);
+    width: 100%;
+    border-radius: 20px 20px 0 0;
+  }
+
+  .kitchen-drawer-head {
+    padding: 9px 10px 8px;
+  }
+
+  .drawer-tab {
+    gap: 4px;
+    padding: 6px 7px;
+    font-size: 10.5px;
+  }
+
+  /* 手机宽度下隐藏 emoji 图标，5 个标签一屏排开，不出现横向滚动。 */
+  .drawer-tab > span:first-child {
+    display: none;
+  }
+
+  .kitchen-drawer-body {
+    padding: 12px 11px 20px;
+  }
+
+  .drawer-fab {
+    top: 42%;
+    right: 10px;
+    padding: 9px 11px;
+  }
+
+  .immersive-toolbar {
+    top: 10px;
+    right: 10px;
+  }
+}
+
+@media (max-height: 720px) and (min-width: 768px) {
+  .kitchen-stage-footer {
+    bottom: 10px;
+  }
+
+  .stage-tools {
+    bottom: calc(var(--stage-footer-gap) + 34px + var(--stage-footer-height));
+  }
+
+  .stage-badge {
+    bottom: calc(var(--stage-footer-gap) + 4px + var(--stage-footer-height));
   }
 }
 

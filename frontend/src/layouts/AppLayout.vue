@@ -32,8 +32,13 @@ const showGlobalAiLauncher = computed(
   () =>
     auth.isAuthenticated &&
     route.name !== 'assistant' &&
-    route.path !== '/assistant',
+    route.path !== '/assistant' &&
+    route.name !== 'pantry' &&
+    route.name !== 'health-profile',
 )
+
+const isPantryKitchen = computed(() => route.name === 'pantry')
+const isHealthProfile = computed(() => route.name === 'health-profile')
 
 const app = useAppStore()
 
@@ -63,6 +68,10 @@ interface NavItem {
 
   sub?: boolean
 
+  query?: Record<string, string>
+
+  badge?: string
+
 }
 
 
@@ -77,9 +86,7 @@ const navItems: NavItem[] = [
 
   { name: 'health-profile', label: '健康画像', icon: 'User', short: '画像' },
 
-  { name: 'pantry', label: '家庭食材管家', icon: 'Food', short: '食材' },
-
-  { name: 'assistant', label: 'AI 食安智询官', icon: 'ChatDotRound', short: '科普' },
+  { name: 'pantry', label: '3D 智膳厨房', icon: 'Food', short: '厨房', query: { tab: 'ai' }, badge: 'AI 厨师' },
 
   { name: 'settings', label: '设置', icon: 'Setting', short: '设置' },
 
@@ -95,7 +102,7 @@ const mobileNav: NavItem[] = [
 
   { name: 'knowledge', label: '智膳智库', icon: 'Reading', short: '智库' },
 
-  { name: 'pantry', label: '家庭食材管家', icon: 'Food', short: '管家' },
+  { name: 'pantry', label: '3D 智膳厨房', icon: 'Food', short: '厨房', query: { tab: 'ai' } },
 
   { name: 'settings', label: '我的', icon: 'User', short: '我的' },
 
@@ -133,13 +140,13 @@ watch(
 
 
 
-function isActive(name: string) {
+function isActive(item: NavItem) {
 
-  if (name === 'home') return route.name === 'home'
+  if (item.name === 'home') return route.name === 'home'
 
-  if (name === 'history') return route.name === 'history' || route.name === 'result' || route.name === 'report'
+  if (item.name === 'history') return route.name === 'history' || route.name === 'result' || route.name === 'report'
 
-  return route.name === name
+  return route.name === item.name
 
 }
 
@@ -157,13 +164,29 @@ function goBack() {
 
 
 
-function navigate(name: string) {
+function navigate(target: string | NavItem) {
 
   // 左侧导航属于同级切换，使用 replace 避免历史记录堆栈越来越深
-  if (route.name !== name) router.replace({ name })
+  const name = typeof target === 'string' ? target : target.name
+  const query = typeof target === 'string' ? undefined : target.query
+  const sameTab = !query || String(route.query.tab || '') === String(query.tab || '')
+  if (route.name !== name || !sameTab) {
+    router.replace({ name, ...(query ? { query: { ...route.query, ...query } } : {}) })
+  }
 
   drawerOpen.value = false
 
+}
+
+function enterSupplyPortal() {
+  const from = route.fullPath || '/'
+  try {
+    sessionStorage.setItem('fsai_supply_return', from)
+  } catch {
+    /* ignore */
+  }
+  drawerOpen.value = false
+  router.push({ name: 'supply', query: { view: 'overview', from } })
 }
 
 
@@ -203,7 +226,7 @@ async function handleDemoReset() {
   try {
     await ElMessageBox.confirm(
       '将重置演示账号的近 14 天记录、健康画像、临期食材和知识库展示数据。其他账号数据不受影响。',
-      '国赛演示模式',
+      '演示模式',
       { confirmButtonText: '一键重置', cancelButtonText: '取消', type: 'info' },
     )
   } catch {
@@ -238,7 +261,10 @@ async function handleInstall() {
 
 <template>
 
-  <div class="app-shell">
+  <div
+    class="app-shell"
+    :class="{ 'app-shell--kitchen': isPantryKitchen, 'app-shell--health': isHealthProfile }"
+  >
 
     <!-- 桌面侧边导航 -->
 
@@ -262,9 +288,9 @@ async function handleInstall() {
 
           class="nav-item"
 
-          :class="{ active: isActive(item.name), sub: item.sub }"
+          :class="{ active: isActive(item), sub: item.sub }"
 
-          @click="navigate(item.name)"
+          @click="navigate(item)"
 
         >
 
@@ -272,9 +298,23 @@ async function handleInstall() {
 
           <span>{{ item.label }}</span>
 
+          <em v-if="item.badge" class="nav-badge">{{ item.badge }}</em>
+
         </button>
 
       </nav>
+
+      <button type="button" class="enterprise-entry" @click="enterSupplyPortal">
+        <span class="enterprise-entry-icon" aria-hidden="true"><el-icon><OfficeBuilding /></el-icon></span>
+        <span class="enterprise-entry-copy">
+          <span class="enterprise-entry-title">
+            进入企业版 · 智膳云供
+            <em>B端 · 企业版</em>
+          </span>
+          <small>面向门店与供货商的食材要货、配货协同与批次溯源工作台</small>
+        </span>
+        <el-icon class="enterprise-entry-arrow"><ArrowRight /></el-icon>
+      </button>
 
       <div class="side-footer">
 
@@ -338,7 +378,7 @@ async function handleInstall() {
 
     <!-- 移动端顶部栏 -->
 
-    <header v-if="!isDesktop" class="mobile-header">
+    <header v-if="!isDesktop && !isHealthProfile" class="mobile-header">
       <!-- 左侧固定区：九宫格常驻，二级页面再追加返回键 -->
       <div class="mobile-header-left">
         <button
@@ -378,7 +418,7 @@ async function handleInstall() {
 
     <!-- 桌面顶部条 -->
 
-    <header v-if="isDesktop" class="app-header">
+    <header v-if="isDesktop && !isHealthProfile" class="app-header">
 
       <div class="header-left">
 
@@ -432,7 +472,7 @@ async function handleInstall() {
           @click="handleDemoReset"
         >
           <el-icon><MagicStick /></el-icon>
-          国赛演示
+          演示模式
         </el-button>
 
         <el-button v-if="auth.user?.role === 'admin'" text @click="router.push({ name: 'admin-dashboard' })">
@@ -457,7 +497,14 @@ async function handleInstall() {
 
 
 
-    <main class="app-main pb-24 md:pb-0">
+    <main
+      class="app-main"
+      :class="{
+        'app-main--kitchen': isPantryKitchen,
+        'app-main--health': isHealthProfile,
+        'pb-24 md:pb-0': !isPantryKitchen && !isHealthProfile,
+      }"
+    >
 
       <slot />
 
@@ -482,9 +529,9 @@ async function handleInstall() {
 
         class="tab-item"
 
-        :class="{ active: isActive(item.name) }"
+        :class="{ active: isActive(item) }"
 
-        @click="navigate(item.name)"
+        @click="navigate(item)"
 
       >
 
@@ -522,9 +569,9 @@ async function handleInstall() {
 
             class="drawer-item"
 
-            :class="{ active: isActive(item.name), sub: item.sub }"
+            :class="{ active: isActive(item), sub: item.sub }"
 
-            @click="navigate(item.name)"
+            @click="navigate(item)"
 
           >
 
@@ -532,11 +579,25 @@ async function handleInstall() {
 
             <span>{{ item.label }}</span>
 
+            <em v-if="item.badge" class="nav-badge">{{ item.badge }}</em>
+
             <el-icon class="arrow"><ArrowRight /></el-icon>
 
           </button>
 
         </nav>
+
+        <button type="button" class="enterprise-entry drawer-enterprise-entry" @click="enterSupplyPortal">
+          <span class="enterprise-entry-icon" aria-hidden="true"><el-icon><OfficeBuilding /></el-icon></span>
+          <span class="enterprise-entry-copy">
+            <span class="enterprise-entry-title">
+              进入企业版 · 智膳云供
+              <em>B端 · 企业版</em>
+            </span>
+            <small>面向门店与供货商的食材要货、配货协同与批次溯源工作台</small>
+          </span>
+          <el-icon class="enterprise-entry-arrow"><ArrowRight /></el-icon>
+        </button>
 
         <div class="drawer-footer">
 
@@ -566,7 +627,7 @@ async function handleInstall() {
               @click="handleDemoReset"
             >
               <el-icon><MagicStick /></el-icon>
-              国赛演示模式
+              演示模式
             </el-button>
 
             <el-button v-if="auth.user?.role === 'admin'" plain @click="router.push({ name: 'admin-dashboard' })">
@@ -665,6 +726,91 @@ async function handleInstall() {
 
   overflow-y: auto;
 
+}
+
+.enterprise-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  margin: 10px 0 12px;
+  padding: 11px 10px;
+  border: 1px solid rgba(38, 139, 108, 0.28);
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(109, 231, 184, 0.2), transparent 52%),
+    linear-gradient(135deg, rgba(18, 94, 73, 0.96), rgba(12, 67, 54, 0.96));
+  color: #ecfff6;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(13, 74, 57, 0.13);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.enterprise-entry:hover {
+  transform: translateY(-1px);
+  border-color: rgba(133, 242, 195, 0.46);
+  box-shadow: 0 12px 24px rgba(13, 74, 57, 0.2);
+}
+
+.enterprise-entry-icon {
+  width: 29px;
+  height: 29px;
+  flex: 0 0 29px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(183, 255, 221, 0.23);
+  border-radius: 8px;
+  background: rgba(154, 250, 207, 0.1);
+  color: #9af5c7;
+  font-size: 15px;
+}
+
+.enterprise-entry-copy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.enterprise-entry-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: #f2fff8;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.enterprise-entry-title em {
+  padding: 1px 5px;
+  border: 1px solid rgba(158, 255, 213, 0.3);
+  border-radius: 4px;
+  background: rgba(123, 238, 183, 0.13);
+  color: #9af5c7;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.enterprise-entry-copy small {
+  color: rgba(208, 244, 227, 0.56);
+  font-size: 9px;
+  line-height: 1.55;
+}
+
+.enterprise-entry-arrow {
+  margin-left: auto;
+  margin-top: 5px;
+  color: rgba(177, 247, 214, 0.58);
+  font-size: 12px;
+}
+
+.drawer-enterprise-entry {
+  margin: 12px 0 14px;
 }
 
 
@@ -1079,6 +1225,86 @@ async function handleInstall() {
 
   min-height: calc(100vh - var(--header-h));
 
+}
+
+.app-shell.app-shell--kitchen {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0 !important;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #0b2b30 !important;
+}
+
+.app-main.app-main--kitchen {
+  height: calc(100vh - var(--header-h));
+  height: calc(100dvh - var(--header-h));
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
+  background: #0b2b30 !important;
+}
+
+.app-shell.app-shell--health {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0 !important;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #051937 !important;
+}
+
+.app-main.app-main--health {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
+  background: #051937 !important;
+}
+
+.nav-badge {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: #2c6b53;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+  background: rgba(108, 197, 162, 0.16);
+}
+
+.nav-item.active .nav-badge {
+  color: #1e5c46;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.app-sidebar .nav-item.active .nav-badge {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+@media (max-width: 767px) {
+  .app-main.app-main--kitchen {
+    height: calc(100vh - 56px - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
+    height: calc(100dvh - 56px - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
+  }
+
+  .app-shell.app-shell--health {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  .app-main.app-main--health {
+    height: calc(100vh - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
+    height: calc(100dvh - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
+  }
 }
 
 

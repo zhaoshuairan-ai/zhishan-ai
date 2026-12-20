@@ -118,7 +118,7 @@ const router = createRouter({
 
       component: () => import('@/views/PantryView.vue'),
 
-      meta: { title: '家庭食材管家', requiresAuth: true, back: 'home' },
+      meta: { title: '3D 智膳厨房与 AI 厨师助手', requiresAuth: true, back: 'home' },
 
     },
 
@@ -140,9 +140,12 @@ const router = createRouter({
 
       name: 'assistant',
 
-      component: () => import('@/views/AssistantView.vue'),
+      redirect: (to) => ({
+        name: 'pantry',
+        query: { ...to.query, tab: 'ai' },
+      }),
 
-      meta: { title: 'AI 食安智询官', requiresAuth: true, back: 'home' },
+      meta: { title: 'AI 厨师助手 · 3D 智膳厨房', requiresAuth: true, back: 'home' },
 
     },
 
@@ -155,6 +158,20 @@ const router = createRouter({
       component: () => import('@/views/PantryView.vue'),
 
       meta: { title: '健康画像', requiresAuth: true, back: 'home' },
+
+    },
+
+    {
+
+      path: '/supply',
+
+      alias: '/enterprise',
+
+      name: 'supply',
+
+      component: () => import('@/views/SupplyView.vue'),
+
+      meta: { title: '智膳云供 · 企业版', requiresAuth: true, back: 'home', layout: 'supply' },
 
     },
 
@@ -428,7 +445,57 @@ router.beforeEach(async (to) => {
 
 
 
+const CHUNK_RELOAD_KEY = 'fsai:chunk-reload-target'
+
+const CHUNK_LOAD_ERROR = /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS|Loading chunk .* failed/i
+
+
+
+// 前端重新构建后，旧页面里的懒加载路由会引用已经删除的带哈希 chunk。
+
+// 此时直接重新请求目标地址，让浏览器拿到新 index.html 和新资源，避免“按钮点了没反应”。
+
+router.onError((error, to) => {
+
+  if (!CHUNK_LOAD_ERROR.test(error?.message || String(error))) return
+
+  const target = to.fullPath
+
+  try {
+
+    if (sessionStorage.getItem(CHUNK_RELOAD_KEY) === target) {
+
+      sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+
+      return
+
+    }
+
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, target)
+
+  } catch {
+
+    /* sessionStorage 不可用时仍然直接尝试重新加载目标页面 */
+
+  }
+
+  window.location.assign(target)
+
+})
+
+
+
 router.afterEach((to) => {
+
+  try {
+
+    sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+
+  } catch {
+
+    /* ignore */
+
+  }
 
   const title = (to.meta.title as string) || '智膳 AI'
 

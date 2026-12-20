@@ -168,6 +168,56 @@ body {
 
 
 
+/* 3D 厨房：整页锁死视口，触控板/手机过度滚动时不露出浅色底。 */
+html.kitchen-viewport-lock,
+body.kitchen-viewport-lock {
+  overscroll-behavior: none;
+}
+
+html.kitchen-viewport-lock {
+  height: 100%;
+  background: #0b2b30 !important;
+}
+
+body.kitchen-viewport-lock {
+  height: 100%;
+  overflow: hidden !important;
+  background: #0b2b30 !important;
+}
+
+html.kitchen-viewport-lock #app,
+body.kitchen-viewport-lock #app {
+  height: 100%;
+  min-height: 0 !important;
+  background: #0b2b30 !important;
+}
+
+/* 健康画像驾驶舱：同样锁死视口，底色改为深蓝 HUD，避免白边和整页滚动。 */
+html.health-viewport-lock,
+body.health-viewport-lock {
+  overscroll-behavior: none;
+}
+
+html.health-viewport-lock {
+  height: 100%;
+  background: #051937 !important;
+}
+
+body.health-viewport-lock {
+  height: 100%;
+  overflow: hidden !important;
+  background: #051937 !important;
+}
+
+html.health-viewport-lock #app,
+body.health-viewport-lock #app {
+  height: 100%;
+  min-height: 0 !important;
+  background: #051937 !important;
+}
+
+
+
 #app {
 
   min-height: 100vh;
