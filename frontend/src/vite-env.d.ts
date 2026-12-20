@@ -13,6 +13,8 @@ interface ImportMetaEnv {
   readonly VITE_ENABLE_PWA?: string
   /** 前端站点名称 */
   readonly VITE_APP_TITLE?: string
+  /** 高德 Web 服务 Key（实时天气 / IP 定位 / 逆地理编码） */
+  readonly VITE_AMAP_KEY?: string
 }
 
 interface ImportMeta {

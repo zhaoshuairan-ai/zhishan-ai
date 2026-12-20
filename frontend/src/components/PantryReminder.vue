@@ -32,6 +32,12 @@ function goFeedback() {
 }
 
 function notify(result: PantryReminder) {
+  if (
+    route.name === 'health-profile' ||
+    (typeof window !== 'undefined' && window.location.pathname.startsWith('/health-profile'))
+  ) {
+    return
+  }
   if (!result.counts.expiring && !result.counts.expired) return
   const signature = [
     result.counts.expired,

@@ -150,7 +150,7 @@ onBeforeUnmount(() => {
   font-size: 26px;
   color: var(--border-strong);
 }
-<
+
 .chart-print-image {
   display: none;
 }

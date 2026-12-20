@@ -35,7 +35,7 @@ const pwaEnabled = import.meta.env.VITE_ENABLE_PWA !== 'false'
 if (import.meta.env.PROD && pwaEnabled && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
-      .register('/sw.js')
+      .register('/sw.js', { updateViaCache: 'none' })
       .then(() => console.info('[PWA] Service Worker 已注册'))
       .catch((err) => console.warn('[PWA] Service Worker 注册失败', err))
   })

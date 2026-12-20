@@ -158,6 +158,17 @@ function goGenerate() {
   router.push({ name: 'pantry', query: { tab: 'plan' } })
 }
 
+/** 今日灵感：有收藏就先打开第一道，没有收藏直接去生成食谱。 */
+function inspire() {
+  if (items.value.length) {
+    openDetail(items.value[0])
+    return
+  }
+  goGenerate()
+}
+
+const inspireName = computed(() => items.value[0]?.recipe_name || '红烧肉')
+
 onMounted(load)
 </script>
 
@@ -170,13 +181,13 @@ onMounted(load)
         <p class="favorites-subtitle">把喜欢的味道收进口袋，随时加入今日三餐。</p>
       </div>
       <div class="favorites-hero-side">
-        <div class="hero-dish">
-          <div class="hero-dish-thumb" aria-hidden="true">🍖</div>
-          <div class="hero-dish-meta">
+        <button type="button" class="hero-dish" title="打开今日灵感菜谱" @click="inspire">
+          <span class="hero-dish-thumb" aria-hidden="true">🍖</span>
+          <span class="hero-dish-meta">
             <span>今日灵感</span>
-            <strong>红烧肉</strong>
-          </div>
-        </div>
+            <strong>{{ inspireName }}</strong>
+          </span>
+        </button>
         <div class="hero-actions">
           <el-button class="today-menu-btn" @click="goGenerate">今日菜谱</el-button>
           <el-button :loading="loading" plain class="refresh-btn" @click="load">刷新</el-button>
@@ -335,6 +346,10 @@ onMounted(load)
   letter-spacing: 0.14em;
 }
 
+.favorites-hero-copy {
+  min-width: 0;
+}
+
 .favorites-title {
   margin: 6px 0 6px;
   color: #1d3a2e;
@@ -342,6 +357,7 @@ onMounted(load)
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
 .favorites-subtitle {
@@ -366,6 +382,17 @@ onMounted(load)
   border: 1px solid #f1e1d1;
   border-radius: 16px;
   background: #fffbf6;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
+}
+
+.hero-dish:hover {
+  border-color: #e5c6a8;
+  background: #fff7ed;
+  transform: translateY(-1px);
 }
 
 .hero-dish-thumb {

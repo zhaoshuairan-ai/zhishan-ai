@@ -110,7 +110,7 @@ const gradientId = `zhishan-brand-grad-${useId().replace(/:/g, '')}`
 .compact .brand-sub {
   font-size: 10.5px;
 }
-<
+
 /* 打印时给 Logo 一个实色兜底，避免 SVG gradient 在部分浏览器打印引擎中丢失 */
 @media print {
   .brand .mark {
