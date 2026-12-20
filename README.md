@@ -142,16 +142,23 @@
 ### 2.8 企业版协同
 
 - C 端侧边栏独立入口，进入 `/supply` 后使用企业版 Layout，不混入家庭端菜单；
-- 四个独立工作视图，不再共用同一张列表：
-  - `view=overview` 企业概览：全平台 KPI、AI 今日洞察、门店需求分布、近 7 日履约趋势和快捷入口；
-  - `view=store` 门店要货：当前门店切换、本店 KPI、新增要货、本店需求修改 / 撤回 / 签收；
-  - `view=supplier` 供货商配货：AI 缺口 / 紧急 / 临期洞察、按食材汇总、可供库存、缺口、建议配货量、门店明细和替代配货；
-  - `view=trace` 批次与溯源：全局只读批次卡片，支持批次号 / 食材 / 门店筛选、溯源链、食安标准与知识库引用；
-- 菜单与角色联动：进入门店要货自动切到超市端，进入供货商配货自动切到供货商端，概览保持全局，批次溯源保持全局只读；
-- 顶部「当前门店」为自定义圆角下拉并统一驱动门店工作台，门店卡片不再重复放第二个下拉；
-- 配货确认与临期标记生成 / 关联批次号，门店签收后可在批次与溯源中查询到完整链路；
-- 紧急单置顶、临期批次优先、同分类替代推荐和 AI 配货建议保持不变；
-- 家庭端购物清单可一键带入缺料食材和默认门店，返回时恢复原路由状态。
+- **企业协同邀请码**：供货商端展示 `SUP-8K2M` 形式的邀请码，支持复制、刷新与 7 天有效期；刷新后旧码立即失效，已绑定门店不受影响；
+- **门店绑定流程**：未绑定门店只能看到「输入供货商邀请码加入协同」，绑定成功后才会出现本店要货、配货签收与批次溯源；供货商可在「门店绑定管理」移除绑定；
+- **严格角色隔离**：后端按 `role`、`store_id`、`supplier_id` 解析 `SupplyScope`，门店只返回本店库存 / 要货 / 批次，供货商只返回已绑定门店的汇总需求、库存与批次；越权写操作返回 403，未绑定门店提交要货返回 409；
+- 两侧菜单完全分离：
+  - 超市端：`门店概览`、`本店要货`、`配货签收`、`本店溯源`；
+  - 供货商端：`企业概览`、`供货商配货`、`批次溯源`、`门店绑定管理`；
+- 六个独立工作视图：
+  - `view=overview`：供货商为绑定门店 KPI、AI 今日洞察、需求分布与履约趋势；超市端为本店今日 / 累计需求、履约进度与最近要货；
+  - `view=store`：本店要货，未绑定显示邀请码加入卡片，绑定后可新增 / 修改 / 撤回；
+  - `view=receipt`：本店配货签收，只显示配货中、已发货、已签收记录；
+  - `view=supplier`：绑定门店汇总需求、可供库存、缺口、建议配货量、替代配货、临期优先与批量发货；
+  - `view=trace`：供货商看全部绑定门店批次；超市端只看本店已配货 / 在途 / 已签收批次；
+  - `view=binding`：供货商邀请码、有效期、已绑定门店与移除操作；
+- 顶部保留「演示身份切换：超市端 / 供货商端」，并明确标注「国赛演示模式，可切换身份；正式版按账号与邀请码隔离」；切换后菜单、表单、KPI 与数据范围同步变化，不再只高亮按钮；
+- KPI 区分今日与累计，例如「今日新需求 5 单；累计需求 8 单（待确认 3、配货中 2、已发货 1、已签收 2）；履约完成率 25%（已签收 2 / 累计 8）」；
+- 配货确认与临期标记生成 / 关联批次号，门店签收后可在本店溯源中查询到完整链路；
+- 紧急单置顶、临期批次优先、同分类替代推荐、AI 每日洞察、演示重置与家庭端带入能力保持不变。
 
 ### 2.9 体验与工程能力
 
@@ -182,13 +189,21 @@
 | --- | --- |
 | ![智膳智库](docs/images/knowledge-desktop.jpg) | ![后台管理](docs/images/admin-dashboard-desktop.jpg) |
 
-| 企业版 · 企业概览 | 企业版 · 门店要货 |
+| 企业版 · 企业概览（含协同邀请码） | 企业版 · 本店要货 |
 | --- | --- |
-| ![企业版企业概览](docs/images/supply-overview-desktop.jpg) | ![企业版门店要货](docs/images/supply-store-desktop.jpg) |
+| ![企业版企业概览](docs/images/supply-overview-desktop.jpg) | ![企业版本店要货](docs/images/supply-store-desktop.jpg) |
 
-| 企业版 · 供货商配货 | 企业版 · 批次溯源 |
+| 企业版 · 配货签收 | 企业版 · 供货商配货 |
 | --- | --- |
-| ![企业版供货商配货](docs/images/supply-supplier-desktop.jpg) | ![企业版批次溯源](docs/images/supply-trace-desktop.jpg) |
+| ![企业版配货签收](docs/images/supply-receipt-desktop.jpg) | ![企业版供货商配货](docs/images/supply-supplier-desktop.jpg) |
+
+| 企业版 · 门店绑定管理 | 企业版 · 批次溯源（供货商） |
+| --- | --- |
+| ![企业版门店绑定管理](docs/images/supply-binding-desktop.jpg) | ![企业版批次溯源](docs/images/supply-trace-desktop.jpg) |
+
+| 企业版 · 本店溯源（超市端） | 企业版 · 协同权限说明 |
+| --- | --- |
+| ![企业版本店溯源](docs/images/supply-store-trace-desktop.jpg) | 邀请码绑定后，超市端与供货商端的数据范围由后端 `SupplyScope` 强制收窄。 |
 
 > 截图位于 `docs/images/`，由 `scripts/capture_docs_images.py` 基于当前构建重新生成。如果图片缺失，页面功能不受影响，可重新运行脚本补充。
 
@@ -550,7 +565,28 @@ RECIPE_AGENT_MODE=rules
 | GET | `/api/pantry/stream` | 临期提醒 SSE |
 | GET/POST | `/api/family` | 家庭成员 |
 
-### 8.6 后台
+### 8.6 企业版供应链
+
+所有接口都支持演示作用域参数：`role=store|supplier`，门店侧配合 `store_id`，供货商侧配合 `supplier_id`。后端不信任前端菜单，只按作用域返回数据；越权写操作返回 `403`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/supply/dashboard` | 按角色返回 KPI、库存、要货、AI 洞察与协同信息 |
+| GET | `/api/supply/collaboration` | 邀请码 / 有效期 / 已绑定门店（供货商）或本店绑定状态（门店） |
+| POST | `/api/supply/collaboration/join` | 门店输入邀请码加入供货商协同 |
+| POST | `/api/supply/collaboration/invite/refresh` | 供货商刷新邀请码，旧码立即失效 |
+| DELETE | `/api/supply/collaboration/stores/{id}` | 供货商移除绑定门店 |
+| POST | `/api/supply/requests` | 门店新增要货（必须已绑定） |
+| PUT/DELETE | `/api/supply/requests/{id}` | 门店修改 / 撤回待确认要货 |
+| POST | `/api/supply/requests/{id}/allocate` | 供货商确认配货 |
+| POST | `/api/supply/requests/{id}/ship` | 供货商发货 |
+| POST | `/api/supply/requests/{id}/receive` | 门店签收 |
+| POST | `/api/supply/requests/batch-allocate` | 批量确认普通需求 |
+| POST | `/api/supply/requests/batch-ship` | 批量发货 |
+| PATCH | `/api/supply/inventory/{id}/expiry` | 供货商维护批次到期日 |
+| POST | `/api/supply/demo-reset` | 演示账号 / 管理员重置企业版演示数据 |
+
+### 8.7 后台
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -646,7 +682,11 @@ verification_status = verified
 
 ```powershell
 .\backend\.venv\Scripts\python.exe -m pytest
+# 只验证企业版角色隔离、邀请码、解绑与加入协同：
+.\backend\.venv\Scripts\python.exe -m pytest -q backend/tests/test_supply.py
 ```
+
+`test_supply.py` 覆盖：未登录拒绝、门店仅返回本店数据、跨店创建/越权配货 403、未绑定门店提交要货 409、邀请码大小写归一与错误码、邀请码刷新后旧码失效、供货商移除门店后数据收窄、门店不能刷新邀请码或移除绑定。
 
 或双击：
 
@@ -678,7 +718,14 @@ GET http://127.0.0.1:8000/api/health
 - [ ] 后台知识审核与状态流转；
 - [ ] 审核操作写入审计日志；
 - [ ] 手机与电脑访问同一账号数据一致；
-- [ ] 模型不可用时规则降级可用。
+- [ ] 模型不可用时规则降级可用；
+- [ ] 供货商端复制 / 刷新邀请码，刷新后旧邀请码无法再加入；
+- [ ] 未绑定门店只显示邀请码加入卡片，不能提交要货；
+- [ ] 正确邀请码绑定后，本店要货、配货签收、本店溯源正常出现；
+- [ ] 供货商移除绑定后，该门店立即回到未绑定状态；
+- [ ] 超市端侧边栏只有门店概览 / 本店要货 / 配货签收 / 本店溯源，供货商端只有企业概览 / 供货商配货 / 批次溯源 / 门店绑定管理；
+- [ ] 切换演示身份后，KPI、请求列表、库存、批次与表单权限同步变化；
+- [ ] KPI 同时展示今日与累计，并给出待确认 / 配货中 / 已发货 / 已签收拆分。
 
 ---
 
