@@ -452,6 +452,7 @@ function openTrace(item: SupplyRequest) {
         <p>选择常见食材提报要货，待供方确认后实时查看配货量与预计发货时间。</p>
       </div>
       <div class="sync-line">
+        <span class="scope-badge">本店口径 · {{ currentStore?.name || '门店工作台' }}</span>
         <span class="sync-dot" />
         <span>自动同步 · {{ syncLabel }}</span>
         <button type="button" class="sync-btn" :disabled="props.loading" @click="emit('refresh')">
@@ -476,20 +477,7 @@ function openTrace(item: SupplyRequest) {
           <small v-if="currentStore">
             {{ currentStore.manager }} · 今日已签收 {{ currentStore.received_today }} 单
           </small>
-          <el-select
-            :model-value="currentStoreId"
-            class="store-switch"
-            size="small"
-            placeholder="切换门店"
-            @change="selectStore"
-          >
-            <el-option
-              v-for="store in stores"
-              :key="store.id"
-              :label="`${store.name} · ${store.code}`"
-              :value="store.id"
-            />
-          </el-select>
+          <span class="store-switch-hint">门店切换请使用顶部「当前门店」</span>
         </article>
 
         <button
@@ -837,6 +825,16 @@ function openTrace(item: SupplyRequest) {
   white-space: nowrap;
 }
 
+.scope-badge {
+  padding: 3px 8px;
+  border: 1px solid #d9e9df;
+  border-radius: 999px;
+  background: #f3faf6;
+  color: #4f7d68;
+  font-size: 9px;
+  font-weight: 650;
+}
+
 .sync-dot,
 .live-dot {
   display: inline-block;
@@ -941,28 +939,14 @@ function openTrace(item: SupplyRequest) {
   font-size: 11px;
 }
 
-.store-switch {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  margin-top: 10px;
-}
-
-.store-switch :deep(.el-select__wrapper) {
-  min-height: 28px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.1);
-  box-shadow: none;
-}
-
-.store-switch :deep(.el-select__placeholder),
-.store-switch :deep(.el-select__selected-item) {
-  color: #f5fbf8;
-  font-size: 12px;
-}
-
-.store-switch :deep(.el-select__caret) {
-  color: #c9ebdf;
+.store-switch-hint {
+  display: block;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.13);
+  color: rgba(214, 248, 232, 0.56);
+  font-size: 9px;
+  line-height: 1.5;
 }
 
 .status-kpi {

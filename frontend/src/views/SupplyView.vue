@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import type {
@@ -16,15 +16,24 @@ import type {
   SupplyStockStatus,
 } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
-import { useSupplyPortalStore } from '@/stores/supplyPortal'
+import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
+import SupplyOverviewPanel from './supply/SupplyOverviewPanel.vue'
 import SupplyStorePanel from './supply/SupplyStorePanel.vue'
 import SupplySupplierPanel from './supply/SupplySupplierPanel.vue'
+import SupplyTracePanel from './supply/SupplyTracePanel.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
+const router = useRouter()
 const portal = useSupplyPortalStore()
 const { role } = storeToRefs(portal)
 const storePanelKey = ref(0)
+
+const activeView = computed<SupplyPortalView>(() => {
+  const raw = String(route.query.view || '')
+  if (raw === 'store' || raw === 'supplier' || raw === 'trace') return raw
+  return 'overview'
+})
 
 const storeFilter = computed<'all' | number>({
   get: () => portal.storeId,
@@ -265,6 +274,48 @@ function setRole(next: SupplyRole) {
   })
 }
 
+function ensureStoreForView() {
+  if (activeView.value !== 'store' || portal.storeId !== 'all') return
+  const firstStore = portal.stores[0]?.id
+  if (firstStore) portal.setStore(firstStore)
+}
+
+function openView(view: SupplyPortalView) {
+  if (view === 'store') {
+    portal.setRole('store')
+    if (portal.storeId === 'all') {
+      const firstStore = portal.stores[0]?.id
+      if (firstStore) portal.setStore(firstStore)
+    }
+  } else if (view === 'supplier') {
+    portal.setRole('supplier')
+  }
+  portal.setView(view)
+
+  const nextQuery: Record<string, string | string[]> = { ...route.query } as Record<
+    string,
+    string | string[]
+  >
+  nextQuery.view = view
+  if (view === 'store' && portal.storeId !== 'all') nextQuery.store = String(portal.storeId)
+  else delete nextQuery.store
+
+  void router.replace({ name: 'supply', query: nextQuery })
+  window.setTimeout(() => {
+    if (view === 'overview') {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    const selector =
+      view === 'store'
+        ? '#supply-store-workspace'
+        : view === 'supplier'
+          ? '#supply-supplier-workspace'
+          : '#supply-trace-workspace'
+    document.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, 180)
+}
+
 async function load(options: { silent?: boolean } = {}) {
   if (options.silent) refreshing.value = true
   else loading.value = true
@@ -278,6 +329,7 @@ async function load(options: { silent?: boolean } = {}) {
       storeFilter.value = 'all'
     }
     portal.syncDashboard(dashboard.value)
+    ensureStoreForView()
     syncSelected()
   } catch (error) {
     loadError.value = errorMessage(error)
@@ -499,12 +551,15 @@ async function resetDemo() {
     createOpen.value = false
     allocateOpen.value = false
     statusFilter.value = 'all'
-    storeFilter.value = 'all'
     urgencyOnly.value = false
     query.value = ''
     storePanelKey.value += 1
     portal.syncDashboard(result.dashboard)
-    ElMessage.success(`演示数据已重置：${result.stores} 家门店 / ${result.requests} 条要货`)
+    if (activeView.value === 'store' && portal.storeId === 'all') {
+      const firstStore = portal.stores[0]?.id
+      if (firstStore) portal.setStore(firstStore)
+    }
+    ElMessage.success(`演示数据已重置：${result.stores} 家门店 / ${result.requests} 条要货，日期与批次已刷新`)
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') ElMessage.error(errorMessage(error))
   } finally {
@@ -607,8 +662,10 @@ function formatMoney(value: number): string {
 watch(
   () => route.query.view,
   (view) => {
+    portal.setView(activeView.value)
     if (view === 'store' && role.value !== 'store') setRole('store')
-    else if ((view === 'supplier' || view === 'trace') && role.value !== 'supplier') setRole('supplier')
+    else if (view === 'supplier' && role.value !== 'supplier') setRole('supplier')
+    // 批次溯源是全局只读视图，不强行切换角色。
   },
   { immediate: true },
 )
@@ -645,81 +702,45 @@ onUnmounted(() => {
 
 <template>
   <div class="supply-page">
-    <section class="supply-hero">
-      <div class="hero-glow hero-glow--one" />
-      <div class="hero-glow hero-glow--two" />
-      <div class="hero-grid hero-grid--single">
-        <div class="hero-copy">
-          <div class="hero-eyebrow">
-            <span class="eyebrow-dot" />
-            ENTERPRISE SUPPLY COLLABORATION
-            <span class="eyebrow-divider" />
-            企业版独立门户
-          </div>
-          <h1>供应链协同 <span>总览</span></h1>
-          <p class="hero-desc">
-            把门店要货、供货配货、批次溯源与签收履约收进同一张协同看板，让每一次补货都有状态、有批次、有责任人。
-          </p>
-          <div class="hero-facts">
-            <span><b>{{ metrics.stores }}</b> 家门店在线</span>
-            <span><b>{{ metrics.open_requests }}</b> 条进行中</span>
-            <span><b>{{ metrics.fulfillment_rate }}%</b> 履约完成率</span>
-            <span class="hero-updated">数据更新 {{ updatedLabel }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="hero-flow">
-        <span class="flow-caption">协同链路</span>
-        <div class="flow-steps">
-          <div class="flow-step" :class="{ current: role === 'store' }">
-            <span class="flow-index">01</span>
-            <span>门店提报</span>
-          </div>
-          <i class="flow-line" />
-          <div class="flow-step" :class="{ current: role === 'supplier' }">
-            <span class="flow-index">02</span>
-            <span>供货配货</span>
-          </div>
-          <i class="flow-line" />
-          <div class="flow-step">
-            <span class="flow-index">03</span>
-            <span>批次溯源</span>
-          </div>
-          <i class="flow-line" />
-          <div class="flow-step">
-            <span class="flow-index">04</span>
-            <span>门店签收</span>
-          </div>
-        </div>
-        <span class="flow-tip">{{ roleActionHint }}</span>
-      </div>
-    </section>
-
-    <div v-if="pantryPrefillItems.length" class="pantry-transfer-banner">
-      <span class="transfer-icon"><el-icon><ShoppingCart /></el-icon></span>
-      <div class="transfer-copy">
-        <strong>已从家庭端购物清单带入缺料</strong>
-        <p>{{ pantryPrefillItems.join('、') }}</p>
-      </div>
-      <span class="transfer-hint">已填入门店要货草稿，补充数量与到货时间后即可提交</span>
-    </div>
-
-    <SupplyStorePanel
-      v-if="role === 'store'"
-      id="supply-store-workspace"
-      :key="storePanelKey"
+    <SupplyOverviewPanel
+      v-if="activeView === 'overview'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
-      :store-id="portal.storeId === 'all' ? null : portal.storeId"
-      :prefill-items="pantryPrefillItems"
-      @refresh="load({ silent: true })"
-      @store-change="portal.setStore"
+      @navigate="openView"
     />
 
+    <template v-else-if="activeView === 'store'">
+      <div v-if="pantryPrefillItems.length" class="pantry-transfer-banner">
+        <span class="transfer-icon"><el-icon><ShoppingCart /></el-icon></span>
+        <div class="transfer-copy">
+          <strong>已从家庭端购物清单带入缺料</strong>
+          <p>{{ pantryPrefillItems.join('、') }}</p>
+        </div>
+        <span class="transfer-hint">已填入门店要货草稿，补充数量与到货时间后即可提交</span>
+      </div>
+
+      <SupplyStorePanel
+        id="supply-store-workspace"
+        :key="storePanelKey"
+        :dashboard="dashboard"
+        :loading="loading || refreshing"
+        :store-id="portal.storeId === 'all' ? null : portal.storeId"
+        :prefill-items="pantryPrefillItems"
+        @refresh="load({ silent: true })"
+        @store-change="portal.setStore"
+      />
+    </template>
+
     <SupplySupplierPanel
-      v-else
+      v-else-if="activeView === 'supplier'"
       id="supply-supplier-workspace"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplyTracePanel
+      v-else
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
@@ -727,8 +748,11 @@ onUnmounted(() => {
 
     <footer class="supply-footnote">
       <span><el-icon><OfficeBuilding /></el-icon> 智膳云供 · 企业版供应链协同</span>
-      <span>演示数据：3 家门店 / 15 条库存 / 8 条要货（含 1 条紧急、1 条缺货替代）</span>
-      <span>数据隔离于家庭版 · 演示数据可一键还原</span>
+      <span>
+        演示数据：{{ metrics.stores }} 家门店 / {{ inventory.length }} 条库存 / {{ metrics.requests }} 条要货（含
+        {{ metrics.urgent_open }} 条紧急、{{ metrics.shortage_open }} 条缺口 / 替代）
+      </span>
+      <span>统计口径随当前视图标注 · 演示重置后日期与批次同步刷新</span>
     </footer>
 
     <!-- 新建要货 -->
@@ -1014,9 +1038,9 @@ onUnmounted(() => {
   --supply-line: #e4ebe7;
   --supply-muted: #71827b;
   --supply-canvas: #f6faf8;
-  max-width: 1540px;
+  max-width: 1580px;
   margin: 0 auto;
-  padding: 22px 26px 28px;
+  padding: 0 2px 4px;
   color: var(--supply-ink);
 }
 

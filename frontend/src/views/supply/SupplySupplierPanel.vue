@@ -739,6 +739,7 @@ const aiContextLabel = computed(() => {
         <p>按食材汇总门店需求，优先处理加急与缺口，再用批次与溯源完成发货。</p>
       </div>
       <div class="head-actions">
+        <span class="scope-badge">供货商口径 · 全平台汇总</span>
         <span class="sync-line"><i class="live-dot" />自动同步 · {{ syncLabel }}</span>
         <button type="button" class="sync-btn" :disabled="props.loading" @click="emit('refresh')">
           <el-icon><Refresh /></el-icon>
@@ -1304,6 +1305,17 @@ const aiContextLabel = computed(() => {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.scope-badge {
+  padding: 3px 8px;
+  border: 1px solid #d9e9df;
+  border-radius: 999px;
+  background: #f3faf6;
+  color: #4f7d68;
+  font-size: 9px;
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .sync-line {
