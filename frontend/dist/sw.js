@@ -7,7 +7,7 @@
  * 4. 只处理同源 GET 请求；跨域（如模型 API）一律直连。
  */
 
-const VERSION = 'fsai-v33-supply-workspaces'
+const VERSION = 'fsai-v34-supply-invite-isolation'
 const STATIC_CACHE = `${VERSION}-static`
 const HTML_CACHE = `${VERSION}-html`
 
