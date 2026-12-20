@@ -7,7 +7,7 @@
  * 4. 只处理同源 GET 请求；跨域（如模型 API）一律直连。
  */
 
-const VERSION = 'fsai-v5'
+const VERSION = 'fsai-v32-supply-portal'
 const STATIC_CACHE = `${VERSION}-static`
 const HTML_CACHE = `${VERSION}-html`
 
@@ -18,6 +18,7 @@ const PRECACHE_URLS = [
   '/favicon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/assets/anatomy-body.png',
 ]
 
 /**
@@ -71,7 +72,7 @@ self.addEventListener('activate', (event) => {
 function isStaticAsset(url) {
   return (
     url.pathname.startsWith('/assets/') ||
-    /\.(?:js|css|png|jpg|jpeg|webp|svg|woff2?|ttf|ico)$/i.test(url.pathname)
+    /\.(?:js|css|png|jpg|jpeg|webp|svg|glb|woff2?|ttf|ico)$/i.test(url.pathname)
   )
 }
 
