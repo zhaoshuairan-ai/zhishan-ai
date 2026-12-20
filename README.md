@@ -139,7 +139,16 @@
 - 审计日志；
 - 审核样本回流，形成 Human-in-the-loop 数据飞轮。
 
-### 2.8 体验与工程能力
+### 2.8 企业版协同
+
+- C 端侧边栏独立入口，进入 `/supply` 后使用企业版 Layout，不混入家庭端菜单；
+- 多门店要货、供货商汇总配货、库存缺口与 AI 分配建议；
+- 紧急单置顶、临期批次优先、同分类替代推荐；
+- 要货状态流转：待确认 → 配货中 → 已发货 → 已签收；
+- 批次与食安溯源抽屉，保留供货商、产地、批次和知识引用；
+- 家庭端购物清单可一键带入缺料食材和默认门店，返回时恢复原路由状态。
+
+### 2.9 体验与工程能力
 
 - SSE 流式打字机输出；
 - PWA 安装与离线提示；
@@ -168,7 +177,15 @@
 | --- | --- |
 | ![智膳智库](docs/images/knowledge-desktop.jpg) | ![后台管理](docs/images/admin-dashboard-desktop.jpg) |
 
-> 截图位于 `docs/images/`。如果图片缺失，页面功能不受影响，可后续补充。
+| 企业版 · 企业概览 | 企业版 · 门店要货 |
+| --- | --- |
+| ![企业版企业概览](docs/images/supply-overview-desktop.jpg) | ![企业版门店要货](docs/images/supply-store-desktop.jpg) |
+
+| 企业版 · 供货商配货 | 企业版 · 批次溯源 |
+| --- | --- |
+| ![企业版供货商配货](docs/images/supply-supplier-desktop.jpg) | ![企业版批次溯源](docs/images/supply-trace-desktop.jpg) |
+
+> 截图位于 `docs/images/`，由 `scripts/capture_docs_images.py` 基于当前构建重新生成。如果图片缺失，页面功能不受影响，可重新运行脚本补充。
 
 ---
 
@@ -317,9 +334,9 @@ start.bat
 
 > 如果 `.env` 中修改了 `DEMO_PASSWORD`，以实际配置为准。
 
-### 国赛演示模式
+### 演示模式
 
-登录演示账号后，点击顶部 **国赛演示** 按钮，可一键刷新：
+登录演示账号后，点击顶部 **演示模式** 按钮，可一键刷新：
 
 ```text
 近 14 天有起伏的检测记录（约 95 条）
