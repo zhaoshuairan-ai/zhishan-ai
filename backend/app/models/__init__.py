@@ -41,6 +41,7 @@ from .supply import (
     Store,
     SupplyInventory,
     SupplyRequest,
+    SupplySupplier,
 )
 from .upload import UploadedImage
 from .user import AuthSession, User, utcnow
@@ -78,6 +79,7 @@ __all__ = [
     "ReportMeta",
     "PromptTemplate",
     "Store",
+    "SupplySupplier",
     "SupplyInventory",
     "SupplyRequest",
     "SUPPLY_CATEGORIES",

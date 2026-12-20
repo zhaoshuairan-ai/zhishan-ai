@@ -66,6 +66,54 @@ def _json_list(raw: str | None) -> list:
         return []
 
 
+class SupplySupplier(db.Model):
+    """企业版供货商主体：邀请码、有效期与门店绑定关系。"""
+
+    __tablename__ = "supply_suppliers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
+    invite_code: Mapped[str] = mapped_column(String(20), nullable=False, unique=True, index=True)
+    invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    contact_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    address: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    stores = relationship("Store", back_populates="supplier", lazy="select")
+
+    @property
+    def invite_valid(self) -> bool:
+        return bool(
+            self.status == "active"
+            and self.invite_code
+            and self.invite_expires_at
+            and self.invite_expires_at > utcnow().replace(tzinfo=None)
+        )
+
+    def to_public(self, *, stores: list["Store"] | None = None) -> dict:
+        bound = stores if stores is not None else list(self.stores)
+        return {
+            "id": self.id,
+            "name": self.name,
+            "invite_code": self.invite_code,
+            "invite_expires_at": _iso(self.invite_expires_at),
+            "invite_valid": self.invite_valid,
+            "invite_status": "valid" if self.invite_valid else "expired",
+            "invite_status_label": "有效" if self.invite_valid else "已过期",
+            "contact_name": self.contact_name,
+            "phone": self.phone,
+            "address": self.address,
+            "status": self.status,
+            "bound_store_count": len(bound),
+            "bound_stores": [store.to_public() for store in bound],
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+
 class Store(db.Model):
     """企业版模拟门店。"""
 
@@ -78,8 +126,14 @@ class Store(db.Model):
     manager: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    supplier_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supply_suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    supplier_bound_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    supplier = relationship("SupplySupplier", back_populates="stores", lazy="joined")
 
     def to_public(
         self,
@@ -88,6 +142,7 @@ class Store(db.Model):
         urgent_requests: int = 0,
         received_today: int = 0,
     ) -> dict:
+        supplier = self.supplier
         return {
             "id": self.id,
             "name": self.name,
@@ -96,6 +151,11 @@ class Store(db.Model):
             "manager": self.manager,
             "phone": self.phone,
             "status": self.status,
+            "supplier_id": self.supplier_id,
+            "supplier_name": supplier.name if supplier else "",
+            "supplier_bound_at": _iso(self.supplier_bound_at),
+            "collaboration_status": "bound" if supplier else "unbound",
+            "collaboration_status_label": "已绑定供货商" if supplier else "未绑定供货商",
             "open_requests": open_requests,
             "urgent_requests": urgent_requests,
             "received_today": received_today,

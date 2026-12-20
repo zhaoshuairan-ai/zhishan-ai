@@ -44,6 +44,7 @@ from app.models import (  # noqa: E402
     Store,
     SupplyInventory,
     SupplyRequest,
+    SupplySupplier,
     UploadedImage,
     User,
 )
@@ -54,6 +55,7 @@ USER_TABLES = [
     SupplyRequest,
     SupplyInventory,
     Store,
+    SupplySupplier,
     CookLog,
     BarcodeCache,
     RecipePlan,
