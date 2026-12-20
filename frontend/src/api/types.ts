@@ -568,6 +568,7 @@ export interface KnowledgeEntry {
   summary: string
   content?: string
   usage_note?: string
+  scope?: string
   source_name: string
   source_url: string | null
   source_type: string
@@ -1059,4 +1060,267 @@ export interface RecipeHistoryItem {
   request: Record<string, unknown>
   result: RecipePlan
   created_at: string
+}
+
+// ---------- 企业版「智膳云供」供应链协同 ----------
+
+export type SupplyRole = 'store' | 'supplier'
+export type SupplyRequestStatus = 'pending' | 'allocating' | 'shipped' | 'received'
+export type SupplyUrgency = 'normal' | 'urgent'
+export type SupplyStockStatus = 'sufficient' | 'low' | 'shortage'
+
+export interface SupplyStore {
+  id: number
+  name: string
+  code: string
+  address: string
+  manager: string
+  phone: string
+  status: string
+  open_requests: number
+  urgent_requests: number
+  received_today: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface SupplyKnowledgeRef {
+  entry_id: number | null
+  id: number | null
+  slug: string
+  title: string
+  summary: string
+  source_name: string
+  source_url: string | null
+  reason: string
+  ingredient_name?: string
+}
+
+export interface SupplyInventory {
+  id: number
+  store_id: number
+  store_name: string
+  supplier_name: string
+  ingredient_name: string
+  category: string
+  category_label: string
+  quantity: number
+  reserved_quantity: number
+  available_quantity: number
+  unit: string
+  unit_price: number
+  min_stock: number
+  batch_no: string
+  trace_origin: string
+  trace_code: string
+  expiry_at?: string | null
+  days_to_expiry?: number | null
+  freshness_status?: 'fresh' | 'near_expiry' | 'expired' | 'unknown'
+  freshness_label?: string
+  knowledge_refs?: SupplyKnowledgeRef[]
+  stock_status: SupplyStockStatus
+  stock_status_label: string
+  stock_ratio: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface SupplyRequest {
+  id: number
+  request_no: string
+  store_id: number
+  store_name: string
+  store_code: string
+  inventory_id: number | null
+  ingredient_name: string
+  category: string
+  category_label: string
+  quantity: number
+  unit: string
+  expected_at: string | null
+  expected_ship_at: string | null
+  urgency: SupplyUrgency
+  urgency_label: string
+  note: string
+  status: SupplyRequestStatus
+  status_label: string
+  supplier_name: string
+  supplier_quantity: number | null
+  batch_no: string
+  trace_origin: string
+  trace_code: string
+  batch_expiry_at?: string | null
+  days_to_expiry?: number | null
+  near_expiry?: boolean
+  knowledge_refs?: SupplyKnowledgeRef[]
+  substitute_name: string
+  shortage_reason: string
+  stock_status: SupplyStockStatus
+  stock_status_label: string
+  created_at: string | null
+  updated_at: string | null
+  shipped_at: string | null
+  received_at: string | null
+}
+
+export interface SupplyMetrics {
+  stores: number
+  requests: number
+  pending: number
+  allocating: number
+  shipped: number
+  received: number
+  open_requests: number
+  urgent_open: number
+  shortage_open: number
+  inventory_alerts: number
+  fulfillment_rate: number
+  inventory_value: number
+  updated_at: string
+}
+
+export interface SupplyAiFactor {
+  label: string
+  value: string
+  impact: string
+}
+
+export interface SupplyNearExpiryBatch {
+  inventory_id: number
+  store_name: string
+  ingredient_name: string
+  batch_no: string
+  quantity: number
+  unit: string
+  expiry_at: string
+  days_to_expiry: number
+}
+
+export interface SupplyAiSubstitute {
+  name: string
+  available: number
+  unit: string
+  reason: string
+  same_category: boolean
+}
+
+export interface SupplyAiGroup {
+  key: string
+  ingredient_name: string
+  category: string
+  category_label: string
+  unit: string
+  total_open: number
+  pending_quantity: number
+  pending_count: number
+  urgent: boolean
+  stock: number
+  gap: number
+  suggested_allocate: number
+  recommended_order: number
+  history_daily: number
+  target: number
+  coverage_days: number
+  near_expiry_quantity: number
+  near_expiry_batches: SupplyNearExpiryBatch[]
+  substitute: SupplyAiSubstitute | null
+  factors: SupplyAiFactor[]
+  explanation: string
+  knowledge_refs: SupplyKnowledgeRef[]
+}
+
+export interface SupplyAiInsight {
+  key: 'gap' | 'urgent' | 'near_expiry' | string
+  title: string
+  value: string
+  text: string
+  tone: 'danger' | 'amber' | 'teal' | string
+  group_keys: string[]
+}
+
+export interface SupplyAiContext {
+  date: string
+  weekday: string
+  weekend: boolean
+  cold_weather: boolean
+  weather: string
+  weather_note: string
+  festival: string
+  coverage_days: number
+  data_note: string
+}
+
+export interface SupplyAiInsights {
+  generated_at: string
+  context: SupplyAiContext
+  groups: SupplyAiGroup[]
+  insights: SupplyAiInsight[]
+  knowledge_sources: SupplyKnowledgeRef[]
+  store_count: number
+}
+
+export interface SupplyDashboard {
+  stores: SupplyStore[]
+  inventory: SupplyInventory[]
+  requests: SupplyRequest[]
+  metrics: SupplyMetrics
+  ai?: SupplyAiInsights
+  meta: {
+    categories: Record<string, string>
+    statuses: Record<string, string>
+    urgencies: Record<string, string>
+    substitutes?: Record<string, string[]>
+    near_expiry_days?: number
+    knowledge_note?: string
+  }
+}
+
+export interface SupplyCreateRequestPayload {
+  store_id: number
+  ingredient_name: string
+  category: string
+  quantity: number
+  unit: string
+  expected_at: string
+  urgency: SupplyUrgency
+  note: string
+}
+
+export type SupplyUpdateRequestPayload = SupplyCreateRequestPayload
+
+export interface SupplyAllocatePayload {
+  supplier_quantity: number
+  batch_no: string
+  trace_origin: string
+  trace_code: string
+  substitute_name: string
+  expected_ship_at?: string
+  note?: string
+  inventory_id?: number | null
+}
+
+export interface SupplyBatchFailure {
+  id: number
+  request_no?: string
+  reason: string
+}
+
+export interface SupplyBatchAllocateResult {
+  allocated: SupplyRequest[]
+  failed: SupplyBatchFailure[]
+  count: number
+}
+
+export interface SupplyBatchShipResult {
+  shipped: SupplyRequest[]
+  failed: SupplyBatchFailure[]
+  count: number
+}
+
+export interface SupplyDemoResetResult {
+  created: number
+  stores: number
+  inventory: number
+  requests: number
+  dashboard: SupplyDashboard
 }

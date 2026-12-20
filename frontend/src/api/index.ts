@@ -31,6 +31,16 @@ import type {
   ReportPayload,
   Ruleset,
   SettingsStatus,
+  SupplyAllocatePayload,
+  SupplyAiInsights,
+  SupplyBatchAllocateResult,
+  SupplyBatchShipResult,
+  SupplyCreateRequestPayload,
+  SupplyDashboard,
+  SupplyDemoResetResult,
+  SupplyInventory,
+  SupplyRequest,
+  SupplyUpdateRequestPayload,
   UploadResult,
   User,
 } from './types'
@@ -243,6 +253,24 @@ export const pantryApi = {
   rescue: (itemId: number, meals = 2) => api.post<RecipePlan>('/recipes/rescue', { item_id: itemId, meals }, { timeout: 180000 }),
   addRecipeFromAssistant: (messageId: number, version: 'novice' | 'chef' = 'novice') =>
     api.post<{ plan_id: number; meals: unknown[]; summary?: string }>('/recipes/from-assistant', { message_id: messageId, version }),
+  addDishToPlan: (payload: {
+    plan_id?: number
+    name: string
+    meal_type: string
+    ingredients: Array<{ name: string; amount: string } | [string, string]>
+    steps: string[]
+    nutrition: Record<string, number>
+    suitability?: Record<string, string>
+    tips?: string
+    healthTip?: string
+    allergens?: string[]
+    icon?: string
+    purine?: string
+    replace_index?: number
+  }) =>
+    api.post<RecipePlan & { meal_index?: number; replaced?: boolean; message?: string }>('/recipes/add-dish', payload, {
+      timeout: 60000,
+    }),
   consumeRecipe: (recipe_name: string, ingredients: Array<{ name: string; amount: string }>) =>
     api.post<{ recipe_name: string; consumed: any[]; missing: any[]; skipped: any[]; message: string }>('/pantry/consume', { recipe_name, ingredients }),
   checkoutShopping: (items: string[], includeStaples = false) =>
@@ -265,4 +293,28 @@ export const pantryApi = {
       { plan_id: planId, meal_index: mealIndex },
     ),
   notifyTest: () => api.post<{ counts: { expiring: number; expired: number }; channels: Array<{ channel: string; status: string; detail: string }> }>('/pantry/notify-test'),
+}
+
+export const supplyApi = {
+  dashboard: () => api.get<SupplyDashboard>('/supply/dashboard'),
+  aiInsights: () => api.get<SupplyAiInsights>('/supply/ai-insights'),
+  updateInventoryExpiry: (id: number, expiry_at: string | null) =>
+    api.patch<{ inventory: SupplyInventory }>(`/supply/inventory/${id}/expiry`, {
+      expiry_at,
+    }),
+  createRequest: (payload: SupplyCreateRequestPayload) =>
+    api.post<{ request: SupplyRequest }>('/supply/requests', payload),
+  updateRequest: (id: number, payload: SupplyUpdateRequestPayload) =>
+    api.put<{ request: SupplyRequest }>(`/supply/requests/${id}`, payload),
+  withdrawRequest: (id: number) =>
+    api.delete<{ deleted_id: number; request_no: string }>(`/supply/requests/${id}`),
+  allocate: (id: number, payload: SupplyAllocatePayload) =>
+    api.post<{ request: SupplyRequest }>(`/supply/requests/${id}/allocate`, payload),
+  batchAllocate: (payload: { request_ids: number[]; expected_ship_at?: string; batch_no?: string }) =>
+    api.post<SupplyBatchAllocateResult>('/supply/requests/batch-allocate', payload),
+  batchShip: (payload: { request_ids: number[] }) =>
+    api.post<SupplyBatchShipResult>('/supply/requests/batch-ship', payload),
+  ship: (id: number) => api.post<{ request: SupplyRequest }>(`/supply/requests/${id}/ship`, {}),
+  receive: (id: number) => api.post<{ request: SupplyRequest }>(`/supply/requests/${id}/receive`, {}),
+  resetDemo: () => api.post<SupplyDemoResetResult>('/supply/demo-reset', {}),
 }
