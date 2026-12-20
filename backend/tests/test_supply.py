@@ -1,18 +1,26 @@
 """企业版「智膳云供」供应链协同接口测试。"""
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
 import pytest
 
 from app.extensions import db
 from app.models import (
+    HealthProfile,
+    PantryItem,
     Store,
     SupplyAuditLog,
     SupplyInvite,
     SupplyInventory,
     SupplyRequest,
+    SupplyStoreApplication,
+    SupplySupplier,
     User,
 )
 from app.seed.supply_seed import seed_supply_demo
+from app.utils.security import issue_session
 
 
 @pytest.fixture()
@@ -21,10 +29,354 @@ def supply_data(app):
         seed_supply_demo(force=True)
 
 
+class RoleClient:
+    """测试替身：按历史 `?role=` 查询切换到真实的独立角色 Token。
+
+    生产代码不读取测试头；这里只是让旧用例继续覆盖同一套后端权限，
+    并另用显式 Token 用例证明跨角色 / 跨门店会被 403。
+    """
+
+    def __init__(self, client, tokens: dict[str, str]):
+        self._client = client
+        self._tokens = tokens
+
+    def _dispatch(self, method: str, path: str, **kwargs):
+        headers = kwargs.get("headers")
+        if not headers or "Authorization" not in headers:
+            return getattr(self._client, method)(path, **kwargs)
+        if path.startswith("/api/supply/demo-reset"):
+            return getattr(self._client, method)(path, **kwargs)
+
+        query = parse_qs(urlsplit(path).query)
+        role = (query.get("role") or [""])[0]
+        token = self._tokens["admin"]
+        if role == "store":
+            store_id = int((query.get("store_id") or ["0"])[0] or 0)
+            token = self._tokens.get(f"store:{store_id}") or self._tokens["store"]
+        elif role == "supplier":
+            token = self._tokens["supplier"]
+        elif role == "admin":
+            token = self._tokens["admin"]
+        elif (
+            path.startswith("/api/supply/dashboard")
+            or path.startswith("/api/supply/ai-insights")
+            or path.startswith("/api/supply/audit-logs")
+        ):
+            token = self._tokens["admin"]
+        else:
+            token = self._tokens["supplier"]
+
+        rewritten = dict(headers)
+        rewritten["Authorization"] = f"Bearer {token}"
+        kwargs["headers"] = rewritten
+        return getattr(self._client, method)(path, **kwargs)
+
+    def get(self, path, **kwargs):
+        return self._dispatch("get", path, **kwargs)
+
+    def post(self, path, **kwargs):
+        return self._dispatch("post", path, **kwargs)
+
+    def put(self, path, **kwargs):
+        return self._dispatch("put", path, **kwargs)
+
+    def patch(self, path, **kwargs):
+        return self._dispatch("patch", path, **kwargs)
+
+    def delete(self, path, **kwargs):
+        return self._dispatch("delete", path, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+
+@pytest.fixture()
+def client(app, supply_data):
+    with app.app_context():
+        tokens = {
+            "admin": issue_session(User.query.filter_by(username="demo").one())[0],
+            "supplier": issue_session(User.query.filter_by(username="supplier_demo").one())[0],
+        }
+        for user in User.query.filter_by(supply_role="store").all():
+            tokens[f"store:{user.store_id}"] = issue_session(user)[0]
+            if user.username == "store_demo":
+                tokens["store"] = tokens[f"store:{user.store_id}"]
+        return RoleClient(app.test_client(), tokens)
+
+
 def test_supply_dashboard_requires_login(client):
     response = client.get("/api/supply/dashboard")
     assert response.status_code == 401
     assert response.get_json()["success"] is False
+
+
+def test_supply_role_tokens_cannot_cross_portals(client, supply_data, app):
+    raw = app.test_client()
+    with app.app_context():
+        store_user = User.query.filter_by(username="store_demo").one()
+        supplier_user = User.query.filter_by(username="supplier_demo").one()
+        admin_user = User.query.filter_by(username="demo").one()
+        store_token = issue_session(store_user)[0]
+        supplier_token = issue_session(supplier_user)[0]
+        admin_token = issue_session(admin_user)[0]
+        store_account_id = store_user.store_id
+
+    store_headers = {"Authorization": f"Bearer {store_token}"}
+    supplier_headers = {"Authorization": f"Bearer {supplier_token}"}
+    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+    ok_store = raw.get("/api/supply/dashboard?role=store", headers=store_headers)
+    assert ok_store.status_code == 200, ok_store.get_json()
+    assert ok_store.get_json()["data"]["scope"]["role"] == "store"
+    assert len(ok_store.get_json()["data"]["stores"]) == 1
+    store_session = raw.get("/api/supply/session", headers=store_headers)
+    assert store_session.status_code == 200
+    store_identity = store_session.get_json()["data"]
+    assert store_identity["role"] == "store"
+    assert store_identity["supplier"] is None
+    assert store_identity["bound_store_count"] == 1
+
+    with app.app_context():
+        other_store = next(
+            store.id
+            for store in Store.query.order_by(Store.id.asc()).all()
+            if store.id != store_account_id
+        )
+    cross_store = raw.get(
+        f"/api/supply/dashboard?role=store&store_id={other_store}", headers=store_headers
+    )
+    assert cross_store.status_code == 403
+    assert "本店" in cross_store.get_json()["message"]
+
+    as_admin = raw.get("/api/supply/dashboard?role=admin", headers=store_headers)
+    assert as_admin.status_code == 403
+    assert as_admin.get_json()["code"] == 40300
+
+    supplier_ok = raw.get("/api/supply/dashboard?role=supplier", headers=supplier_headers)
+    assert supplier_ok.status_code == 200
+    assert supplier_ok.get_json()["data"]["scope"]["role"] == "supplier"
+    assert len(supplier_ok.get_json()["data"]["stores"]) == 3
+
+    supplier_as_admin = raw.get("/api/supply/dashboard?role=admin", headers=supplier_headers)
+    assert supplier_as_admin.status_code == 403
+
+    admin_ok = raw.get("/api/supply/dashboard?role=admin", headers=admin_headers)
+    assert admin_ok.status_code == 200
+    assert len(admin_ok.get_json()["data"]["stores"]) == 3
+    admin_as_store = raw.get("/api/supply/dashboard?role=store", headers=admin_headers)
+    assert admin_as_store.status_code == 403
+
+    with app.app_context():
+        forbidden = SupplyAuditLog.query.filter_by(action="forbidden").all()
+        assert len(forbidden) >= 2
+        assert all(log.result == "failed" for log in forbidden)
+
+
+def test_supply_login_entry_is_bound_to_account_role(app, supply_data):
+    raw = app.test_client()
+    login = raw.post(
+        "/api/supply/auth/login",
+        json={"portal": "store", "username": "store_demo", "password": "demo123456"},
+    )
+    assert login.status_code == 200, login.get_json()
+    payload = login.get_json()["data"]
+    assert payload["session"]["role"] == "store"
+    with app.app_context():
+        assert payload["session"]["store_id"] == Store.query.order_by(Store.id.asc()).first().id
+    assert payload["user"]["supply_role"] == "store"
+    # 演示账号登录后仍可在顶部切换演示身份，但正式门店账号不会出现该按钮。
+    assert payload["session"]["can_demo_switch"] is True
+
+    config = raw.get("/api/supply/auth/config")
+    assert config.status_code == 200
+    assert config.get_json()["data"]["demo_mode"] is True
+
+    store_headers = {"Authorization": f"Bearer {payload['token']}"}
+    reset_denied = raw.post("/api/supply/demo-reset", headers=store_headers, json={})
+    assert reset_denied.status_code == 403
+
+    wrong_portal = raw.post(
+        "/api/supply/auth/login",
+        json={"portal": "admin", "username": "store_demo", "password": "demo123456"},
+    )
+    assert wrong_portal.status_code == 403
+
+    admin_wrong_portal = raw.post(
+        "/api/supply/auth/login",
+        json={"portal": "supplier", "username": "demo", "password": "demo123456"},
+    )
+    assert admin_wrong_portal.status_code == 403
+
+    with app.app_context():
+        demo_family = User.query.filter_by(username="demo").one()
+        demo_family_token, _ = issue_session(demo_family)
+    demo_headers = {"Authorization": f"Bearer {demo_family_token}"}
+
+    demo = raw.post(
+        "/api/supply/auth/demo-session",
+        headers=demo_headers,
+        json={"portal": "supplier"},
+    )
+    assert demo.status_code == 200, demo.get_json()
+    assert demo.get_json()["data"]["session"]["role"] == "supplier"
+
+    demo_store = raw.post(
+        "/api/supply/auth/demo-session",
+        headers=demo_headers,
+        json={"portal": "store"},
+    )
+    assert demo_store.status_code == 200, demo_store.get_json()
+    demo_store_session = demo_store.get_json()["data"]["session"]
+    assert demo_store_session["role"] == "store"
+    assert demo_store_session["store_name"] == "社区店"
+    assert demo_store_session["can_demo_switch"] is True
+
+    with app.app_context():
+        east = Store.query.filter_by(code="ST-EAST-01").first()
+
+    targeted_store = raw.post(
+        "/api/supply/auth/demo-session",
+        headers=demo_headers,
+        json={"portal": "store", "store_id": east.id},
+    )
+    assert targeted_store.status_code == 200, targeted_store.get_json()
+    targeted_session = targeted_store.get_json()["data"]["session"]
+    assert targeted_session["store_id"] == east.id
+    assert targeted_session["store_name"] == east.name
+
+    missing_store = raw.post(
+        "/api/supply/auth/demo-session",
+        headers=demo_headers,
+        json={"portal": "store", "store_id": 999999},
+    )
+    assert missing_store.status_code == 404
+
+
+def test_supply_demo_session_rejects_normal_account_and_audits(app, supply_data):
+    raw = app.test_client()
+    registered = raw.post(
+        "/api/auth/register",
+        json={"username": "ordinary_demo_denied", "password": "Test123456"},
+    )
+    assert registered.status_code == 201, registered.get_json()
+    data = registered.get_json()["data"]
+    headers = {"Authorization": f"Bearer {data['token']}"}
+
+    denied = raw.post(
+        "/api/supply/auth/demo-session",
+        headers=headers,
+        json={"portal": "store"},
+    )
+    assert denied.status_code == 403
+    assert "普通账号" in denied.get_json()["message"]
+
+    with app.app_context():
+        log = (
+            SupplyAuditLog.query.filter_by(action="forbidden")
+            .order_by(SupplyAuditLog.id.desc())
+            .first()
+        )
+        assert log is not None
+        assert log.user_id == data["user"]["id"]
+        assert log.result == "failed"
+        assert log.object_no == "POST /api/supply/auth/demo-session"
+        assert "普通账号尝试创建企业演示会话" in log.detail
+
+    anonymous = raw.post("/api/supply/auth/demo-session", json={"portal": "store"})
+    assert anonymous.status_code == 401
+
+
+def test_enterprise_demo_logout_keeps_family_session(app, supply_data):
+    raw = app.test_client()
+    with app.app_context():
+        family = User.query.filter_by(username="demo").first()
+        family_token, _ = issue_session(family)
+
+    demo = raw.post(
+        "/api/supply/auth/demo-session",
+        headers={"Authorization": f"Bearer {family_token}"},
+        json={"portal": "admin"},
+    )
+    assert demo.status_code == 200, demo.get_json()
+    supply_token = demo.get_json()["data"]["token"]
+    assert supply_token != family_token
+
+    logged_out = raw.post(
+        "/api/auth/logout",
+        headers={"Authorization": f"Bearer {supply_token}"},
+    )
+    assert logged_out.status_code == 200
+
+    family_me = raw.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {family_token}"},
+    )
+    assert family_me.status_code == 200, family_me.get_json()
+    assert family_me.get_json()["data"]["user"]["username"] == "demo"
+
+    supply_me = raw.get(
+        "/api/supply/session",
+        headers={"Authorization": f"Bearer {supply_token}"},
+    )
+    assert supply_me.status_code == 401
+
+
+def test_supplier_can_onboard_with_sup_invite(app, supply_data):
+    raw = app.test_client()
+    registered = raw.post(
+        "/api/auth/register",
+        json={"username": "invitee_supplier", "password": "Test123456"},
+    )
+    assert registered.status_code == 201, registered.get_json()
+
+    with app.app_context():
+        invite = SupplyInvite.query.filter_by(code_type="supplier", status="active").first()
+        assert invite is not None
+        invite_code = invite.code
+
+    login = raw.post(
+        "/api/supply/auth/login",
+        json={
+            "portal": "supplier",
+            "username": "invitee_supplier",
+            "password": "Test123456",
+            "invite_code": invite_code,
+        },
+    )
+    assert login.status_code == 200, login.get_json()
+    payload = login.get_json()["data"]
+    assert payload["session"]["role"] == "supplier"
+    assert payload["session"]["supplier_id"]
+    assert payload["session"]["can_demo_switch"] is False
+    assert payload["user"]["supply_role"] == "supplier"
+
+    dashboard = raw.get(
+        "/api/supply/dashboard?role=supplier",
+        headers={"Authorization": f"Bearer {payload['token']}"},
+    )
+    assert dashboard.status_code == 200
+    assert dashboard.get_json()["data"]["scope"]["role"] == "supplier"
+
+
+def test_supply_demo_session_respects_demo_mode_switch(app, supply_data):
+    raw = app.test_client()
+    with app.app_context():
+        demo_user = User.query.filter_by(username="demo").one()
+        token, _ = issue_session(demo_user)
+    headers = {"Authorization": f"Bearer {token}"}
+    app.config["SUPPLY_DEMO_MODE"] = False
+    try:
+        config = raw.get("/api/supply/auth/config")
+        assert config.status_code == 200
+        assert config.get_json()["data"]["demo_mode"] is False
+        denied = raw.post(
+            "/api/supply/auth/demo-session",
+            headers=headers,
+            json={"portal": "admin"},
+        )
+        assert denied.status_code == 403
+    finally:
+        app.config["SUPPLY_DEMO_MODE"] = True
 
 
 def test_supply_dashboard_seed_state(client, auth, supply_data, app):
@@ -44,8 +396,9 @@ def test_supply_dashboard_seed_state(client, auth, supply_data, app):
     assert metrics["urgent_open"] == 1
     assert metrics["shortage_open"] == 1
     assert sum(item["count"] for item in metrics["status_distribution"]) == metrics["requests"] == 8
-    assert metrics["fulfillment_rate"] == 25.0
+    assert metrics["fulfillment_rate"] == round(metrics["received"] / metrics["requests"] * 100, 1)
     assert metrics["trends"]["requests"]["label"] == "较昨日"
+    assert metrics["trends"]["shortage"]["current"] == metrics["today_shortage"]
     assert len(data["invites"]) >= 3
     assert {item["code_type"] for item in data["invites"]} == {"store", "supplier"}
     assert data["scope"]["role"] == "admin" or data["scope"]["role"] == "supplier"
@@ -395,6 +748,10 @@ def test_supply_demo_reset_requires_demo_or_admin(client, auth, supply_data, app
         user = User.query.filter_by(username="tester").first()
         user.is_demo = True
         db.session.commit()
+        family_demo = User.query.filter_by(username="demo").first()
+        family_pantry_before = PantryItem.query.filter_by(user_id=family_demo.id).count()
+        family_profile_before = HealthProfile.query.filter_by(user_id=family_demo.id).count()
+        family_name_before = family_demo.display_name
 
     reset = client.post("/api/supply/demo-reset", headers=auth, json={})
     assert reset.status_code == 200, reset.get_json()
@@ -404,6 +761,85 @@ def test_supply_demo_reset_requires_demo_or_admin(client, auth, supply_data, app
     assert data["requests"] == 8
     assert len(data["dashboard"]["requests"]) == 8
     assert data["dashboard"]["metrics"]["urgent_open"] == 1
+
+    # 企业版重置只重建三类企业演示数据，张三家庭的厨房库存与身份不受影响。
+    with app.app_context():
+        family_demo = User.query.filter_by(username="demo").first()
+        assert family_demo.display_name == family_name_before
+        assert family_demo.is_demo is True
+        assert PantryItem.query.filter_by(user_id=family_demo.id).count() == family_pantry_before
+        assert (
+            HealthProfile.query.filter_by(user_id=family_demo.id).count()
+            == family_profile_before
+        )
+
+
+def test_demo_reset_preserves_self_registered_networks(client, admin_auth, supply_data, app):
+    raw = app.test_client()
+    suffix = uuid4().hex[:6]
+    supplier = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "supplier",
+            "username": f"keepsup{suffix}",
+            "password": "Owner12345",
+            "company_name": f"保留测试供应链-{suffix}",
+            "contact_name": "保留 Owner",
+            "phone": "13800001212",
+        },
+    )
+    assert supplier.status_code == 201, supplier.get_json()
+    supplier_data = supplier.get_json()["data"]
+    supplier_headers = {"Authorization": f"Bearer {supplier_data['token']}"}
+    supplier_id = supplier_data["session"]["supplier_id"]
+
+    store = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "store",
+            "username": f"keepstore{suffix}",
+            "password": "Store12345",
+            "company_name": f"保留测试门店-{suffix}",
+            "contact_name": "保留门店",
+            "phone": "13800001313",
+        },
+    )
+    assert store.status_code == 201, store.get_json()
+    store_data = store.get_json()["data"]
+    store_headers = {"Authorization": f"Bearer {store_data['token']}"}
+    store_id = store_data["session"]["store_id"]
+
+    invite = raw.post(
+        "/api/supply/invites",
+        headers=supplier_headers,
+        json={"code_type": "store", "label": "保留码", "max_uses": 2},
+    )
+    assert invite.status_code == 201, invite.get_json()
+    st_code = invite.get_json()["data"]["invite"]["code"]
+    joined = raw.post(
+        f"/api/supply/collaboration/store/join?store_id={store_id}",
+        headers=store_headers,
+        json={"store_id": store_id, "invite_code": st_code},
+    )
+    assert joined.status_code == 200, joined.get_json()
+
+    reset = client.post("/api/supply/demo-reset", headers=admin_auth, json={})
+    assert reset.status_code == 200, reset.get_json()
+
+    with app.app_context():
+        assert SupplySupplier.query.filter_by(id=supplier_id).count() == 1
+        kept_store = Store.query.filter_by(id=store_id).first()
+        assert kept_store is not None
+        assert kept_store.supplier_id == supplier_id
+        assert SupplyInvite.query.filter_by(code=st_code, supplier_id=supplier_id).count() == 1
+        assert User.query.filter_by(username=supplier_data["user"]["username"]).count() == 1
+
+    # 真实网络的企业 Token 在演示重置后仍然有效，且仍能看到自己的 1 家门店。
+    dashboard = raw.get("/api/supply/dashboard", headers=supplier_headers)
+    assert dashboard.status_code == 200, dashboard.get_json()
+    data = dashboard.get_json()["data"]
+    assert data["scope"]["supplier_id"] == supplier_id
+    assert [item["id"] for item in data["stores"]] == [store_id]
 
 
 def test_view_audit_enforces_scope_and_records_order_store_batch(client, auth, supply_data):
@@ -699,7 +1135,14 @@ def test_store_and_supplier_cannot_access_admin_modules(client, auth, supply_dat
     supplier_scope = "role=supplier"
 
     assert client.get(f"/api/supply/invites?{store_scope}", headers=auth).status_code == 403
-    assert client.get(f"/api/supply/invites?{supplier_scope}", headers=auth).status_code == 403
+    supplier_invites = client.get(f"/api/supply/invites?{supplier_scope}", headers=auth)
+    assert supplier_invites.status_code == 200
+    supplier_network_id = full["supplier_options"][0]["id"]
+    assert supplier_invites.get_json()["data"]["items"]
+    assert all(
+        item["supplier_id"] == supplier_network_id
+        for item in supplier_invites.get_json()["data"]["items"]
+    )
     assert (
         client.post(
             f"/api/supply/invites?{store_scope}",
@@ -712,9 +1155,10 @@ def test_store_and_supplier_cannot_access_admin_modules(client, auth, supply_dat
         client.post(f"/api/supply/invites/{invite_id}/refresh?{store_scope}", headers=auth).status_code
         == 403
     )
+    # 供货商 Owner 可以管理自己网络的邀请码（含刷新），但门店仍不允许。
     assert (
-        client.post(f"/api/supply/invites/{invite_id}/revoke?{supplier_scope}", headers=auth).status_code
-        == 403
+        client.post(f"/api/supply/invites/{invite_id}/refresh?{supplier_scope}", headers=auth).status_code
+        == 200
     )
     assert client.get(f"/api/supply/audit-logs?{store_scope}", headers=auth).status_code == 403
     assert client.get(f"/api/supply/audit-logs?{supplier_scope}", headers=auth).status_code == 403
@@ -880,3 +1324,385 @@ def test_invite_creation_rules_and_wrong_type_rejected(client, auth, supply_data
         assert row is not None
         assert row.code_type == "supplier"
         assert row.max_uses == 3
+
+
+def test_supplier_self_registration_becomes_owner_with_st_code(app):
+    raw = app.test_client()
+    suffix = uuid4().hex[:6]
+    username = f"sup{suffix}"
+    response = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "supplier",
+            "username": username,
+            "password": "Owner12345",
+            "company_name": f"青石镇鲜达供应链-{suffix}",
+            "contact_name": "周 Owner",
+            "phone": "13800001111",
+            "address": "青石镇产业园 1 号",
+        },
+    )
+    assert response.status_code == 201, response.get_json()
+    data = response.get_json()["data"]
+    token = data["token"]
+    identity = data["session"]
+    assert identity["role"] == "supplier"
+    assert identity["is_network_owner"] is True
+    assert identity["is_bound"] is True
+    assert identity["supplier"]["owner_user_id"] == data["user"]["id"]
+
+    headers = {"Authorization": f"Bearer {token}"}
+    dashboard = raw.get("/api/supply/dashboard", headers=headers)
+    assert dashboard.status_code == 200, dashboard.get_json()
+    supplier_scope = dashboard.get_json()["data"]["scope"]
+    assert supplier_scope["role"] == "supplier"
+    assert supplier_scope["supplier_name"] == f"青石镇鲜达供应链-{suffix}"
+    collaboration = dashboard.get_json()["data"]["collaboration"]["supplier"]
+    assert collaboration["is_owner"] is True
+    assert collaboration["pending_application_count"] == 0
+
+    invites = raw.get("/api/supply/invites", headers=headers)
+    assert invites.status_code == 200
+    invite_types = {item["code_type"] for item in invites.get_json()["data"]["items"]}
+    assert invite_types == {"store", "supplier"}
+
+    sup_attempt = raw.post(
+        "/api/supply/invites",
+        headers=headers,
+        json={"code_type": "supplier", "label": "越权 SUP"},
+    )
+    assert sup_attempt.status_code == 403
+    assert "只能生成门店邀请码" in sup_attempt.get_json()["message"]
+
+    st_created = raw.post(
+        "/api/supply/invites",
+        headers=headers,
+        json={
+            "code_type": "store",
+            "label": "青石镇门店协同",
+            "expires_days": 7,
+            "max_uses": 5,
+            "single_use": False,
+        },
+    )
+    assert st_created.status_code == 201, st_created.get_json()
+    st_code = st_created.get_json()["data"]["invite"]["code"]
+    assert st_code.startswith("ST-")
+
+    with app.app_context():
+        user = User.query.filter_by(username=username).first()
+        supplier = SupplySupplier.query.filter_by(id=identity["supplier_id"]).first()
+        assert user is not None and supplier is not None
+        assert supplier.owner_user_id == user.id
+        assert SupplyInvite.query.filter_by(code=st_code, supplier_id=supplier.id).first() is not None
+        audit = SupplyAuditLog.query.filter_by(
+            action="register_enterprise", object_no=username
+        ).first()
+        assert audit is not None
+
+
+def test_store_self_registration_direct_st_binding_and_full_fulfillment(app):
+    raw = app.test_client()
+    suffix = uuid4().hex[:6]
+    supplier_register = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "supplier",
+            "username": f"supful{suffix}",
+            "password": "Owner12345",
+            "company_name": f"直连测试供应链-{suffix}",
+            "contact_name": "直连供货商",
+            "phone": "13800002222",
+        },
+    )
+    assert supplier_register.status_code == 201, supplier_register.get_json()
+    supplier_data = supplier_register.get_json()["data"]
+    supplier_headers = {"Authorization": f"Bearer {supplier_data['token']}"}
+
+    store_register = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "store",
+            "username": f"storeful{suffix}",
+            "password": "Store12345",
+            "company_name": f"直连测试门店-{suffix}",
+            "contact_name": "直连门店",
+            "phone": "13800003333",
+        },
+    )
+    assert store_register.status_code == 201, store_register.get_json()
+    store_data = store_register.get_json()["data"]
+    store_headers = {"Authorization": f"Bearer {store_data['token']}"}
+    store_id = store_data["session"]["store_id"]
+    assert store_data["session"]["is_bound"] is False
+
+    st_created = raw.post(
+        "/api/supply/invites",
+        headers=supplier_headers,
+        json={"code_type": "store", "label": "直连门店码", "max_uses": 1},
+    )
+    assert st_created.status_code == 201, st_created.get_json()
+    st_code = st_created.get_json()["data"]["invite"]["code"]
+
+    joined = raw.post(
+        f"/api/supply/collaboration/store/join?store_id={store_id}",
+        headers=store_headers,
+        json={"store_id": store_id, "invite_code": st_code},
+    )
+    assert joined.status_code == 200, joined.get_json()
+    assert joined.get_json()["data"]["collaboration"]["store"]["supplier"]["id"] == supplier_data["session"]["supplier_id"]
+
+    created = raw.post(
+        "/api/supply/requests",
+        headers=store_headers,
+        json={
+            "store_id": store_id,
+            "ingredient_name": "直连鲜蔬菜",
+            "category": "vegetable",
+            "quantity": 8,
+            "unit": "kg",
+            "expected_at": "2026-12-22T09:00:00",
+            "urgency": "normal",
+            "note": "自注册直连要货",
+        },
+    )
+    assert created.status_code == 201, created.get_json()
+    request_id = created.get_json()["data"]["request"]["id"]
+
+    accepted = raw.post(f"/api/supply/requests/{request_id}/accept", headers=supplier_headers)
+    assert accepted.status_code == 200, accepted.get_json()
+    allocated = raw.post(
+        f"/api/supply/requests/{request_id}/allocate",
+        headers=supplier_headers,
+        json={"supplier_quantity": 8, "batch_no": "B-DIRECT-001", "trace_origin": "青石镇基地"},
+    )
+    assert allocated.status_code == 200, allocated.get_json()
+    shipped = raw.post(
+        f"/api/supply/requests/{request_id}/ship",
+        headers=supplier_headers,
+        json={
+            "carrier": "直连冷链",
+            "tracking_no": "DIRECT-0001",
+            "estimated_arrival_at": "2026-12-23T09:00:00",
+            "note": "乡镇直配",
+        },
+    )
+    assert shipped.status_code == 200, shipped.get_json()
+    received = raw.post(f"/api/supply/requests/{request_id}/receive", headers=store_headers, json={})
+    assert received.status_code == 200, received.get_json()
+    received_item = received.get_json()["data"]["request"]
+    assert received_item["status"] == "received"
+    assert received_item["batch_no"] == "B-DIRECT-001"
+    assert received_item["tracking_no"] == "DIRECT-0001"
+
+    # 另一家供货商不能接该网络门店的单，也不能读其数据。
+    other_supplier = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "supplier",
+            "username": f"supother{suffix}",
+            "password": "Owner12345",
+            "company_name": f"其他供应链-{suffix}",
+            "contact_name": "其他供货商",
+            "phone": "13800004444",
+        },
+    )
+    assert other_supplier.status_code == 201, other_supplier.get_json()
+    other_headers = {"Authorization": f"Bearer {other_supplier.get_json()['data']['token']}"}
+    assert raw.post(
+        f"/api/supply/requests/{request_id}/accept", headers=other_headers
+    ).status_code == 403
+    assert raw.post(
+        f"/api/supply/requests/{request_id}/ship",
+        headers=other_headers,
+        json={"carrier": "越权物流", "tracking_no": "X"},
+    ).status_code == 403
+
+    with app.app_context():
+        actions = {
+            row.action
+            for row in SupplyAuditLog.query.filter_by(
+                object_type="request", object_id=request_id
+            ).all()
+        }
+        assert {
+            "create_request",
+            "accept_request",
+            "allocate_request",
+            "ship_request",
+            "receive_request",
+        }.issubset(actions)
+        assert SupplyInvite.query.filter_by(code=st_code).first().used_count == 1
+
+
+def test_store_sup_search_application_approve_reject_and_cancel(client, auth, supply_data, app):
+    raw = app.test_client()
+    admin = client.get("/api/supply/dashboard?role=admin", headers=auth).get_json()["data"]
+    supplier = admin["supplier_options"][0]
+    sup_invite = next(
+        item
+        for item in admin["invites"]
+        if item["code_type"] == "supplier" and item["is_valid"]
+    )
+    suffix = uuid4().hex[:6]
+
+    def register_store(label: str) -> tuple[dict, dict[str, str], int]:
+        response = raw.post(
+            "/api/supply/auth/register",
+            json={
+                "portal": "store",
+                "username": f"apply{suffix}{label}",
+                "password": "Store12345",
+                "company_name": f"申请测试门店-{label}-{suffix}",
+                "contact_name": f"申请人{label}",
+                "phone": "13800005555",
+            },
+        )
+        assert response.status_code == 201, response.get_json()
+        data = response.get_json()["data"]
+        return data, {"Authorization": f"Bearer {data['token']}"}, data["session"]["store_id"]
+
+    store_one, headers_one, store_one_id = register_store("a")
+    applied = raw.post(
+        f"/api/supply/collaboration/store/apply?store_id={store_one_id}",
+        headers=headers_one,
+        json={"invite_code": sup_invite["code"], "message": "本店做社区生鲜，申请日配"},
+    )
+    assert applied.status_code == 200, applied.get_json()
+    application = applied.get_json()["data"]["application"]
+    assert application["status"] == "pending"
+    assert application["supplier_id"] == supplier["id"]
+    assert application["message"] == "本店做社区生鲜，申请日配"
+
+    pending_dashboard = raw.get("/api/supply/dashboard", headers=headers_one).get_json()["data"]
+    assert pending_dashboard["collaboration"]["store"]["bound"] is False
+    assert pending_dashboard["collaboration"]["store"]["pending_application"]["id"] == application["id"]
+
+    # 非本网络供货商不能审批，也不能看到这条申请。
+    other_supplier = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "supplier",
+            "username": f"supapprove{suffix}",
+            "password": "Owner12345",
+            "company_name": f"审批隔离供应链-{suffix}",
+            "contact_name": "其他 Owner",
+            "phone": "13800006666",
+        },
+    )
+    assert other_supplier.status_code == 201, other_supplier.get_json()
+    other_headers = {"Authorization": f"Bearer {other_supplier.get_json()['data']['token']}"}
+    assert raw.post(
+        f"/api/supply/store-applications/{application['id']}/approve",
+        headers=other_headers,
+        json={},
+    ).status_code == 403
+    other_list = raw.get("/api/supply/store-applications?status=all", headers=other_headers)
+    assert other_list.status_code == 200
+    assert all(item["id"] != application["id"] for item in other_list.get_json()["data"]["items"])
+
+    supplier_list = client.get(
+        "/api/supply/store-applications?status=pending&role=supplier", headers=auth
+    )
+    assert supplier_list.status_code == 200
+    assert any(item["id"] == application["id"] for item in supplier_list.get_json()["data"]["items"])
+
+    approved = client.post(
+        f"/api/supply/store-applications/{application['id']}/approve?role=supplier",
+        headers=auth,
+        json={"review_note": "欢迎加入，次日开始配送"},
+    )
+    assert approved.status_code == 200, approved.get_json()
+    bound_dashboard = raw.get("/api/supply/dashboard", headers=headers_one).get_json()["data"]
+    assert bound_dashboard["collaboration"]["store"]["bound"] is True
+    assert bound_dashboard["collaboration"]["store"]["supplier"]["id"] == supplier["id"]
+
+    # 搜索申请 → 门店撤销 → 再申请 → 供货商拒绝。
+    store_two, headers_two, store_two_id = register_store("b")
+    searched = raw.get("/api/supply/suppliers/search", headers=headers_two)
+    assert searched.status_code == 200
+    found = searched.get_json()["data"]["items"]
+    assert any(item["id"] == supplier["id"] for item in found)
+    assert all("inventory" not in item and "requests" not in item for item in found)
+
+    searched_apply = raw.post(
+        f"/api/supply/collaboration/store/apply?store_id={store_two_id}",
+        headers=headers_two,
+        json={"supplier_id": supplier["id"], "message": "通过搜索申请"},
+    )
+    assert searched_apply.status_code == 200, searched_apply.get_json()
+    second_id = searched_apply.get_json()["data"]["application"]["id"]
+
+    cancelled = raw.post(
+        f"/api/supply/collaboration/store/application/cancel?store_id={store_two_id}",
+        headers=headers_two,
+        json={},
+    )
+    assert cancelled.status_code == 200, cancelled.get_json()
+    assert cancelled.get_json()["data"]["application"]["status"] == "cancelled"
+
+    reapplied = raw.post(
+        f"/api/supply/collaboration/store/apply?store_id={store_two_id}",
+        headers=headers_two,
+        json={"invite_code": sup_invite["code"], "message": "撤销后重新申请"},
+    )
+    assert reapplied.status_code == 200, reapplied.get_json()
+    third_id = reapplied.get_json()["data"]["application"]["id"]
+    assert third_id != second_id
+
+    rejected = client.post(
+        f"/api/supply/store-applications/{third_id}/reject?role=supplier",
+        headers=auth,
+        json={"review_note": "配送范围暂不覆盖该乡镇"},
+    )
+    assert rejected.status_code == 200, rejected.get_json()
+    rejected_store = raw.get("/api/supply/dashboard", headers=headers_two).get_json()["data"]
+    latest = rejected_store["collaboration"]["store"]["application"]
+    assert latest["status"] == "rejected"
+    assert latest["review_note"] == "配送范围暂不覆盖该乡镇"
+    assert rejected_store["collaboration"]["store"]["bound"] is False
+
+    # 门店登录时直接输入 SUP 码也应生成待审批申请，而不是立即绑定。
+    store_three, _, store_three_id = register_store("c")
+    login_with_sup = raw.post(
+        "/api/supply/auth/login",
+        json={
+            "portal": "store",
+            "username": f"apply{suffix}c",
+            "password": "Store12345",
+            "invite_code": sup_invite["code"],
+        },
+    )
+    assert login_with_sup.status_code == 200, login_with_sup.get_json()
+    login_data = login_with_sup.get_json()["data"]
+    login_headers = {"Authorization": f"Bearer {login_data['token']}"}
+    login_dashboard = raw.get("/api/supply/dashboard", headers=login_headers).get_json()["data"]
+    assert login_dashboard["collaboration"]["store"]["bound"] is False
+    assert (
+        login_dashboard["collaboration"]["store"]["pending_application"]["supplier_id"]
+        == supplier["id"]
+    )
+    assert store_three["session"]["store_id"] == store_three_id
+
+    with app.app_context():
+        assert SupplyStoreApplication.query.filter_by(id=application["id"]).first().status == "approved"
+        assert SupplyStoreApplication.query.filter_by(id=third_id).first().status == "rejected"
+        actions = {
+            row.action
+            for row in SupplyAuditLog.query.filter(
+                SupplyAuditLog.action.in_(
+                    [
+                        "apply_store_binding",
+                        "cancel_store_binding",
+                        "approve_store_binding",
+                        "reject_store_binding",
+                    ]
+                )
+            ).all()
+        }
+        assert actions == {
+            "apply_store_binding",
+            "cancel_store_binding",
+            "approve_store_binding",
+            "reject_store_binding",
+        }

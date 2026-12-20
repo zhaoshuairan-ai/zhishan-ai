@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import type { SupplyKnowledgeRef } from '@/api/types'
@@ -228,7 +228,7 @@ function askAi() {
 }
 .trace-head p {
   margin: 0;
-  color: #c7e5db;
+  color: #e2f4ec;
   font-size: 12px;
   line-height: 1.6;
 }
@@ -417,3 +417,4 @@ function askAi() {
   }
 }
 </style>
+

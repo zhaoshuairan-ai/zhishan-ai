@@ -6,6 +6,8 @@ import { useAdminStore } from '@/stores/admin'
 
 import { getAdminToken } from '@/api/admin'
 
+import { getSupplyToken } from '@/api/client'
+
 
 
 const router = createRouter({
@@ -158,6 +160,18 @@ const router = createRouter({
       component: () => import('@/views/PantryView.vue'),
 
       meta: { title: '健康画像', requiresAuth: true, back: 'home' },
+
+    },
+
+    {
+
+      path: '/supply/login',
+
+      name: 'supply-login',
+
+      component: () => import('@/views/SupplyLoginView.vue'),
+
+      meta: { title: '企业版独立登录', public: true, layout: 'blank' },
 
     },
 
@@ -426,6 +440,21 @@ router.beforeEach(async (to) => {
   }
 
 
+
+  // 企业版使用独立 Token：家庭账号登录与否，都不能替代企业角色会话。
+  if (to.name === 'supply') {
+
+    if (!getSupplyToken()) return { name: 'supply-login' }
+
+    return true
+
+  }
+
+  if (to.name === 'supply-login' && getSupplyToken()) {
+
+    return { name: 'supply' }
+
+  }
 
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
 

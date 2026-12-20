@@ -54,7 +54,7 @@ const boundCount = computed(() => collaboration.value?.bound_store_count || 0)
         <article class="rule-card">
           <span class="rule-step">02</span>
           <h3>门店加入</h3>
-          <p>门店管理员在超市端输入邀请码完成绑定。未绑定时看不到库存、要货入口或配货进度。</p>
+          <p>门店管理员在门店端输入邀请码完成绑定。未绑定时看不到库存、要货入口或配货进度。</p>
         </article>
         <article class="rule-card">
           <span class="rule-step">03</span>
@@ -66,10 +66,11 @@ const boundCount = computed(() => collaboration.value?.bound_store_count || 0)
       <section class="security-note">
         <span class="security-icon"><el-icon><Lock /></el-icon></span>
         <div>
-          <strong>演示身份切换不等于解除权限</strong>
+          <strong>邀请码只补充绑定，不扩张账号角色</strong>
           <p>
-            顶部「演示身份切换」仅用于国赛现场展示。无论切换到超市端还是供货商端，后端都会按角色、
-            绑定门店与邀请码重新收窄数据；正式版由登录账号所属企业与邀请码决定身份，不提供自由切换。
+            ST / SUP 邀请码只会补充本店或本供货网络的绑定关系，不会把账号变成其他端口角色。后端始终按
+            Token 中的 `supply_role`、`store_id`、`supplier_id` 收窄数据，跨端、跨店、跨网络读写返回
+            403 并写入审计；演示入口只在小浮窗或指挥台顶部重新签发对应角色会话。
           </p>
         </div>
       </section>

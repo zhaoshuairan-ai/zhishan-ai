@@ -12,6 +12,7 @@ import WeatherWidget from '@/components/WeatherWidget.vue'
 import { useWeatherStore, type SystemWeather } from '@/stores/weather'
 import OfflineShoppingMemo from '@/components/OfflineShoppingMemo.vue'
 import HealthTwin2D from '@/components/HealthTwin2D.vue'
+import HealthProfileEmptyGuide from '@/components/HealthProfileEmptyGuide.vue'
 import PantryKitchen3D from '@/components/PantryKitchen3D.vue'
 import PantryRecipeBook from '@/components/PantryRecipeBook.vue'
 import { normalizeAllergenName, normalizeAllergyList, translateAllergenText } from '@/utils/allergen'
@@ -416,6 +417,21 @@ const profileForm = reactive<{ conditions: string[]; goals: string[]; allergies:
   notes: '',
 })
 const profileUploadInput = ref<HTMLInputElement | null>(null)
+const healthGuideDismissed = ref(false)
+const healthGuideBusy = ref<'profile' | 'inventory' | ''>('')
+const hasHealthConstraints = computed(
+  () => Boolean(profileForm.conditions.length || profileForm.goals.length || profileForm.allergies.length),
+)
+const showHealthEmptyGuide = computed(
+  () =>
+    isHealthProfilePage.value &&
+    profile.value !== null &&
+    !hasHealthConstraints.value &&
+    !healthGuideDismissed.value,
+)
+watch(isHealthProfilePage, (active) => {
+  if (active) healthGuideDismissed.value = false
+})
 const allergyDraft = ref('')
 const allergyFocused = ref(false)
 const allergyField = ref<HTMLInputElement | null>(null)
@@ -642,6 +658,69 @@ function applyProfilePreset(preset: HealthProfilePreset) {
   profileForm.notes = preset.notes
   allergyDraft.value = ''
   ElMessage.success(`已应用「${preset.label}」快捷预设，评分与营养结构已实时更新`)
+}
+
+const DEMO_HEALTH_PROFILE = {
+  conditions: ['hypertension', 'diabetes', 'gout'],
+  goals: ['low_sodium', 'low_sugar'],
+  allergies: ['花生'],
+  notes:
+    '演示画像：高血压、控糖、痛风/高尿酸，花生过敏；低盐低糖、低嘌呤饮食，规律监测血压血糖。',
+}
+
+const DEMO_PANTRY_ITEMS = [
+  { name: '鸡胸肉', category: 'meat', quantity: 1.5, unit: '斤', days: 2, note: '高蛋白主菜，优先消耗' },
+  { name: '西兰花', category: 'vegetable', quantity: 1, unit: '颗', days: 3, note: '临期蔬菜，优先安排' },
+  { name: '番茄', category: 'vegetable', quantity: 2, unit: '个', days: 7, note: '新鲜食材' },
+  { name: '鸡蛋', category: 'egg_dairy', quantity: 6, unit: '枚', days: 14, note: '日常蛋白质来源' },
+  { name: '牛奶', category: 'egg_dairy', quantity: 2, unit: '盒', days: 5, note: '冷藏保存' },
+  { name: '燕麦', category: 'staple', quantity: 1, unit: '袋', days: 45, note: '早餐主食' },
+]
+
+async function fillDemoHealthProfile() {
+  if (healthGuideBusy.value) return
+  healthGuideBusy.value = 'profile'
+  // 先更新响应式表单：3D 热区 / 评分 / 雷达 / 营养环 / 风险提示会立即联动。
+  profileForm.conditions = [...DEMO_HEALTH_PROFILE.conditions]
+  profileForm.goals = [...DEMO_HEALTH_PROFILE.goals]
+  profileForm.allergies = [...DEMO_HEALTH_PROFILE.allergies]
+  profileForm.notes = DEMO_HEALTH_PROFILE.notes
+  allergyDraft.value = ''
+  healthTwinScanTick.value += 1
+  const saved = await saveProfile('演示画像已填入，健康评分、雷达与风险提示已同步')
+  healthGuideBusy.value = ''
+  if (saved) healthGuideDismissed.value = true
+}
+
+async function fillDemoPantry() {
+  if (healthGuideBusy.value) return
+  healthGuideBusy.value = 'inventory'
+  try {
+    const existingNames = new Set(items.value.map((item) => item.name.trim()))
+    const missing = DEMO_PANTRY_ITEMS.filter((item) => !existingNames.has(item.name))
+    if (!missing.length) {
+      ElMessage.info('家庭演示库存已完整，无需重复填充')
+      return
+    }
+    await pantryApi.batch(
+      missing.map((item) => ({
+        name: item.name,
+        category: item.category,
+        quantity: item.quantity,
+        unit: item.unit,
+        purchased_at: addDaysFrom(null, -2),
+        expires_at: addDaysFrom(null, item.days),
+        note: item.note,
+      })),
+    )
+    await load()
+    healthTwinScanTick.value += 1
+    ElMessage.success(`已填充 ${missing.length} 项家庭演示库存，3D 厨房与新鲜度提示已更新`)
+  } catch (error) {
+    ElMessage.error((error as ApiError).message || '演示库存填充失败')
+  } finally {
+    healthGuideBusy.value = ''
+  }
 }
 
 function joinWithAnd(items: string[]) {
@@ -1725,8 +1804,8 @@ async function refreshHealthTip() {
 // 健康画像任何勾选/输入变化时刷新 RAG 膳食建议，并同步到底部 AI 洞察。
 watch(profileForm, () => scheduleHealthTip(), { deep: true })
 
-async function saveProfile() {
-  if (!addAllergy()) return
+async function saveProfile(successMessage = '健康画像已保存并同步'): Promise<boolean> {
+  if (!addAllergy()) return false
   profileSaving.value = true
   try {
     const data = await pantryApi.saveProfile({
@@ -1740,9 +1819,11 @@ async function saveProfile() {
     profileForm.allergies = savedAllergies
     markProfileSaved()
     await refreshHealthTip()
-    ElMessage.success('保存成功')
+    ElMessage.success(successMessage)
+    return true
   } catch (error) {
     ElMessage.error((error as ApiError).message || '保存失败')
+    return false
   } finally {
     profileSaving.value = false
   }
@@ -3321,11 +3402,23 @@ onUnmounted(() => {
             </header>
 
             <div class="hp-console-scroll">
+              <HealthProfileEmptyGuide
+                v-if="showHealthEmptyGuide"
+                :busy="healthGuideBusy"
+                :inventory-count="items.length"
+                @fill-profile="fillDemoHealthProfile"
+                @upload="openProfileUpload"
+                @fill-inventory="fillDemoPantry"
+                @dismiss="healthGuideDismissed = true"
+              />
+
               <section class="hp-group">
                 <div class="hp-group-head">
                   <span>01</span>
                   <strong>基础健康状况</strong>
-                  <em>{{ profileForm.conditions.length }}/{{ profile?.options?.conditions?.length || 9 }}</em>
+                  <em :class="{ 'is-unset': !profileForm.conditions.length }">
+                    {{ profileForm.conditions.length ? `${profileForm.conditions.length}/${profile?.options?.conditions?.length || 9}` : '未设置' }}
+                  </em>
                 </div>
                 <div class="hp-chips hp-chips--conditions">
                   <button
@@ -3347,7 +3440,9 @@ onUnmounted(() => {
                 <div class="hp-group-head">
                   <span>02</span>
                   <strong>饮食目标</strong>
-                  <em>{{ profileForm.goals.length }}/{{ profile?.options?.goals?.length || 5 }}</em>
+                  <em :class="{ 'is-unset': !profileForm.goals.length }">
+                    {{ profileForm.goals.length ? `${profileForm.goals.length}/${profile?.options?.goals?.length || 5}` : '未设置' }}
+                  </em>
                 </div>
                 <div class="hp-chips hp-chips--goals">
                   <button
@@ -3502,7 +3597,7 @@ onUnmounted(() => {
                 class="hp-save-sync"
                 :class="{ 'is-dirty': isProfileDirty }"
                 :disabled="profileSaving"
-                @click="saveProfile"
+                @click="saveProfile()"
               >
                 <span aria-hidden="true">◈</span>
                 {{ profileSaving ? '同步中…' : '保存并同步' }}
@@ -5713,6 +5808,14 @@ onUnmounted(() => {
   font-family: Consolas, "SFMono-Regular", monospace;
   font-size: 8.5px;
   font-style: normal;
+}
+
+.hp-group-head em.is-unset {
+  padding: 1px 5px;
+  border: 1px solid rgba(255, 200, 87, 0.22);
+  border-radius: 999px;
+  color: #ffd77e;
+  background: rgba(255, 200, 87, 0.075);
 }
 
 .hp-chips {

@@ -7,7 +7,7 @@
  * 4. 只处理同源 GET 请求；跨域（如模型 API）一律直连。
  */
 
-const VERSION = 'fsai-v35-supply-tri-role-workbench'
+const VERSION = 'fsai-v42-knowledge-final-polish'
 const STATIC_CACHE = `${VERSION}-static`
 const HTML_CACHE = `${VERSION}-html`
 

@@ -11,6 +11,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   navigate: [view: SupplyPortalView]
   refresh: []
+  'open-request': [id: number]
 }>()
 
 const EMPTY: SupplyMetrics = {
@@ -68,7 +69,7 @@ const statusRows = computed(() => {
     { key: 'accepted', label: '已接单', count: map.get('accepted') ?? metrics.value.accepted, tone: 'teal' },
     {
       key: 'allocating',
-      label: '备货中',
+      label: '配货中',
       count: map.get('allocating') ?? metrics.value.allocating,
       tone: 'blue',
     },
@@ -116,7 +117,7 @@ const inviteSummary = computed(() => {
 
 const trendRows = computed(() => [
   { key: 'requests', label: '今日需求', value: metrics.value.today_requests, suffix: '单', trend: metrics.value.trends.requests, icon: 'Document' },
-  { key: 'shortage', label: '当前缺口', value: metrics.value.shortage_open, suffix: '项', trend: metrics.value.trends.shortage, icon: 'Warning' },
+  { key: 'shortage', label: '今日缺口', value: metrics.value.today_shortage, suffix: '项', trend: metrics.value.trends.shortage, icon: 'Warning' },
   { key: 'fulfillment', label: '履约完成率', value: fulfillment.value, suffix: '%', trend: metrics.value.trends.fulfillment, icon: 'CircleCheck' },
   { key: 'received', label: '今日签收', value: metrics.value.today_received, suffix: '单', trend: metrics.value.trends.received, icon: 'Finished' },
 ])
@@ -162,8 +163,7 @@ function formatQty(value: number, unit: string): string {
 }
 
 function openRequest(item: SupplyRequest): void {
-  emit('navigate', 'audit')
-  void item
+  emit('open-request', item.id)
 }
 </script>
 
@@ -400,7 +400,7 @@ function openRequest(item: SupplyRequest): void {
   gap: 22px;
   padding: 26px 28px;
   border-radius: 20px;
-  color: #effbf4;
+  color: #f7fffb;
   background:
     radial-gradient(circle at 88% 12%, rgba(126, 226, 177, 0.24), transparent 34%),
     linear-gradient(135deg, #0d3b2c 0%, #14553f 55%, #176d52 100%);
@@ -410,7 +410,7 @@ function openRequest(item: SupplyRequest): void {
 .hero-kicker {
   display: inline-block;
   margin-bottom: 10px;
-  color: #9fe2bd;
+  color: #c4f7dc;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.18em;
@@ -418,6 +418,7 @@ function openRequest(item: SupplyRequest): void {
 
 .hero-copy h2 {
   margin: 0 0 8px;
+  color: #ffffff;
   font-size: clamp(26px, 2.5vw, 38px);
   font-weight: 760;
   letter-spacing: 0.01em;
@@ -426,7 +427,7 @@ function openRequest(item: SupplyRequest): void {
 .hero-copy p {
   max-width: 720px;
   margin: 0;
-  color: rgba(228, 255, 241, 0.82);
+  color: rgba(240, 255, 247, 0.95);
   font-size: 13px;
   line-height: 1.7;
 }
@@ -436,7 +437,7 @@ function openRequest(item: SupplyRequest): void {
   flex-wrap: wrap;
   gap: 8px 16px;
   margin-top: 16px;
-  color: rgba(221, 252, 237, 0.74);
+  color: #dcf9e9;
   font-size: 11px;
 }
 
@@ -1142,3 +1143,8 @@ function openRequest(item: SupplyRequest): void {
   }
 }
 </style>
+
+
+
+
+

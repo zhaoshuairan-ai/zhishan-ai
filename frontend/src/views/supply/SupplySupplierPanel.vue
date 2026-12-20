@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
@@ -316,7 +316,7 @@ const statusTabs = computed(() => [
   { key: 'all' as const, label: '全部', count: requests.value.length },
   { key: 'pending' as const, label: '待接单', count: requests.value.filter((item) => item.status === 'pending').length },
   { key: 'accepted' as const, label: '已接单', count: requests.value.filter((item) => item.status === 'accepted').length },
-  { key: 'allocating' as const, label: '备货中', count: requests.value.filter((item) => item.status === 'allocating').length },
+  { key: 'allocating' as const, label: '配货中', count: requests.value.filter((item) => item.status === 'allocating').length },
   { key: 'shipped' as const, label: '已发货', count: requests.value.filter((item) => item.status === 'shipped').length },
   { key: 'received' as const, label: '已签收', count: requests.value.filter((item) => item.status === 'received').length },
 ])
@@ -443,7 +443,7 @@ function groupStatusSummary(group: SupplierGroup): string {
   const labels: string[] = []
   if (group.status_counts.pending) labels.push(`待接单 ${group.status_counts.pending}`)
   if (group.status_counts.accepted) labels.push(`已接单 ${group.status_counts.accepted}`)
-  if (group.status_counts.allocating) labels.push(`备货中 ${group.status_counts.allocating}`)
+  if (group.status_counts.allocating) labels.push(`配货中 ${group.status_counts.allocating}`)
   if (group.status_counts.shipped) labels.push(`已发货 ${group.status_counts.shipped}`)
   if (group.status_counts.received) labels.push(`已签收 ${group.status_counts.received}`)
   return labels.join(' · ')
@@ -2384,3 +2384,4 @@ const aiContextLabel = computed(() => {
   .detail-hint { display: none; }
 }
 </style>
+

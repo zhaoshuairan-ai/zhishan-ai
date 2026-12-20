@@ -24,6 +24,15 @@ class User(db.Model):
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     role: Mapped[str] = mapped_column(String(20), default="user", nullable=False, index=True)  # user | admin
+    # 企业版账号身份：门店 / 供货商；管理员使用 role=admin，不写入 supply_role。
+    # 这三个字段由指挥台或邀请码绑定流程维护，前端 query 参数不能覆盖。
+    supply_role: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    store_id: Mapped[int | None] = mapped_column(
+        ForeignKey("stores.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    supplier_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supply_suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     family_id: Mapped[int | None] = mapped_column(
         ForeignKey("families.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -46,6 +55,9 @@ class User(db.Model):
             "is_demo": bool(self.is_demo),
             "is_active": bool(self.is_active),
             "role": self.role,
+            "supply_role": self.supply_role,
+            "store_id": self.store_id,
+            "supplier_id": self.supplier_id,
             "family_id": self.family_id,
             "created_at": self.created_at.isoformat() + "Z" if self.created_at else None,
         }

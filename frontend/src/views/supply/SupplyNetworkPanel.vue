@@ -68,9 +68,9 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
   <section id="supply-command-network" class="network-panel">
     <header class="panel-head">
       <div>
-        <span class="kicker">NETWORK BINDING · 指挥台关系管理</span>
+        <span class="kicker">NETWORK BINDING · 可选总部 / 平台视图</span>
         <h2>供货网络与门店绑定</h2>
-        <p>指挥台可查看全部网络与绑定关系；供货商与门店端只能看到各自被分配的 ID 范围。</p>
+        <p>总部 / 连锁 / 演示管理员可查看全部网络与绑定关系；普通乡镇由供货商 Owner 在自己的「门店协同」管理，门店只看到本店数据。</p>
       </div>
       <div class="head-actions">
         <span class="scope-chip">{{ networks.length }} 个网络 · {{ stores.length }} 家门店</span>

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed } from 'vue'
 import type { SupplyDashboard } from '@/api/types'
 import type { SupplyPortalView } from '@/stores/supplyPortal'
@@ -27,7 +27,7 @@ const recent = computed(() => requests.value.slice(0, 5))
 const statusBreakdown = computed(() => [
   { key: 'pending', label: '待接单', value: metrics.value?.pending ?? 0, tone: 'amber' },
   { key: 'accepted', label: '已接单', value: metrics.value?.accepted ?? 0, tone: 'teal' },
-  { key: 'allocating', label: '备货中', value: metrics.value?.allocating ?? 0, tone: 'indigo' },
+  { key: 'allocating', label: '配货中', value: metrics.value?.allocating ?? 0, tone: 'indigo' },
   { key: 'shipped', label: '已发货', value: metrics.value?.shipped ?? 0, tone: 'blue' },
   { key: 'received', label: '已签收', value: metrics.value?.received ?? 0, tone: 'green' },
 ])
@@ -58,10 +58,10 @@ const flowSteps = computed(() => {
     },
     {
       key: 'allocating',
-      label: '配货备货',
+      label: '配货中',
       hint: allocating + shipped + received > 0
-        ? `${allocating + shipped + received} 单进入备货`
-        : `${accepted} 单待备货`,
+        ? `${allocating + shipped + received} 单进入配货`
+        : `${accepted} 单待配货`,
       done: allocating + shipped + received > 0,
       active: accepted > 0,
     },
@@ -148,7 +148,7 @@ function shortDate(value: string | null): string {
           </div>
           <p class="hero-formula">
             累计 {{ metrics?.requests ?? 0 }} 单 = 待接单 {{ metrics?.pending ?? 0 }} + 已接单
-            {{ metrics?.accepted ?? 0 }} + 备货中 {{ metrics?.allocating ?? 0 }} + 已发货
+            {{ metrics?.accepted ?? 0 }} + 配货中 {{ metrics?.allocating ?? 0 }} + 已发货
             {{ metrics?.shipped ?? 0 }} + 已签收 {{ metrics?.received ?? 0 }}
           </p>
         </article>
@@ -642,3 +642,4 @@ function shortDate(value: string | null): string {
   }
 }
 </style>
+

@@ -53,6 +53,9 @@ const networkName = computed(
   () => supplier.value?.network_name || scope.value?.supplier_name || supplier.value?.name || '待绑定供货网络',
 )
 const bound = computed(() => Boolean(supplier.value?.network_bound || scope.value?.is_bound))
+const pendingApplications = computed(
+  () => supplier.value?.pending_application_count ?? 0,
+)
 
 const pendingRequests = computed(() =>
   requests.value.filter((item) => item.status === 'pending'),
@@ -86,16 +89,16 @@ const kpis = computed(() => [
     label: '已接单待备货',
     value: acceptedRequests.value.length,
     suffix: '单',
-    hint: `${shippingRequests.value.length} 单备货中`,
+    hint: `${shippingRequests.value.length} 单配货中`,
     trend: { ...metrics.value.trends.received, label: '今日签收' },
     tone: 'teal',
   },
   {
     key: 'shortage',
-    label: '缺口 / 替代',
-    value: metrics.value.shortage_open,
+    label: '今日缺口 / 替代',
+    value: metrics.value.today_shortage,
     suffix: '项',
-    hint: '优先处理加急与临期',
+    hint: `当前开放 ${metrics.value.shortage_open} 项，优先处理加急与临期`,
     trend: metrics.value.trends.shortage,
     tone: 'coral',
   },
@@ -147,25 +150,27 @@ function currentItem(item: SupplyRequest): void {
   <section id="supply-supplier-overview" class="supplier-overview">
     <header class="overview-hero">
       <div>
-        <span class="kicker">SUPPLIER NETWORK · 绑定网络工作台</span>
+        <span class="kicker">SUPPLIER OWNER · 乡镇直连网络</span>
         <h2>{{ networkName }}</h2>
         <p>
-          仅展示该供货网络已绑定门店的需求、库存与批次；未绑定网络需先输入 SUP 邀请码进入独立工作台。
+          注册账号即该网络 Owner。你只看到本网络绑定门店；生成 ST 码、审批门店申请、
+          接单发货都不需要指挥台。
         </p>
         <div class="hero-meta">
-          <span class="network-status" :class="{ bound }">{{ bound ? '网络已绑定' : '待绑定网络' }}</span>
+          <span class="network-status" :class="{ bound }">{{ bound ? 'Owner 已启用' : '待绑定网络' }}</span>
           <span>{{ stores.length }} 家绑定门店</span>
           <span>{{ metrics.requests }} 条网络需求</span>
-          <span>今日 {{ metrics.today_requests }} 单</span>
+          <span>{{ pendingApplications }} 条待审批</span>
         </div>
       </div>
       <div class="hero-actions">
-        <button type="button" class="ghost-btn" @click="emit('navigate', 'supplier-bind')">
-          <el-icon><Key /></el-icon>绑定供货网络
-        </button>
-        <button type="button" class="primary-btn" @click="emit('navigate', 'supplier-orders')">
+        <button type="button" class="ghost-btn" @click="emit('navigate', 'supplier-orders')">
           <el-icon><Bell /></el-icon>待接单需求
           <em>{{ pendingRequests.length }}</em>
+        </button>
+        <button type="button" class="primary-btn" @click="emit('navigate', 'supplier-network')">
+          <el-icon><Connection /></el-icon>门店协同
+          <em>{{ pendingApplications }}</em>
         </button>
       </div>
     </header>
@@ -203,7 +208,7 @@ function currentItem(item: SupplyRequest): void {
               <span>已接单</span><strong>{{ acceptedRequests.length }}</strong><small>待锁定库存</small>
             </button>
             <button type="button" class="queue-cell blue" @click="emit('navigate', 'supplier-fulfillment')">
-              <span>备货中</span><strong>{{ shippingRequests.length }}</strong><small>待填写物流</small>
+              <span>配货中</span><strong>{{ shippingRequests.length }}</strong><small>待填写物流</small>
             </button>
             <button type="button" class="queue-cell indigo" @click="emit('navigate', 'supplier-logistics')">
               <span>在途</span><strong>{{ metrics.shipped }}</strong><small>物流与批次</small>
@@ -286,17 +291,17 @@ function currentItem(item: SupplyRequest): void {
   gap: 18px;
   padding: 24px 26px;
   border-radius: 18px;
-  color: #effbf4;
+  color: #f7fffb;
   background:
     radial-gradient(circle at 85% 8%, rgba(133, 230, 180, 0.22), transparent 36%),
     linear-gradient(135deg, #0d3b2c, #14553f 62%, #1a6b50);
   box-shadow: 0 16px 32px rgba(16, 74, 54, 0.2);
 }
 
-.kicker { color: #9fe2bd; font-size: 10px; font-weight: 750; letter-spacing: 0.16em; }
-.overview-hero h2 { margin: 8px 0 6px; font-size: clamp(24px, 2.2vw, 34px); font-weight: 760; }
-.overview-hero p { max-width: 720px; margin: 0; color: rgba(228, 255, 241, 0.8); font-size: 12px; line-height: 1.65; }
-.hero-meta { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 13px; color: rgba(221, 252, 237, 0.74); font-size: 10px; }
+.kicker { color: #c4f7dc; font-size: 10px; font-weight: 750; letter-spacing: 0.16em; }
+.overview-hero h2 { color: #ffffff; margin: 8px 0 6px; font-size: clamp(24px, 2.2vw, 34px); font-weight: 760; }
+.overview-hero p { max-width: 720px; margin: 0; color: rgba(240, 255, 247, 0.94); font-size: 12px; line-height: 1.65; }
+.hero-meta { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 13px; color: #dcf9e9; font-size: 10px; }
 .network-status { padding: 2px 7px; border-radius: 999px; color: #ffd8c8; background: rgba(227, 122, 94, 0.2); }
 .network-status.bound { color: #baf5d5; background: rgba(120, 227, 173, 0.16); }
 .hero-actions { display: flex; flex-direction: column; gap: 8px; min-width: 160px; }
@@ -381,3 +386,9 @@ function currentItem(item: SupplyRequest): void {
   .kpi-grid, .queue-grid { grid-template-columns: repeat(2, 1fr); }
 }
 </style>
+
+
+
+
+
+

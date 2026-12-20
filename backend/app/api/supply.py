@@ -1,12 +1,13 @@
 """企业版「智膳云供」供应链协同接口。"""
 from __future__ import annotations
 
-from flask import Blueprint, g, request
+from flask import Blueprint, current_app, g, request
 
+from ..models import SupplyInvite, User
 from ..services import supply_service
 from ..utils.errors import APIError, ForbiddenError, ValidationError
 from ..utils.response import ok
-from ..utils.security import login_required
+from ..utils.security import issue_session, login_required, verify_password
 from .common import json_body
 
 bp = Blueprint("supply", __name__)
@@ -24,15 +25,57 @@ def _int_arg(name: str) -> int | None:
 
 
 def _scope_arg(*, default_role: str | None = None):
-    """解析当前请求的演示身份；未显式传 role 的旧调用保持兼容。"""
-    role = request.args.get("role") or default_role
-    if not role:
-        return None
-    return supply_service.resolve_scope(
-        role=role,
-        store_id=_int_arg("store_id"),
-        supplier_id=_int_arg("supplier_id"),
-    )
+    """从登录 Token 解析作用域；query 中的 role/ID 只能作为一致性断言。
+
+    default_role 仅为旧调用保留，不再参与身份决定，避免 query 参数越权。
+    """
+    requested_role = request.args.get("role") or None
+    try:
+        scope = supply_service.resolve_scope_for_user(
+            getattr(g, "current_user", None),
+            role=requested_role,
+            store_id=_int_arg("store_id"),
+            supplier_id=_int_arg("supplier_id"),
+        )
+    except APIError:
+        g.supply_forbidden = {
+            "requested_role": requested_role,
+            "path": request.path,
+            "method": request.method,
+        }
+        raise
+    g.supply_scope = scope
+    return scope
+
+
+@bp.after_request
+def _audit_forbidden(response):
+    """越权 403 统一写入审计，且不因审计失败覆盖原始错误。"""
+    if response.status_code != 403 or not request.path.startswith("/api/supply"):
+        return response
+    try:
+        actor = _actor()
+        scope = getattr(g, "supply_scope", None)
+        forbidden = getattr(g, "supply_forbidden", {}) or {}
+        supply_service.record_audit(
+            actor=actor,
+            action="forbidden",
+            scope=scope,
+            role=scope.role if scope else (actor.get("role") or "unknown"),
+            object_type="endpoint",
+            object_no=f"{request.method} {request.path}"[:120],
+            result="failed",
+            detail=forbidden.get("detail")
+            or (
+                f"越权访问被拒绝：账号角色 {actor.get('role') or '未绑定'}，"
+                f"请求角色 {forbidden.get('requested_role') or '未指定'}"
+            ),
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不覆盖原始 403
+        from ..extensions import db
+
+        db.session.rollback()
+    return response
 
 
 def _actor() -> dict:
@@ -52,6 +95,179 @@ def _ids_from(payload: dict) -> list[int]:
         except (TypeError, ValueError):
             raise ValidationError("request_ids 必须全部为数字")
     return ids
+
+
+def _login_payload(user, *, demo_detail: str = "") -> dict:
+    token, session = issue_session(user)
+    identity = supply_service.identity_for_user(user)
+    supply_service.record_login(
+        user,
+        ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+        detail=demo_detail or "",
+    )
+    return {
+        "token": token,
+        "expires_at": session.expires_at.isoformat() + "Z",
+        "user": user.to_public(),
+        "session": identity,
+    }
+
+
+def _assert_portal_role(user: User, portal: str) -> None:
+    if portal == "admin":
+        if user.role != "admin":
+            raise ForbiddenError("该账号不是管理员账号，不能进入指挥台")
+        return
+    if portal == "store":
+        if user.supply_role != "store" or not user.store_id:
+            raise ForbiddenError("该账号不是门店企业账号，请先在登录页注册门店或使用门店账号登录")
+        return
+    if portal == "supplier":
+        if user.supply_role != "supplier" or not user.supplier_id:
+            raise ForbiddenError("该账号不是供货商企业账号，请先在登录页注册供货商网络")
+        return
+    raise ValidationError("portal 只能是 store、supplier 或 admin")
+
+
+@bp.get("/supply/auth/config")
+def supply_auth_config():
+    return ok(
+        {
+            "demo_mode": bool(current_app.config.get("SUPPLY_DEMO_MODE", False)),
+            "portals": [
+                {"key": "store", "label": "门店端"},
+                {"key": "supplier", "label": "供货商端"},
+                {"key": "admin", "label": "指挥台"},
+            ],
+        }
+    )
+
+
+@bp.post("/supply/auth/register")
+def supply_register():
+    """门店 / 供货商自助注册，注册即获得对应企业身份，无需指挥台审批。"""
+    result = supply_service.register_enterprise_account(
+        json_body(),
+        ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+    )
+    return ok(
+        _login_payload(result["user"]),
+        "企业账号注册成功，已进入对应工作台",
+        201,
+    )
+
+
+@bp.post("/supply/auth/login")
+def supply_login():
+    """三端独立登录：账号角色必须与入口一致，登录后不能切换身份。"""
+    payload = json_body()
+    portal = str(payload.get("portal") or "").strip().lower()
+    if portal not in ("store", "supplier", "admin"):
+        raise ValidationError("请选择门店端、供货商端或指挥台入口")
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    if not username or not password:
+        raise ValidationError("请输入账号和密码")
+    user = User.query.filter_by(username=username).first()
+    if user is None or not verify_password(user.password_hash, password):
+        raise APIError("账号或密码错误", code=40101, status=401)
+    if not user.is_active:
+        raise ForbiddenError("该账号已被停用")
+
+    invite_code = str(payload.get("invite_code") or "").strip()
+    if (
+        portal == "supplier"
+        and user.role != "admin"
+        and (user.supply_role != "supplier" or not user.supplier_id)
+    ):
+        # 新供货商账号凭有效 SUP 邀请码完成入网，再签发该供货商会话。
+        if not invite_code:
+            raise ForbiddenError("该账号尚未绑定供货网络，请输入有效的 SUP 邀请码")
+        joined = supply_service.join_supplier_network(
+            invite_code=invite_code,
+            scope=None,
+            actor=supply_service.actor_from_user(user),
+        )
+        from ..extensions import db
+
+        user.supply_role = "supplier"
+        user.supplier_id = joined["supplier_id"]
+        db.session.commit()
+        invite_code = ""
+
+    _assert_portal_role(user, portal)
+
+    if invite_code:
+        if portal == "store":
+            scope = supply_service.resolve_scope_for_user(user, role="store")
+            normalized_code = invite_code.strip().upper()
+            invite = SupplyInvite.query.filter_by(code=normalized_code).first()
+            if invite is not None and invite.code_type == "supplier":
+                # SUP 码用于向供货商提交申请，需要对方同意后才绑定。
+                supply_service.apply_store_binding(
+                    {"store_id": user.store_id, "invite_code": normalized_code},
+                    scope=scope,
+                    actor=supply_service.actor_from_user(user),
+                )
+            else:
+                supply_service.join_collaboration(
+                    store_id=int(user.store_id),
+                    invite_code=invite_code,
+                    scope=scope,
+                    actor=supply_service.actor_from_user(user),
+                )
+        elif portal == "supplier":
+            scope = supply_service.resolve_scope_for_user(user, role="supplier")
+            supply_service.join_supplier_network(
+                invite_code=invite_code,
+                scope=scope,
+                actor=supply_service.actor_from_user(user),
+            )
+        else:
+            raise ValidationError("指挥台不需要邀请码，请使用管理员账号登录")
+
+    return ok(_login_payload(user), f"已进入{ {'store': '门店端', 'supplier': '供货商端', 'admin': '指挥台'}[portal] }")
+
+
+@bp.get("/supply/session")
+@login_required
+def supply_session():
+    return ok(supply_service.identity_for_user(g.current_user))
+
+
+@bp.post("/supply/auth/demo-session")
+@login_required
+def supply_demo_session():
+    """仅演示账号 / 管理员可创建角色演示会话。
+
+    普通 C 端账号即使知道接口地址也不能绕过入口权限；拒绝时由
+    supply 蓝图的 after_request 统一写入 forbidden 审计。
+    """
+    payload = json_body()
+    portal = str(payload.get("portal") or "").strip().lower()
+    if not current_app.config.get("SUPPLY_DEMO_MODE", False):
+        raise ForbiddenError("当前部署已关闭评委演示模式，请使用正式账号登录")
+
+    actor_user = g.current_user
+    is_demo_actor = bool(getattr(actor_user, "is_demo", False))
+    is_admin_actor = getattr(actor_user, "role", "") == "admin"
+    if not (is_demo_actor or is_admin_actor):
+        g.supply_forbidden = {
+            "requested_role": portal,
+            "detail": (
+                "普通账号尝试创建企业演示会话，已拒绝："
+                "一键演示仅对演示账号或管理员开放，请使用企业账号/邀请码登录"
+            ),
+        }
+        raise ForbiddenError(
+            "普通账号不能使用一键演示，请使用企业账号密码或有效邀请码登录企业版"
+        )
+
+    user = supply_service.demo_user_for(portal, store_id=payload.get("store_id"))
+    return ok(
+        _login_payload(user, demo_detail=f"评委演示模式：以{ {'store': '门店端', 'supplier': '供货商端', 'admin': '指挥台'}[portal] }会话进入"),
+        "评委演示会话已创建",
+    )
 
 
 @bp.get("/supply/dashboard")
@@ -237,13 +453,7 @@ def receive_supply_request(request_id: int):
 @bp.get("/supply/collaboration")
 @login_required
 def supply_collaboration():
-    return ok(
-        supply_service.get_collaboration(
-            role=request.args.get("role") or "supplier",
-            store_id=_int_arg("store_id"),
-            supplier_id=_int_arg("supplier_id"),
-        )
-    )
+    return ok(supply_service.get_collaboration(scope=_scope_arg()))
 
 
 @bp.post("/supply/collaboration/store/join")
@@ -295,6 +505,79 @@ def join_supply_collaboration():
     return ok(result, result.get("message") or "已加入企业协同")
 
 
+@bp.get("/supply/suppliers/search")
+@login_required
+def search_supply_suppliers():
+    """门店搜索可申请的供货网络；仅返回公开联络信息。"""
+    return ok(
+        {
+            "items": supply_service.search_suppliers(
+                request.args.get("keyword", ""),
+                scope=_scope_arg(default_role="store"),
+            )
+        }
+    )
+
+
+@bp.post("/supply/collaboration/store/apply")
+@login_required
+def apply_store_binding():
+    result = supply_service.apply_store_binding(
+        json_body(),
+        scope=_scope_arg(default_role="store"),
+        actor=_actor(),
+    )
+    return ok(result, result.get("message") or "绑定申请已提交")
+
+
+@bp.post("/supply/collaboration/store/application/cancel")
+@login_required
+def cancel_store_binding_application():
+    result = supply_service.cancel_store_application(
+        scope=_scope_arg(default_role="store"),
+        actor=_actor(),
+    )
+    return ok(result, result.get("message") or "绑定申请已撤销")
+
+
+@bp.get("/supply/store-applications")
+@login_required
+def supply_store_applications():
+    return ok(
+        supply_service.list_store_applications(
+            scope=_scope_arg(default_role="supplier"),
+            status=request.args.get("status", "pending"),
+            actor=_actor(),
+        )
+    )
+
+
+@bp.post("/supply/store-applications/<int:application_id>/approve")
+@login_required
+def approve_store_binding_application(application_id: int):
+    result = supply_service.review_store_application(
+        application_id,
+        approve=True,
+        scope=_scope_arg(default_role="supplier"),
+        actor=_actor(),
+        review_note=str(json_body().get("review_note") or ""),
+    )
+    return ok(result, result.get("message") or "已同意门店绑定")
+
+
+@bp.post("/supply/store-applications/<int:application_id>/reject")
+@login_required
+def reject_store_binding_application(application_id: int):
+    result = supply_service.review_store_application(
+        application_id,
+        approve=False,
+        scope=_scope_arg(default_role="supplier"),
+        actor=_actor(),
+        review_note=str(json_body().get("review_note") or ""),
+    )
+    return ok(result, result.get("message") or "已拒绝门店绑定")
+
+
 @bp.post("/supply/collaboration/supplier/join")
 @login_required
 def join_supplier_network():
@@ -329,6 +612,7 @@ def supply_invites():
             scope=_scope_arg(default_role="admin"),
             code_type=request.args.get("code_type", ""),
             status=request.args.get("status", ""),
+            actor=_actor(),
         )
     )
 
@@ -415,9 +699,14 @@ def remove_supply_bound_store(store_id: int):
 @login_required
 def reset_supply_demo():
     user = g.current_user
-    if not (getattr(user, "is_demo", False) or getattr(user, "is_admin", False)):
-        raise ForbiddenError("国赛演示重置仅对演示账号或管理员开放")
-    result = supply_service.reset_demo(
-        _scope_arg(default_role="admin"), actor=_actor()
-    )
+    resolved_role = supply_service.role_for_user(user)
+    if not (getattr(user, "role", "") == "admin" or (getattr(user, "is_demo", False) and resolved_role is None)):
+        raise ForbiddenError("企业版演示重置仅对指挥台演示管理员开放")
+    if supply_service.role_for_user(user):
+        scope = _scope_arg()
+    else:
+        # 已标记为演示账号但尚未绑定企业身份的评委账号，重置时使用全局演示作用域。
+        scope = supply_service.resolve_scope(role="admin")
+        g.supply_scope = scope
+    result = supply_service.reset_demo(scope, actor=_actor())
     return ok(result, "企业版演示数据已重置")

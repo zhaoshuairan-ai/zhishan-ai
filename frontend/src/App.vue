@@ -5,7 +5,12 @@ import { ElMessage } from 'element-plus'
 import AppLayout from '@/layouts/AppLayout.vue'
 import SupplyLayout from '@/layouts/SupplyLayout.vue'
 import OfflineBanner from '@/components/OfflineBanner.vue'
-import { AUTH_EXPIRED_EVENT } from '@/api/client'
+import {
+  AUTH_EXPIRED_EVENT,
+  SUPPLY_AUTH_EXPIRED_EVENT,
+  clearSupplySession,
+  isSupplyAreaPath,
+} from '@/api/client'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useWeatherStore } from '@/stores/weather'
@@ -18,7 +23,7 @@ const weatherStore = useWeatherStore()
 
 const isBlank = computed(() => route.meta.layout === 'blank')
 const isAdminArea = computed(() => route.path.startsWith('/admin'))
-const isSupplyArea = computed(() => route.name === 'supply' || route.path === '/supply' || route.path.startsWith('/supply/'))
+const isSupplyArea = computed(() => route.name === 'supply')
 
 const onVisibilityChange = () => refreshSession()
 const onWindowFocus = () => refreshSession()
@@ -28,6 +33,9 @@ let weatherRefreshTimer: number | undefined
 
 function refreshSession(force = false) {
   if (document.visibilityState !== 'visible') return
+  // 企业版页面只校验企业 Token；不能拿企业 Token 去刷新家庭账号资料。
+  // 初始路由尚未 resolve 时也要按浏览器地址判断，否则会抢先调用 /auth/me。
+  if (isSupplyArea.value || isSupplyAreaPath()) return
   if (!auth.isAuthenticated) return
   const now = Date.now()
   if (!force && now - lastSessionRefresh < 15000) return
@@ -44,12 +52,22 @@ function onAuthExpired() {
   }
 }
 
+function onSupplyAuthExpired() {
+  clearSupplySession()
+  // 已回到家庭端时忽略迟到的 401，绝不再把用户弹回企业登录页。
+  if (!isSupplyArea.value && !isSupplyAreaPath()) return
+  if (route.name === 'supply-login') return
+  ElMessage.warning('企业版会话已失效，请重新选择演示身份或登录')
+  router.replace({ name: 'supply-login' })
+}
+
 onMounted(() => {
   app.initNetwork()
   window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
+  window.addEventListener(SUPPLY_AUTH_EXPIRED_EVENT, onSupplyAuthExpired)
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('focus', onWindowFocus)
-  if (auth.isAuthenticated) {
+  if (auth.isAuthenticated && !isSupplyArea.value && !isSupplyAreaPath()) {
     auth.fetchMe().catch(() => undefined)
   }
   app.loadSettings().catch(() => undefined)
@@ -71,6 +89,7 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
+  window.removeEventListener(SUPPLY_AUTH_EXPIRED_EVENT, onSupplyAuthExpired)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('focus', onWindowFocus)
   window.clearInterval(weatherRefreshTimer)

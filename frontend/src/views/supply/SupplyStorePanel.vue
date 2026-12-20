@@ -28,12 +28,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   refresh: []
-  'store-change': [id: number]
 }>()
 
-const STORE_KEY = 'fsai_supply_current_store'
-const savedStore = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(STORE_KEY)) : 0
-const currentStoreId = ref<number>(Number.isFinite(savedStore) && savedStore > 0 ? savedStore : 0)
+// 门店账号的门店由登录 Token 固定，组件内不再读取本地缓存或提供切换。
+const currentStoreId = ref<number>(props.storeId || 0)
 const statusFilter = ref<'all' | SupplyRequestStatus>('all')
 const query = ref('')
 const submitting = ref(false)
@@ -208,7 +206,7 @@ watch(
   (list) => {
     if (!list.length) return
     if (!list.some((store) => store.id === currentStoreId.value)) {
-      currentStoreId.value = list[0].id
+      currentStoreId.value = props.storeId || list[0].id
     }
     if (!form.store_id) form.store_id = currentStoreId.value
   },
@@ -217,14 +215,12 @@ watch(
 
 watch(currentStoreId, (id) => {
   form.store_id = id
-  if (typeof localStorage !== 'undefined') localStorage.setItem(STORE_KEY, String(id))
-  emit('store-change', id)
 })
 
 watch(
   () => props.storeId,
   (id) => {
-    if (typeof id === 'number' && id > 0 && id !== currentStoreId.value) selectStore(id)
+    if (typeof id === 'number' && id > 0) currentStoreId.value = id
   },
   { immediate: true },
 )
@@ -260,11 +256,6 @@ watch(
   () => applyPantryPrefill(),
   { immediate: true },
 )
-
-function selectStore(id: number) {
-  currentStoreId.value = id
-  if (editingId.value) cancelEdit()
-}
 
 function handleIngredientChange(name: string) {
   const option = findSupplyIngredient(ingredientOptions.value, name)
@@ -503,7 +494,7 @@ function openTrace(item: SupplyRequest) {
           <small v-if="currentStore">
             {{ currentStore.manager }} · 今日已签收 {{ currentStore.received_today }} 单
           </small>
-          <span class="store-switch-hint">门店切换请使用顶部「当前门店」</span>
+          <span class="store-switch-hint">门店由登录账号固定，不可切换或跨店要货</span>
         </article>
 
         <button
