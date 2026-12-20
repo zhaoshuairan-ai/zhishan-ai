@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useWeatherStore } from '@/stores/weather'
 
 interface WeatherState {
   city: string
   adcode: string
   emoji: string
-  temperature: number
+  temperature: number | null
   description: string
   condition: string
   severe: boolean
@@ -17,186 +19,63 @@ type CityOption = {
 }
 
 const CITIES: CityOption[] = [
+  { name: '唐山', adcode: '130200' },
   { name: '北京', adcode: '110000' },
   { name: '上海', adcode: '310000' },
   { name: '广州', adcode: '440100' },
   { name: '成都', adcode: '510100' },
 ]
 
-const DEFAULT_WEATHER: WeatherState = {
-  city: '北京',
-  adcode: '110000',
-  emoji: '🌧️',
-  temperature: 12,
-  description: '小雨',
-  condition: 'rain',
-  severe: true,
-}
-
-const FALLBACKS: Record<string, WeatherState> = {
-  '110000': DEFAULT_WEATHER,
-  '310000': {
-    city: '上海',
-    adcode: '310000',
-    emoji: '☁️',
-    temperature: 18,
-    description: '多云',
-    condition: 'cloudy',
-    severe: false,
-  },
-  '440100': {
-    city: '广州',
-    adcode: '440100',
-    emoji: '☀️',
-    temperature: 26,
-    description: '晴',
-    condition: 'sunny',
-    severe: false,
-  },
-  '510100': {
-    city: '成都',
-    adcode: '510100',
-    emoji: '🌥️',
-    temperature: 16,
-    description: '阴',
-    condition: 'cloudy',
-    severe: false,
-  },
-}
-
 const emit = defineEmits<{
   change: [weather: WeatherState]
   loading: [value: boolean]
 }>()
 
-const AMAP_KEY = String(import.meta.env.VITE_AMAP_KEY || '').trim()
+const store = useWeatherStore()
+const { current, loading, locating } = storeToRefs(store)
+
 const rootRef = ref<HTMLElement | null>(null)
 const open = ref(false)
-const locating = ref(false)
-const selectedAdcode = ref(DEFAULT_WEATHER.adcode)
-const current = ref<WeatherState>({ ...DEFAULT_WEATHER })
-let requestSeq = 0
+const selectedAdcode = ref(current.value.adcode)
 
-function publish(next: WeatherState) {
-  current.value = next
-  selectedAdcode.value = next.adcode
-  emit('change', { ...next })
-}
+const temperatureText = computed(() =>
+  current.value.temperature === null ? '--' : `${current.value.temperature}℃`,
+)
+const loadingText = computed(() => (locating.value ? '定位中' : loading.value ? '同步中' : ''))
+/** HUD 只展示短天气现象，完整描述放在 title 里，避免一行被硬截断。 */
+const shortDescription = computed(() => {
+  const raw = String(current.value.description || '').replace(/[（(].*?[)）]/g, '').trim()
+  if (!raw) return ''
+  const first = raw.split(/[，,、；;]/)[0]?.trim() || raw
+  return first.length > 9 ? `${first.slice(0, 9)}…` : first
+})
+const weatherTitle = computed(() =>
+  `${current.value.city || '当前位置'} ${temperatureText.value} ${current.value.description || ''}`.trim(),
+)
 
-function applyFallback(adcode = DEFAULT_WEATHER.adcode) {
-  publish({ ...(FALLBACKS[adcode] || DEFAULT_WEATHER) })
-}
+watch(
+  current,
+  (next) => {
+    emit('change', { ...next })
+    if (next.adcode) selectedAdcode.value = next.adcode
+  },
+  { deep: true, immediate: true },
+)
 
-function weatherMeta(description: string) {
-  const text = description || ''
-  if (/雨|雷/.test(text)) {
-    return { emoji: '🌧️', condition: 'rain', severe: true }
-  }
-  if (/雪|冰|冻/.test(text)) {
-    return { emoji: '❄️', condition: 'snow', severe: true }
-  }
-  if (/雾|霾|沙|尘/.test(text)) {
-    return { emoji: '🌫️', condition: 'haze', severe: true }
-  }
-  if (/阴/.test(text)) {
-    return { emoji: '☁️', condition: 'cloudy', severe: false }
-  }
-  if (/云/.test(text)) {
-    return { emoji: '🌤️', condition: 'cloudy', severe: false }
-  }
-  if (/风/.test(text)) {
-    return { emoji: '💨', condition: 'windy', severe: false }
-  }
-  return { emoji: '☀️', condition: 'sunny', severe: false }
-}
-
-async function fetchJson(url: string, timeout = 8000) {
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), timeout)
-  try {
-    const response = await fetch(url, { signal: controller.signal })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    return await response.json()
-  } finally {
-    window.clearTimeout(timer)
-  }
-}
-
-async function loadWeather(adcode: string, fallbackName: string) {
-  const seq = ++requestSeq
-  const city = CITIES.find((item) => item.adcode === adcode)?.name || fallbackName
-  if (!AMAP_KEY) {
-    applyFallback(adcode)
-    return
-  }
-
-  emit('loading', true)
-  try {
-    const url = `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(AMAP_KEY)}&city=${encodeURIComponent(adcode)}&extensions=base`
-    const data = await fetchJson(url)
-    if (seq !== requestSeq) return
-    const live = data?.lives?.[0]
-    if (!live) throw new Error('empty weather')
-    const description = String(live.weather || fallbackName)
-    const meta = weatherMeta(description)
-    publish({
-      city,
-      adcode,
-      emoji: meta.emoji,
-      temperature: Number(live.temperature || DEFAULT_WEATHER.temperature),
-      description,
-      condition: meta.condition,
-      severe: meta.severe,
-    })
-  } catch {
-    if (seq === requestSeq) applyFallback(adcode)
-  } finally {
-    if (seq === requestSeq) emit('loading', false)
-  }
-}
+watch(
+  loading,
+  (value) => emit('loading', value),
+  { immediate: true },
+)
 
 function selectCity(city: CityOption) {
   open.value = false
-  locating.value = false
-  selectedAdcode.value = city.adcode
-  loadWeather(city.adcode, city.name)
+  void store.loadCity(city.adcode, city.name).catch(() => undefined)
 }
 
-async function locate() {
-  if (!AMAP_KEY || !navigator.geolocation) return
-  const seq = ++requestSeq
-  locating.value = true
-  emit('loading', true)
-  navigator.geolocation.getCurrentPosition(
-    async (position) => {
-      if (seq !== requestSeq) return
-      try {
-        const { latitude, longitude } = position.coords
-        const url = `https://restapi.amap.com/v3/geocode/regeo?key=${encodeURIComponent(AMAP_KEY)}&location=${longitude},${latitude}&extensions=base`
-        const data = await fetchJson(url)
-        if (seq !== requestSeq) return
-        const component = data?.regeocode?.addressComponent || {}
-        const adcode = String(component.adcode || '').trim()
-        const rawCity = Array.isArray(component.city) ? component.city[0] : component.city
-        const city = String(rawCity || component.province || component.district || '').trim()
-        if (!adcode) throw new Error('empty adcode')
-        selectedAdcode.value = adcode
-        await loadWeather(adcode, city)
-      } catch {
-        if (seq === requestSeq) applyFallback()
-      } finally {
-        locating.value = false
-        if (seq === requestSeq) emit('loading', false)
-      }
-    },
-    () => {
-      if (seq === requestSeq) {
-        locating.value = false
-        emit('loading', false)
-      }
-    },
-    { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 },
-  )
+function locate() {
+  open.value = false
+  void store.locate()
 }
 
 function onDocumentClick(event: MouseEvent) {
@@ -207,13 +86,8 @@ function onDocumentClick(event: MouseEvent) {
 
 onMounted(() => {
   document.addEventListener('click', onDocumentClick)
-  // 即使没有高德 Key 或定位权限，也要把默认城市发布给父组件，
-  // 保证天气卡片与“AI 今日提示”使用同一份数据。
-  if (AMAP_KEY) {
-    locate()
-  } else {
-    loadWeather(DEFAULT_WEATHER.adcode, DEFAULT_WEATHER.city)
-  }
+  // 不主动弹定位授权；先用高德 IP 定位拿到当前城市，用户需要更精确时可点击“定位当前城市”。
+  void store.ensureLoaded()
 })
 
 onBeforeUnmount(() => {
@@ -229,14 +103,15 @@ onBeforeUnmount(() => {
       :class="{ 'is-open': open }"
       :aria-expanded="open"
       aria-haspopup="listbox"
+      :title="weatherTitle"
       @click.stop="open = !open"
     >
       <span class="weather-emoji" aria-hidden="true">{{ current.emoji }}</span>
       <span class="weather-line">
         <strong>{{ current.city }}</strong>
-        <span>{{ current.temperature }}℃ {{ current.description }}</span>
+        <span>{{ temperatureText }} {{ shortDescription }}</span>
       </span>
-      <span v-if="locating" class="weather-locating">定位中</span>
+      <span v-if="loadingText" class="weather-locating">{{ loadingText }}</span>
       <svg class="weather-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
@@ -246,7 +121,7 @@ onBeforeUnmount(() => {
       <div v-if="open" class="weather-menu" role="listbox">
         <div class="weather-menu-head">
           <span>选择城市</span>
-          <span v-if="locating" class="weather-menu-status">定位中…</span>
+          <span v-if="loading" class="weather-menu-status">{{ locating ? '定位中…' : '同步中…' }}</span>
         </div>
 
         <button
@@ -284,6 +159,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 7px;
   min-height: 40px;
+  max-width: 100%;
   padding: 0 12px;
   border: 1px solid #dce8e2;
   border-radius: 999px;
@@ -312,6 +188,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
+  min-width: 0;
   white-space: nowrap;
 }
 
@@ -322,17 +199,21 @@ onBeforeUnmount(() => {
 }
 
 .weather-line span {
+  overflow: hidden;
   color: #6e8a7d;
   font-size: 11.5px;
+  text-overflow: ellipsis;
 }
 
 .weather-locating {
+  flex: 0 0 auto;
   color: #91b7a7;
   font-size: 9.5px;
   white-space: nowrap;
 }
 
 .weather-chevron {
+  flex: 0 0 auto;
   width: 13px;
   height: 13px;
   color: #8aa196;

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { assistantApi } from '@/api'
 import { ApiError } from '@/api/client'
+import { renderMarkdown } from '@/utils/markdown'
 
 type ChatBubble = {
   id: number
@@ -13,6 +14,7 @@ type ChatBubble = {
 const route = useRoute()
 const router = useRouter()
 const rootRef = ref<HTMLElement | null>(null)
+const popoverRef = ref<HTMLElement | null>(null)
 const open = ref(false)
 const modalHidden = ref(false)
 const question = ref('')
@@ -27,6 +29,8 @@ let bubbleSeed = 0
 
 const raised = computed(() => route.name === 'health-profile')
 const position = ref<{ x: number; y: number } | null>(null)
+const dialogPosition = ref<{ x: number; y: number } | null>(null)
+const dragging = ref(false)
 const positionStyle = computed(() =>
   position.value
     ? {
@@ -37,8 +41,21 @@ const positionStyle = computed(() =>
       }
     : undefined,
 )
+const dialogStyle = computed(() =>
+  dialogPosition.value
+    ? {
+        position: 'fixed' as const,
+        left: `${dialogPosition.value.x}px`,
+        top: `${dialogPosition.value.y}px`,
+        right: 'auto',
+        bottom: 'auto',
+      }
+    : undefined,
+)
 const popoverLeft = computed(() => (position.value ? position.value.x < 380 : false))
 const popoverBelow = computed(() => (position.value ? position.value.y < 400 : false))
+
+type DragMode = 'fab' | 'dialog'
 
 let drag: {
   pointerId: number
@@ -49,18 +66,17 @@ let drag: {
   width: number
   height: number
   moved: boolean
+  mode: DragMode
 } | null = null
 let suppressClick = false
+// 弹窗打开时 FAB 会 display:none，根元素会缩成 0×0；缩放窗口时用这个尺寸继续约束 FAB 位置。
+let fabSize = { width: 56, height: 56 }
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), Math.max(min, max))
 }
 
-function onPointerDown(event: PointerEvent) {
-  if (event.button !== 0) return
-  const element = event.currentTarget as HTMLElement
-  const rect = element.getBoundingClientRect()
-  position.value = { x: rect.left, y: rect.top }
+function attachDrag(event: PointerEvent, element: HTMLElement, mode: DragMode, rect: DOMRect) {
   drag = {
     pointerId: event.pointerId,
     startX: event.clientX,
@@ -70,21 +86,55 @@ function onPointerDown(event: PointerEvent) {
     width: rect.width,
     height: rect.height,
     moved: false,
+    mode,
   }
-  element.setPointerCapture?.(event.pointerId)
+  try {
+    element.setPointerCapture?.(event.pointerId)
+  } catch {
+    // 某些合成事件或浏览器没有活动 pointer 时忽略；window 监听仍可完成拖拽。
+  }
   window.addEventListener('pointermove', onPointerMove, { passive: false })
   window.addEventListener('pointerup', onPointerUp)
   window.addEventListener('pointercancel', onPointerUp)
+}
+
+function onPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return
+  const element = event.currentTarget as HTMLElement
+  const rect = element.getBoundingClientRect()
+  fabSize = { width: rect.width, height: rect.height }
+  attachDrag(event, element, 'fab', rect)
+}
+
+function onDialogPointerDown(event: PointerEvent) {
+  if (event.button !== 0 || !popoverRef.value) return
+  const target = event.target as HTMLElement | null
+  // 标题栏里的关闭按钮、链接、输入控件不能抢走拖拽；输入框和提问按钮不在标题栏内。
+  if (target?.closest('button, a, input, textarea, select, [data-no-drag]')) return
+  const element = event.currentTarget as HTMLElement
+  attachDrag(event, element, 'dialog', popoverRef.value.getBoundingClientRect())
 }
 
 function onPointerMove(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointerId) return
   const dx = event.clientX - drag.startX
   const dy = event.clientY - drag.startY
-  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true
-  position.value = {
-    x: clamp(drag.originX + dx, 8, window.innerWidth - drag.width - 8),
-    y: clamp(drag.originY + dy, 8, window.innerHeight - drag.height - 8),
+
+  if (drag.mode === 'dialog') {
+    if (!drag.moved && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return
+    drag.moved = true
+    dragging.value = true
+    dialogPosition.value = {
+      x: clamp(drag.originX + dx, 8, window.innerWidth - drag.width - 8),
+      y: clamp(drag.originY + dy, 8, window.innerHeight - drag.height - 8),
+    }
+  } else {
+    if (!drag.moved && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return
+    drag.moved = true
+    position.value = {
+      x: clamp(drag.originX + dx, 8, window.innerWidth - drag.width - 8),
+      y: clamp(drag.originY + dy, 8, window.innerHeight - drag.height - 8),
+    }
   }
   event.preventDefault()
 }
@@ -93,6 +143,7 @@ function onPointerUp() {
   if (!drag) return
   const moved = drag.moved
   drag = null
+  dragging.value = false
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerup', onPointerUp)
   window.removeEventListener('pointercancel', onPointerUp)
@@ -112,13 +163,26 @@ function onFabClick() {
   toggleOpen()
 }
 
-function onWindowResize() {
-  if (!position.value || !rootRef.value) return
-  const rect = rootRef.value.getBoundingClientRect()
-  position.value = {
-    x: clamp(position.value.x, 8, window.innerWidth - rect.width - 8),
-    y: clamp(position.value.y, 8, window.innerHeight - rect.height - 8),
+function clampDialogToViewport() {
+  if (!open.value || !dialogPosition.value || !popoverRef.value) return
+  const rect = popoverRef.value.getBoundingClientRect()
+  dialogPosition.value = {
+    x: clamp(dialogPosition.value.x, 8, window.innerWidth - rect.width - 8),
+    y: clamp(dialogPosition.value.y, 8, window.innerHeight - rect.height - 8),
   }
+}
+
+function onWindowResize() {
+  if (position.value && rootRef.value) {
+    const rect = rootRef.value.getBoundingClientRect()
+    const width = open.value ? fabSize.width : rect.width
+    const height = open.value ? fabSize.height : rect.height
+    position.value = {
+      x: clamp(position.value.x, 8, window.innerWidth - width - 8),
+      y: clamp(position.value.y, 8, window.innerHeight - height - 8),
+    }
+  }
+  clampDialogToViewport()
 }
 
 function nextBubbleId() {
@@ -131,6 +195,7 @@ async function scrollThread() {
   if (threadRef.value) {
     threadRef.value.scrollTop = threadRef.value.scrollHeight
   }
+  clampDialogToViewport()
 }
 
 async function toggleOpen() {
@@ -209,6 +274,10 @@ function openAssistant() {
 
 function onDocumentClick(event: MouseEvent) {
   if (ignoreDocumentClick) return
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
   if (!open.value) return
   if (rootRef.value && !rootRef.value.contains(event.target as Node)) {
     open.value = false
@@ -256,12 +325,15 @@ onBeforeUnmount(() => {
     <Transition name="ai-pop">
       <section
         v-if="open"
+        ref="popoverRef"
         class="ai-popover"
+        :class="{ 'is-floating': Boolean(dialogPosition), 'is-dragging': dragging }"
+        :style="dialogStyle"
         role="dialog"
         aria-modal="false"
         aria-label="问问智膳 AI"
       >
-        <header class="ai-popover-head">
+        <header class="ai-popover-head" @pointerdown="onDialogPointerDown">
           <div class="ai-popover-head-main">
             <span class="ai-popover-mark">AI</span>
             <div>
@@ -273,6 +345,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ai-popover-close"
             aria-label="关闭快捷提问"
+            @pointerdown.stop
             @click="open = false"
           >
             ×
@@ -292,7 +365,12 @@ onBeforeUnmount(() => {
               :class="bubble.role"
             >
               <span v-if="bubble.role === 'assistant'" class="ai-chat-avatar">AI</span>
-              <div class="ai-chat-bubble">{{ bubble.content }}</div>
+              <div
+                v-if="bubble.role === 'assistant'"
+                class="ai-chat-bubble ai-markdown"
+                v-html="renderMarkdown(bubble.content)"
+              />
+              <div v-else class="ai-chat-bubble">{{ bubble.content }}</div>
             </div>
 
             <div v-if="asking" class="ai-chat-row assistant">
@@ -482,8 +560,11 @@ onBeforeUnmount(() => {
   bottom: calc(100% + 16px);
   display: flex;
   width: min(380px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
   max-height: min(620px, calc(100vh - 140px));
+  max-height: min(620px, calc(100dvh - 140px));
   flex-direction: column;
+  box-sizing: border-box;
   border: 1px solid #e3eee8;
   border-radius: 18px;
   background: #ffffff;
@@ -537,6 +618,17 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   padding: 14px 16px 12px;
   border-bottom: 1px solid #eef4f0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.ai-popover.is-dragging .ai-popover-head {
+  cursor: grabbing;
+}
+
+.ai-popover.is-floating::after {
+  display: none;
 }
 
 .ai-popover-head-main {
@@ -591,24 +683,34 @@ onBeforeUnmount(() => {
 }
 
 .ai-popover-body {
-  display: grid;
-  gap: 11px;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
+  flex-direction: column;
+  gap: 11px;
   padding: 12px 16px 15px;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .ai-chat-thread {
   display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
   max-height: 300px;
   flex-direction: column;
   gap: 10px;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 1px 2px 1px;
 }
 
 .ai-chat-row {
   display: flex;
+  width: 100%;
+  min-width: 0;
   align-items: flex-start;
   gap: 8px;
 }
@@ -631,12 +733,13 @@ onBeforeUnmount(() => {
 }
 
 .ai-chat-bubble {
+  min-width: 0;
   max-width: 82%;
   padding: 9px 12px;
   border-radius: 12px;
   font-size: 12.5px;
   line-height: 1.7;
-  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -644,6 +747,7 @@ onBeforeUnmount(() => {
   border-bottom-right-radius: 4px;
   background: #0f6b52;
   color: #ffffff;
+  white-space: pre-wrap;
 }
 
 .ai-chat-row.assistant .ai-chat-bubble {
@@ -651,6 +755,81 @@ onBeforeUnmount(() => {
   border-top-left-radius: 4px;
   background: #f7fbf9;
   color: #4b6359;
+  white-space: normal;
+}
+
+.ai-markdown :deep(p) {
+  margin: 0 0 8px;
+}
+
+.ai-markdown :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.ai-markdown :deep(strong) {
+  color: #203a2e;
+  font-weight: 700;
+}
+
+.ai-markdown :deep(ul),
+.ai-markdown :deep(ol) {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+.ai-markdown :deep(ul) {
+  list-style: disc;
+}
+
+.ai-markdown :deep(ol) {
+  list-style: decimal;
+}
+
+.ai-markdown :deep(li) {
+  margin: 2px 0;
+}
+
+.ai-markdown :deep(li::marker) {
+  color: #7fa99f;
+}
+
+.ai-markdown :deep(h1),
+.ai-markdown :deep(h2),
+.ai-markdown :deep(h3),
+.ai-markdown :deep(h4),
+.ai-markdown :deep(h5),
+.ai-markdown :deep(h6) {
+  margin: 0 0 8px;
+  color: #203a2e;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.ai-markdown :deep(h1) {
+  font-size: 15px;
+}
+
+.ai-markdown :deep(h2) {
+  font-size: 14px;
+}
+
+.ai-markdown :deep(h3) {
+  font-size: 13.5px;
+}
+
+.ai-markdown :deep(h4),
+.ai-markdown :deep(h5),
+.ai-markdown :deep(h6) {
+  font-size: 12.5px;
+}
+
+.ai-markdown :deep(h1:last-child),
+.ai-markdown :deep(h2:last-child),
+.ai-markdown :deep(h3:last-child),
+.ai-markdown :deep(h4:last-child),
+.ai-markdown :deep(h5:last-child),
+.ai-markdown :deep(h6:last-child) {
+  margin-bottom: 0;
 }
 
 .ai-chat-typing {
@@ -695,6 +874,7 @@ onBeforeUnmount(() => {
 }
 
 .ai-mini-empty {
+  flex: 0 0 auto;
   padding: 17px 14px;
   border: 1px dashed #dce9e2;
   border-radius: 12px;
@@ -723,6 +903,7 @@ onBeforeUnmount(() => {
 
 .ai-dialog-input {
   display: grid;
+  flex: 0 0 auto;
   gap: 8px;
 }
 
@@ -740,6 +921,7 @@ onBeforeUnmount(() => {
 
 .ai-dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -749,6 +931,7 @@ onBeforeUnmount(() => {
 
 .ai-dialog-action-buttons {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
 }
@@ -768,6 +951,7 @@ onBeforeUnmount(() => {
 }
 
 .ai-dialog-error {
+  flex: 0 0 auto;
   padding: 8px 10px;
   border-radius: 8px;
   background: #fff1f0;
@@ -776,7 +960,8 @@ onBeforeUnmount(() => {
 }
 
 .ai-open-full {
-  justify-self: flex-start;
+  flex: 0 0 auto;
+  align-self: flex-start;
   padding: 0;
   color: #1f7a5f;
 }
@@ -809,7 +994,11 @@ onBeforeUnmount(() => {
 
   .ai-popover {
     width: calc(100vw - 32px);
+    width: calc(100dvw - 32px);
+    max-width: calc(100vw - 32px);
+    max-width: calc(100dvw - 32px);
     max-height: min(560px, calc(100vh - 160px));
+    max-height: min(560px, calc(100dvh - 160px));
   }
 
   .ai-chat-bubble {

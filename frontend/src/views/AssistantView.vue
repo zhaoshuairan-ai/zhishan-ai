@@ -17,6 +17,23 @@ import type {
   RecipeOption,
 } from '@/api/types'
 
+const props = withDefaults(
+  defineProps<{
+    embedded?: boolean
+    kitchenContext?: Record<string, unknown> | null
+  }>(),
+  {
+    embedded: false,
+    kitchenContext: null,
+  },
+)
+
+const emit = defineEmits<{
+  'open-inventory': []
+  'open-plan': []
+  'generate-plan': []
+}>()
+
 const router = useRouter()
 const route = useRoute()
 const overview = ref<AssistantOverview | null>(null)
@@ -100,11 +117,33 @@ const currentSession = computed(() => sessions.value.find((item) => item.id === 
 const modeLabel = computed(() => stats.value?.mode_label || '检索直答（逐字来自知识库）')
 
 const QUICK_PROMPTS = [
+  { label: '🍲 今天吃什么', prompt: '今天库存能做什么？请结合当前库存、临期食材、天气和我的健康画像，给我推荐今天的三餐。' },
+  { label: '⏰ 哪些临期', prompt: '我家有哪些临期或快过期的食材？请优先列出，并结合天气和健康画像告诉我今天怎么消耗。' },
   { label: '🔍 查配料', prompt: '请帮我查一下这几种配料的作用和安全风险：' },
   { label: '🩺 营养建议', prompt: '结合我的健康画像，请给我一些今天的营养建议。' },
   { label: '🥬 食材相克', prompt: '请问以下两种食物可以一起吃吗？（例如：螃蟹和柿子）' },
   { label: '📜 饮食禁忌', prompt: '请根据我的健康画像，帮我整理一下我最近的饮食禁忌。' },
 ]
+
+const KITCHEN_STANDARDS = [
+  { code: 'GB 2760-2024', name: '食品安全国家标准 食品添加剂使用标准' },
+  { code: '《中国食物成分表》第6版', name: '中国疾病预防控制中心营养与健康所' },
+  { code: '本站知识库', name: '已核对食品知识条目' },
+]
+
+function isKitchenGrounded(message: AssistantMessage) {
+  const coverage = String(message.payload?.coverage || '')
+  if (coverage === 'inventory' || coverage === 'pantry_recipe') return true
+  return ['inventory_ai', 'inventory_rule', 'pantry_agent'].includes(message.mode)
+}
+
+function requestOneClickPlan() {
+  if (props.embedded) {
+    emit('generate-plan')
+    return
+  }
+  router.push({ name: 'pantry', query: { tab: 'plan' } })
+}
 
 const FEATURED_ICONS = ['🔥', '❓', '🥗', '🧂', '🌙', '💧']
 
@@ -366,6 +405,10 @@ async function completeDish(message: AssistantMessage, dish: PantryRecommendatio
 }
 
 function goInventory() {
+  if (props.embedded) {
+    emit('open-inventory')
+    return
+  }
   router.push('/inventory')
 }
 
@@ -503,12 +546,20 @@ async function consumeActiveRecipe() {
 function addMissingToShopping() {
   const first = activeRecipeMissing.value[0]
   if (!first) return
-  router.push({ name: 'pantry', query: { tab: 'plan', purchase: first.name } })
+  if (props.embedded) {
+    emit('open-plan')
+  } else {
+    router.push({ name: 'pantry', query: { tab: 'plan', purchase: first.name } })
+  }
   recipeDrawerOpen.value = false
   ElMessage.info(`已打开采购清单，请确认缺少的「${first.name}」`)
 }
 
 function goRecipePlan() {
+  if (props.embedded) {
+    emit('open-plan')
+    return
+  }
   router.push({ path: '/pantry', query: { tab: 'plan' } })
 }
 
@@ -558,7 +609,7 @@ function parseContextFromRoute(): Record<string, unknown> | null {
 function clearContextMode() {
   if (!contextRecipe.value && !route.query.context) return
   contextRecipe.value = null
-  if (route.query.context) router.replace({ name: 'assistant' })
+  if (!props.embedded && route.query.context) router.replace({ name: 'assistant' })
 }
 
 function renderContextGreeting() {
@@ -578,6 +629,11 @@ function renderContextGreeting() {
   }]
   question.value = ''
   scrollToBottom()
+}
+
+function startContext(context: Record<string, unknown>) {
+  contextRecipe.value = context
+  renderContextGreeting()
 }
 
 async function send(text?: string) {
@@ -608,10 +664,18 @@ async function send(text?: string) {
   scrollToBottom()
   try {
     const liveProfile = await loadAssistantHealthProfile()
+    const requestContext = contextRecipe.value
+      ? {
+          ...contextRecipe.value,
+          ...(props.kitchenContext ? { kitchen_context: props.kitchenContext } : {}),
+        }
+      : props.kitchenContext
+        ? { kitchen_context: props.kitchenContext }
+        : null
     const data = await assistantApi.ask(
       value,
       sessionId.value,
-      contextRecipe.value,
+      requestContext,
       liveProfile,
     )
     sessionId.value = data.session_id
@@ -832,7 +896,8 @@ function entryOf(message: AssistantMessage) {
 
 onMounted(async () => {
   setupSpeech()
-  contextRecipe.value = parseContextFromRoute()
+  const routeContext = parseContextFromRoute()
+  if (routeContext) contextRecipe.value = routeContext
   await Promise.all([
     loadOverview(),
     loadSessions(),
@@ -847,8 +912,16 @@ onMounted(async () => {
     await send(initialPrompt)
     const query = { ...route.query }
     delete query.prompt
-    router.replace({ name: 'assistant', query })
+    if (props.embedded) query.tab = 'ai'
+    router.replace({ name: props.embedded ? 'pantry' : 'assistant', query })
   }
+})
+
+defineExpose({
+  send,
+  newChat,
+  startContext,
+  clearContextMode,
 })
 
 onUnmounted(() => {
@@ -864,8 +937,22 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="assistant-page">
-    <header class="assistant-hero card">
+  <div class="assistant-page" :class="{ 'is-embedded': embedded }">
+    <header v-if="embedded" class="embedded-head">
+      <div class="embedded-title">
+        <span class="embedded-avatar">👨‍🍳</span>
+        <div>
+          <strong>AI 厨师 · 食安智询官</strong>
+          <small>已连接家庭库存、临期提醒、天气与健康画像</small>
+        </div>
+      </div>
+      <div class="embedded-actions">
+        <button type="button" @click="newChat">＋ 新对话</button>
+        <button type="button" @click="historyOpen = true">🕘 历史</button>
+      </div>
+    </header>
+
+    <header v-if="!embedded" class="assistant-hero card">
       <div class="hero-main">
         <div class="hero-badge">
           <el-icon><ChatDotRound /></el-icon>
@@ -893,7 +980,7 @@ onUnmounted(() => {
     </header>
 
     <div class="assistant-body">
-      <aside class="session-panel card">
+      <aside v-if="!embedded" class="session-panel card">
         <div class="panel-head">
           <span>历史对话</span>
           <div class="panel-head-actions">
@@ -1276,6 +1363,32 @@ onUnmounted(() => {
                   </p>
                 </div>
 
+                <div v-if="isKitchenGrounded(message)" class="kitchen-standards">
+                  <div class="kitchen-standards-head">
+                    <strong>📚 来源标准</strong>
+                    <span>库存 / 临期 / 天气 / 健康画像实时联动</span>
+                  </div>
+                  <div class="kitchen-standards-chips">
+                    <span v-for="standard in KITCHEN_STANDARDS" :key="standard.code" class="kitchen-standard">
+                      <b>{{ standard.code }}</b>
+                      <em>{{ standard.name }}</em>
+                    </span>
+                  </div>
+                  <p class="kitchen-standards-note">
+                    库存与临期结论来自你的实时家庭食材数据；以上标准用于营养与食品安全判断参考，不替代专业医疗意见。
+                  </p>
+                </div>
+
+                <div v-if="isKitchenGrounded(message)" class="answer-plan-cta">
+                  <div class="answer-plan-cta-copy">
+                    <strong>要不要直接把这一餐排进今日计划？</strong>
+                    <span>按当前库存、临期、天气和健康画像，生成完整三餐与购物清单。</span>
+                  </div>
+                  <button type="button" class="answer-plan-btn" @click="requestOneClickPlan">
+                    ✨ 一键生成食谱
+                  </button>
+                </div>
+
                 <div v-if="relatedOf(message).length" class="related-block">
                   <span class="related-label">还可以问：</span>
                   <button
@@ -1436,6 +1549,144 @@ onUnmounted(() => {
   display: grid;
   gap: 16px;
   background: #f3f8f5;
+}
+
+.assistant-page.is-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+  background: transparent;
+}
+
+.embedded-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding: 11px 14px;
+  border-bottom: 1px solid rgba(134, 170, 151, 0.2);
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.embedded-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.embedded-avatar {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 20px;
+  background: #e1f5eb;
+  box-shadow: inset 0 -2px 0 rgba(61, 145, 117, 0.12);
+}
+
+.embedded-title > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.embedded-title strong {
+  font-size: 14px;
+  color: #1d3e32;
+}
+
+.embedded-title small {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #7d9588;
+}
+
+.embedded-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.embedded-actions button {
+  padding: 6px 9px;
+  border: 1px solid rgba(134, 170, 151, 0.28);
+  border-radius: 999px;
+  color: #3e6857;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.8);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.embedded-actions button:hover {
+  background: #f0fbf5;
+  border-color: rgba(70, 150, 120, 0.4);
+}
+
+.is-embedded .assistant-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+
+.is-embedded .assistant-body > .chat.card {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.is-embedded .chat {
+  min-height: 0;
+}
+
+.is-embedded .knowledge-source {
+  margin: 10px 14px 0;
+}
+
+.is-embedded .chat-list {
+  min-height: 0;
+  max-height: none;
+  flex: 1;
+  padding: 12px 14px 16px;
+}
+
+.is-embedded .welcome {
+  max-width: 100%;
+}
+
+.is-embedded .welcome h2 {
+  font-size: 18px;
+}
+
+.is-embedded .suggestion-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 767px) {
+  .embedded-head {
+    padding: 10px 12px;
+  }
+
+  .embedded-title small {
+    display: none;
+  }
 }
 
 .assistant-hero {
@@ -2286,6 +2537,123 @@ onUnmounted(() => {
   line-height: 1.7;
 }
 
+.kitchen-standards {
+  margin-top: 14px;
+  padding: 12px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 15px;
+  background: linear-gradient(145deg, rgba(255, 252, 244, 0.86), rgba(236, 250, 243, 0.8));
+  box-shadow: 0 8px 20px rgba(48, 94, 72, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+.kitchen-standards-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 10px;
+  margin-bottom: 9px;
+}
+
+.kitchen-standards-head strong {
+  color: #345a47;
+  font-size: 12.5px;
+}
+
+.kitchen-standards-head span {
+  color: #7e9788;
+  font-size: 10.5px;
+}
+
+.kitchen-standards-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kitchen-standard {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.kitchen-standard b {
+  color: #245943;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.kitchen-standard em {
+  color: #6e8879;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 1.45;
+}
+
+.kitchen-standards-note {
+  margin: 9px 0 0;
+  color: #7c9184;
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.answer-plan-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 100% 0, rgba(255, 233, 190, 0.55), transparent 46%),
+    linear-gradient(145deg, rgba(240, 252, 245, 0.92), rgba(222, 246, 232, 0.86));
+  box-shadow: 0 8px 20px rgba(48, 94, 72, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.76);
+}
+
+.answer-plan-cta-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.answer-plan-cta-copy strong {
+  color: #254b3b;
+  font-size: 12.5px;
+}
+
+.answer-plan-cta-copy span {
+  color: #6f8879;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.answer-plan-btn {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 999px;
+  color: #113a2d;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  background: linear-gradient(145deg, #ffdf9e, #f1bd68);
+  box-shadow: 0 6px 16px rgba(176, 125, 47, 0.24);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.answer-plan-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 9px 20px rgba(176, 125, 47, 0.3);
+}
+
 .sources-hint {
   font-size: 11.5px;
   color: var(--muted);
@@ -2745,7 +3113,7 @@ onUnmounted(() => {
   }
 }
 
-/* ===== 手机端专项（<768px）；桌面端保持原样 ===== */
+/* ===== 手机端专项（768px 以下）；桌面端保持原样 ===== */
 @media (max-width: 767px) {
   .chat-list {
     /* 输入区已回到文档流，保留适度底部留白即可 */
@@ -2828,6 +3196,59 @@ onUnmounted(() => {
     height: 40px;
     padding: 0 16px;
     font-size: 13px;
+  }
+}
+
+/* ---------- 嵌入 3D 厨房：与抽屉保持奶油白 / 浅薄荷玻璃一致 ---------- */
+
+.is-embedded .embedded-head {
+  border-bottom-color: rgba(126, 162, 141, 0.16);
+  background: linear-gradient(180deg, rgba(255, 252, 243, 0.82), rgba(245, 253, 248, 0.58));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.is-embedded .embedded-avatar {
+  background: linear-gradient(145deg, #fff0d2, #ffe0b1);
+  box-shadow: 0 4px 12px rgba(150, 108, 48, 0.16), inset 0 -2px 0 rgba(181, 126, 53, 0.12);
+}
+
+.is-embedded .embedded-actions button {
+  border-color: rgba(255, 255, 255, 0.78);
+  background: linear-gradient(145deg, rgba(255, 253, 246, 0.94), rgba(232, 248, 240, 0.9));
+  box-shadow: 0 3px 10px rgba(48, 94, 72, 0.07);
+}
+
+.is-embedded .answer {
+  border-color: rgba(255, 255, 255, 0.78);
+  background: linear-gradient(150deg, rgba(255, 253, 246, 0.84), rgba(240, 251, 244, 0.78));
+  box-shadow: 0 8px 22px rgba(48, 94, 72, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(10px);
+}
+
+.is-embedded .composer {
+  border-top: 1px solid rgba(126, 162, 141, 0.16);
+  background: linear-gradient(180deg, rgba(255, 252, 245, 0.72), rgba(244, 252, 247, 0.82));
+  backdrop-filter: blur(12px);
+}
+
+.is-embedded .quick-prompts {
+  border-top-color: rgba(126, 162, 141, 0.14);
+  background: rgba(255, 252, 245, 0.56);
+}
+
+.is-embedded .quick-chip {
+  border-color: rgba(255, 255, 255, 0.78);
+  background: linear-gradient(145deg, rgba(255, 253, 246, 0.9), rgba(233, 249, 240, 0.84));
+}
+
+@media (max-width: 767px) {
+  .answer-plan-cta {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .answer-plan-btn {
+    width: 100%;
   }
 }
 

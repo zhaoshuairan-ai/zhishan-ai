@@ -1,6 +1,6 @@
 <script setup lang="ts">
 
-import { computed, defineAsyncComponent, onActivated, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onMounted, ref, watch } from 'vue'
 
 import { useRouter } from 'vue-router'
 
@@ -21,6 +21,8 @@ import type {
 import { useAuthStore } from '@/stores/auth'
 
 import { useAppStore } from '@/stores/app'
+
+import { useWeatherStore, type SystemWeather } from '@/stores/weather'
 
 import ChartCard from '@/components/ChartCard.vue'
 
@@ -57,14 +59,16 @@ const familyInfo = ref<FamilyInfo | null>(null)
 
 const pantryReminder = ref<PantryReminder | null>(null)
 
-const weather = ref({
-  city: '北京',
-  temperature: 12,
-  description: '小雨',
-  condition: 'rain',
-  emoji: '🌧️',
-  severe: true,
-})
+const weatherStore = useWeatherStore()
+const weather = ref<SystemWeather>({ ...weatherStore.current })
+
+watch(
+  () => weatherStore.current,
+  (next) => {
+    weather.value = { ...next }
+  },
+  { deep: true, immediate: true },
+)
 
 const { width } = useBreakpoint()
 const showTwin3D = computed(() => width.value >= 768)
@@ -135,15 +139,18 @@ const greeting = computed(() => {
 })
 
 const weatherAdvice = computed(() => {
+  if (weather.value.temperature === null) {
+    return '正在同步当前位置天气与今日膳食建议。'
+  }
   const temp = Number(weather.value.temperature)
   const text = String(weather.value.description || '')
   if (temp <= 15 || /雨|雪|霾|雾|降温/.test(text)) {
-    return `今日${text || '天气变化'}${temp}℃，已为您优先推荐暖胃食谱。`
+    return `今日${weather.value.city}${text || '天气变化'}${temp}℃，已为您优先推荐暖胃食谱。`
   }
   if (temp >= 28) {
-    return `今日${temp}℃，已为您优先推荐清爽解腻食谱。`
+    return `今日${weather.value.city}${temp}℃，已为您优先推荐清爽解腻食谱。`
   }
-  return `今日${text || '天气舒适'}${temp}℃，已为您更新今日膳食建议。`
+  return `今日${weather.value.city}${text || '天气舒适'}${temp}℃，已为您更新今日膳食建议。`
 })
 
 const morningDate = computed(() =>
@@ -162,8 +169,16 @@ const morningLights = computed(() => [
   {
     key: 'weather',
     label: '天气',
-    tone: weather.value.temperature <= 15 || weather.value.severe ? 'amber' : 'green',
-    text: `${weather.value.city} ${weather.value.temperature}℃ ${weather.value.description}`,
+    tone:
+      weather.value.temperature === null
+        ? 'green'
+        : weather.value.temperature <= 15 || weather.value.severe
+          ? 'amber'
+          : 'green',
+    text:
+      weather.value.temperature === null
+        ? '正在同步当前天气'
+        : `${weather.value.city} ${weather.value.temperature}℃ ${weather.value.description}`,
   },
   {
     key: 'pantry',
@@ -194,17 +209,6 @@ const morningHeadline = computed(() => {
   }
   return '今天状态稳定，按健康画像均衡安排三餐'
 })
-
-function applyWeather(next: {
-  city: string
-  emoji: string
-  temperature: number
-  description: string
-  condition: string
-  severe?: boolean
-}) {
-  Object.assign(weather.value, next)
-}
 
 function goMealPlan() {
   router.push({ name: 'pantry', query: { tab: 'plan' } })
@@ -626,7 +630,7 @@ async function goAnalyze() {
       </div>
 
       <div class="home-hero-side">
-        <WeatherWidget @change="applyWeather" />
+        <WeatherWidget />
         <div class="home-ai-note">
           <span class="home-ai-label">✨ AI 今日提示</span>
           <p>{{ weatherAdvice }}</p>
