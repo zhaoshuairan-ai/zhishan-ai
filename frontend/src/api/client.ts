@@ -49,6 +49,16 @@ export const USER_KEY = 'fsai_user'
 export const EXPIRES_KEY = 'fsai_token_expires'
 export const AUTH_EXPIRED_EVENT = 'fsai:auth-expired'
 
+/**
+ * 企业版会话与 C 端家庭会话完全分离：
+ * - fsai_token / fsai_user 只属于 C 端家庭账号；
+ * - fsai_supply_token 只属于门店 / 供货商 / 指挥台；
+ * 这样切换企业演示角色不会覆盖张三家庭的 3D 厨房、库存与健康画像。
+ */
+export const SUPPLY_TOKEN_KEY = 'fsai_supply_token'
+export const SUPPLY_EXPIRES_KEY = 'fsai_supply_token_expires'
+export const SUPPLY_AUTH_EXPIRED_EVENT = 'fsai:supply-auth-expired'
+
 export class ApiError extends Error {
   status: number
   code: number
@@ -104,6 +114,44 @@ export function clearSession(): void {
   }
 }
 
+export function getSupplyToken(): string {
+  try {
+    return localStorage.getItem(SUPPLY_TOKEN_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setSupplySession(token: string, expiresAt?: string | null): void {
+  try {
+    localStorage.setItem(SUPPLY_TOKEN_KEY, token)
+    if (expiresAt) localStorage.setItem(SUPPLY_EXPIRES_KEY, expiresAt)
+    else localStorage.removeItem(SUPPLY_EXPIRES_KEY)
+  } catch {
+    /* 隐私模式下 localStorage 可能不可用，退化为内存态 */
+  }
+}
+
+export function clearSupplySession(): void {
+  try {
+    localStorage.removeItem(SUPPLY_TOKEN_KEY)
+    localStorage.removeItem(SUPPLY_EXPIRES_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+export function isSupplyAreaPath(path?: string): boolean {
+  if (typeof window === 'undefined') return false
+  const current = path ?? window.location.pathname
+  return (
+    current === '/supply' ||
+    current.startsWith('/supply/') ||
+    current === '/enterprise' ||
+    current.startsWith('/enterprise/')
+  )
+}
+
 export function cachedUser<T>(): T | null {
   try {
     const raw = localStorage.getItem(USER_KEY)
@@ -121,6 +169,23 @@ export function cacheUser(user: unknown): void {
   }
 }
 
+type ScopedRequestConfig = AxiosRequestConfig & { __supplyAuth?: boolean }
+
+function isDemoSessionUrl(url?: string): boolean {
+  if (!url) return false
+  return url.split('?')[0].endsWith('/supply/auth/demo-session')
+}
+
+function isPublicSupplyAuthUrl(url?: string): boolean {
+  if (!url) return false
+  const path = url.split('?')[0]
+  return (
+    path.endsWith('/supply/auth/login') ||
+    path.endsWith('/supply/auth/register') ||
+    path.endsWith('/supply/auth/config')
+  )
+}
+
 export const http = axios.create({
   baseURL: API_BASE,
   timeout: 120000,
@@ -128,7 +193,21 @@ export const http = axios.create({
 })
 
 http.interceptors.request.use((config) => {
-  const token = getToken()
+  const scoped = config as ScopedRequestConfig
+  const demoSession = isDemoSessionUrl(scoped.url)
+  const publicSupplyAuth = isPublicSupplyAuthUrl(scoped.url)
+  // 企业版页面只使用企业 Token；C 端页面只使用家庭 Token。
+  // 演示会话创建是 C 端授权动作：必须携带家庭 Token 供后端校验账号类型，
+  // 但响应 401 时只清理家庭会话，不能误清企业 Token。
+  const useSupplyAuth = isSupplyAreaPath() || publicSupplyAuth
+  scoped.__supplyAuth = demoSession ? false : useSupplyAuth
+  const token = demoSession
+    ? getToken()
+    : publicSupplyAuth
+      ? ''
+      : useSupplyAuth
+        ? getSupplyToken()
+        : getToken()
   if (token) {
     config.headers = config.headers || {}
     ;(config.headers as Record<string, string>).Authorization = `Bearer ${token}`
@@ -167,8 +246,15 @@ http.interceptors.response.use(
     let message = body.message || '请求失败，请稍后重试'
     if (status === 413) message = '上传文件过大，请压缩图片后重试。'
     if (status === 401) {
-      clearSession()
-      window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT))
+      const usedSupplyAuth = Boolean((error.config as ScopedRequestConfig | undefined)?.__supplyAuth)
+      if (usedSupplyAuth) {
+        // 企业会话失效只清理企业 Token，家庭账号仍然保持登录。
+        clearSupplySession()
+        window.dispatchEvent(new CustomEvent(SUPPLY_AUTH_EXPIRED_EVENT))
+      } else {
+        clearSession()
+        window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT))
+      }
     }
     return Promise.reject(
       new ApiError(message, status, Number(body.code) || 0, (body as { details?: unknown }).details, body.request_id)

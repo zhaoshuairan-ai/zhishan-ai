@@ -81,6 +81,26 @@ def login_admin(page: Page) -> None:
     page.wait_for_timeout(1500)
 
 
+def login_supply(page: Page, portal: str, username: str) -> None:
+    response = page.request.post(
+        f"{BASE}/api/supply/auth/login",
+        data={"portal": portal, "username": username, "password": "demo123456"},
+    )
+    payload = response.json()
+    if response.status != 200 or not payload.get("data", {}).get("token"):
+        raise RuntimeError(f"企业版登录失败：{portal} {payload}")
+    data = payload["data"]
+    page.evaluate(
+        """([token, user]) => {
+          localStorage.setItem('fsai_token', token);
+          localStorage.setItem('fsai_user', JSON.stringify(user));
+          localStorage.removeItem('fsai_supply_role');
+          localStorage.removeItem('fsai_supply_current_store');
+        }""",
+        [data["token"], data["user"]],
+    )
+
+
 def open_page(page: Page, path: str, wait: int = 1800) -> None:
     page.goto(f"{BASE}{path}", wait_until="domcontentloaded")
     page.wait_for_timeout(wait)
@@ -155,11 +175,19 @@ def capture_user(browser) -> None:
     if not service_shot:
         shutil.copyfile(OUT / "settings.jpg", OUT / "settings-service.jpg")
 
-    # 企业版三角色工作台：指挥台控全局，供货商只看绑定网络，门店只看本店。
-    page.evaluate(
-        "localStorage.setItem('fsai_supply_role', 'admin');"
-        "localStorage.removeItem('fsai_supply_current_store');"
-    )
+    # 企业版三端独立账号：每端重新签发 Token，不再写本地角色缓存。
+    family_state = desktop.storage_state()
+
+    open_page(page, "/supply/login", 1400)
+    shot(page, "supply-login-store.jpg")
+    page.get_by_role("button", name="供货商端").first.click()
+    page.wait_for_timeout(500)
+    shot(page, "supply-login-supplier.jpg")
+    page.get_by_role("button", name="指挥台").first.click()
+    page.wait_for_timeout(500)
+    shot(page, "supply-login-admin.jpg")
+
+    login_supply(page, "admin", "demo")
     open_page(page, "/supply?view=overview", 2800)
     shot(page, "supply-overview-desktop.jpg")
     open_page(page, "/supply?view=command-invites", 2600)
@@ -169,10 +197,7 @@ def capture_user(browser) -> None:
     open_page(page, "/supply?view=audit", 2600)
     shot(page, "supply-audit-desktop.jpg")
 
-    page.evaluate(
-        "localStorage.setItem('fsai_supply_role', 'supplier');"
-        "localStorage.removeItem('fsai_supply_current_store');"
-    )
+    login_supply(page, "supplier", "supplier_demo")
     open_page(page, "/supply?view=supplier", 2800)
     shot(page, "supply-supplier-desktop.jpg")
     open_page(page, "/supply?view=supplier-orders", 2600)
@@ -183,32 +208,19 @@ def capture_user(browser) -> None:
     shot(page, "supply-supplier-logistics-desktop.jpg")
     open_page(page, "/supply?view=supplier-bind", 2400)
     shot(page, "supply-binding-desktop.jpg")
-
-    page.evaluate(
-        "localStorage.setItem('fsai_supply_role', 'store');"
-        "localStorage.setItem('fsai_supply_current_store', '1');"
-    )
-    open_page(page, "/supply?view=overview&store=1", 2600)
-    shot(page, "supply-store-desktop.jpg")
-    open_page(page, "/supply?view=receipt&store=1", 2400)
-    shot(page, "supply-receipt-desktop.jpg")
-    # 供货商视角只展示绑定门店批次；超市端只展示本店在途/已签收批次。
-    page.evaluate(
-        "localStorage.setItem('fsai_supply_role', 'supplier');"
-        "localStorage.removeItem('fsai_supply_current_store');"
-    )
     open_page(page, "/supply?view=trace", 2400)
     page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
     shot(page, "supply-trace-desktop.jpg")
-    page.evaluate(
-        "localStorage.setItem('fsai_supply_role', 'store');"
-        "localStorage.setItem('fsai_supply_current_store', '1');"
-    )
-    open_page(page, "/supply?view=trace&store=1", 2200)
+
+    login_supply(page, "store", "store_demo")
+    open_page(page, "/supply?view=overview", 2600)
+    shot(page, "supply-store-desktop.jpg")
+    open_page(page, "/supply?view=receipt", 2400)
+    shot(page, "supply-receipt-desktop.jpg")
+    open_page(page, "/supply?view=trace", 2200)
     page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
     shot(page, "supply-store-trace-desktop.jpg")
 
-    state = desktop.storage_state()
     desktop.close()
 
     mobile = browser.new_context(
@@ -216,7 +228,7 @@ def capture_user(browser) -> None:
         locale="zh-CN",
         is_mobile=True,
         has_touch=True,
-        storage_state=state,
+        storage_state=family_state,
         service_workers="block",
     )
     page = mobile.new_page()

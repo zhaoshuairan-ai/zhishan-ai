@@ -4,7 +4,8 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from sqlalchemy import inspect, text
+from flask import current_app
+from sqlalchemy import inspect, or_, text
 
 from ..extensions import db
 from ..models import (
@@ -15,7 +16,9 @@ from ..models import (
     SupplyInvite,
     SupplyInviteUse,
     SupplyRequest,
+    SupplyStoreApplication,
     SupplySupplier,
+    User,
 )
 from ..models.user import utcnow
 
@@ -256,15 +259,76 @@ def _inventory_rows() -> list[dict]:
 
 
 def seed_supply_demo(*, force: bool = False) -> dict:
-    """写入企业版演示数据；force=True 时先清空企业版三张表。"""
+    """写入企业版演示数据；force=True 时只重建演示账号自己的数据。"""
     if force:
-        SupplyInviteUse.query.delete(synchronize_session=False)
-        SupplyInvite.query.delete(synchronize_session=False)
-        SupplyAuditLog.query.delete(synchronize_session=False)
-        SupplyRequest.query.delete(synchronize_session=False)
-        SupplyInventory.query.delete(synchronize_session=False)
-        Store.query.delete(synchronize_session=False)
-        SupplySupplier.query.delete(synchronize_session=False)
+        # 只重置演示账号对应的门店、需求、库存与邀请码；自注册的乡镇供货商 /
+        # 门店网络必须保留，不能让评委的一次“重置演示”清空真实企业数据。
+        demo_users = User.query.filter_by(is_demo=True).all()
+        demo_user_ids = [user.id for user in demo_users]
+        demo_store_ids = {user.store_id for user in demo_users if user.store_id}
+        demo_supplier_ids = {user.supplier_id for user in demo_users if user.supplier_id}
+        demo_invites = (
+            SupplyInvite.query.filter(SupplyInvite.supplier_id.in_(demo_supplier_ids)).all()
+            if demo_supplier_ids
+            else []
+        )
+        demo_invite_ids = [invite.id for invite in demo_invites]
+
+        if demo_invite_ids:
+            SupplyInviteUse.query.filter(
+                SupplyInviteUse.invite_id.in_(demo_invite_ids)
+            ).delete(synchronize_session=False)
+        if demo_store_ids:
+            SupplyInviteUse.query.filter(
+                SupplyInviteUse.store_id.in_(demo_store_ids)
+            ).delete(synchronize_session=False)
+        if demo_store_ids or demo_supplier_ids:
+            SupplyStoreApplication.query.filter(
+                or_(
+                    SupplyStoreApplication.store_id.in_(demo_store_ids)
+                    if demo_store_ids
+                    else False,
+                    SupplyStoreApplication.supplier_id.in_(demo_supplier_ids)
+                    if demo_supplier_ids
+                    else False,
+                )
+            ).delete(synchronize_session=False)
+        if demo_invite_ids:
+            SupplyInvite.query.filter(SupplyInvite.id.in_(demo_invite_ids)).delete(
+                synchronize_session=False
+            )
+        if demo_store_ids or demo_supplier_ids or demo_user_ids:
+            SupplyAuditLog.query.filter(
+                or_(
+                    SupplyAuditLog.store_id.in_(demo_store_ids)
+                    if demo_store_ids
+                    else False,
+                    SupplyAuditLog.supplier_id.in_(demo_supplier_ids)
+                    if demo_supplier_ids
+                    else False,
+                    SupplyAuditLog.user_id.in_(demo_user_ids)
+                    if demo_user_ids
+                    else False,
+                )
+            ).delete(synchronize_session=False)
+        if demo_store_ids:
+            SupplyRequest.query.filter(SupplyRequest.store_id.in_(demo_store_ids)).delete(
+                synchronize_session=False
+            )
+            SupplyInventory.query.filter(
+                SupplyInventory.store_id.in_(demo_store_ids)
+            ).delete(synchronize_session=False)
+            # 先解除所有指向演示门店的账号引用，避免删除门店后悬空。
+            User.query.filter(User.store_id.in_(demo_store_ids)).update(
+                {User.store_id: None}, synchronize_session=False
+            )
+            Store.query.filter(Store.id.in_(demo_store_ids)).delete(
+                synchronize_session=False
+            )
+        if demo_user_ids:
+            User.query.filter(User.id.in_(demo_user_ids)).update(
+                {User.supplier_id: None}, synchronize_session=False
+            )
         db.session.flush()
         # 重置后需要复用主键或重建同名对象，先清空 identity map，避免旧对象覆盖新对象。
         db.session.expunge_all()
@@ -731,12 +795,99 @@ def seed_supply_demo(*, force: bool = False) -> dict:
         )
     )
     db.session.commit()
+    accounts = ensure_supply_accounts()
     logger.info("企业版供应链演示数据已写入：%s 家门店，%s 条库存，%s 条要货", len(stores), len(inventory), len(request_specs))
     return {
         "created": len(request_specs),
         "stores": len(stores),
         "inventory": len(inventory),
         "requests": len(request_specs),
+        "accounts": accounts,
+    }
+
+
+def ensure_supply_accounts() -> dict:
+    """维护独立的三端演示账号，账号身份由数据库字段固定，前端不能切换。"""
+    from ..models import User
+    from ..utils.security import hash_password
+
+    stores = Store.query.order_by(Store.id.asc()).all()
+    supplier = SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
+    if not stores or supplier is None:
+        return {"created": 0, "accounts": []}
+
+    password = str(current_app.config.get("DEMO_PASSWORD", "demo123456"))
+    specs = [
+        ("store_demo", "城东店店长", "store", stores[0].id, None),
+        ("store_west", "城西店店长", "store", stores[1].id if len(stores) > 1 else stores[0].id, None),
+        ("store_community", "社区店店长", "store", stores[2].id if len(stores) > 2 else stores[0].id, None),
+        ("supplier_demo", "华北优鲜供货商", "supplier", None, supplier.id),
+    ]
+    created = 0
+    for username, display_name, role, store_id, supplier_id in specs:
+        user = User.query.filter_by(username=username).first()
+        if user is None:
+            user = User(
+                username=username,
+                display_name=display_name,
+                password_hash=hash_password(password),
+                is_demo=True,
+                is_active=True,
+                role="user",
+                supply_role=role,
+                store_id=store_id,
+                supplier_id=supplier_id,
+                created_at=utcnow(),
+            )
+            db.session.add(user)
+            created += 1
+        else:
+            user.display_name = display_name
+            user.is_demo = True
+            user.is_active = True
+            user.role = "user"
+            user.supply_role = role
+            user.store_id = store_id
+            user.supplier_id = supplier_id
+
+    demo_username = str(current_app.config.get("DEMO_USERNAME", "demo"))
+    demo = User.query.filter_by(username=demo_username).first()
+    if demo is None:
+        demo = User(
+            username=demo_username,
+            display_name="评委演示 · 指挥台",
+            password_hash=hash_password(password),
+            is_demo=True,
+            is_active=True,
+            role="admin",
+            supply_role=None,
+            store_id=None,
+            supplier_id=None,
+            created_at=utcnow(),
+        )
+        db.session.add(demo)
+        created += 1
+    elif demo.is_demo:
+        demo.role = "admin"
+        demo.supply_role = None
+        demo.store_id = None
+        demo.supplier_id = None
+        demo.display_name = demo.display_name or "评委演示 · 指挥台"
+
+    # 演示网络补一个明确 Owner，便于验证供货商自助管理 ST 码与门店审批。
+    supplier_demo_user = User.query.filter_by(username="supplier_demo").first()
+    demo_supplier = SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
+    if (
+        supplier_demo_user is not None
+        and demo_supplier is not None
+        and demo_supplier.owner_user_id is None
+    ):
+        demo_supplier.owner_user_id = supplier_demo_user.id
+
+    db.session.commit()
+    return {
+        "created": created,
+        "accounts": ["store_demo", "store_west", "store_community", "supplier_demo", demo_username],
     }
 
 
@@ -753,6 +904,21 @@ def _ensure_supply_columns() -> None:
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE stores ADD COLUMN {name} {ddl}"))
                 logger.info("企业版供应链：已补充 stores.%s 字段", name)
+    if "supply_suppliers" in tables:
+        columns = {column["name"] for column in inspector.get_columns("supply_suppliers")}
+        if "owner_user_id" not in columns:
+            db.session.execute(text("ALTER TABLE supply_suppliers ADD COLUMN owner_user_id INTEGER"))
+            logger.info("企业版供应链：已补充 supply_suppliers.owner_user_id 字段")
+    if "users" in tables:
+        columns = {column["name"] for column in inspector.get_columns("users")}
+        for name, ddl in (
+            ("supply_role", "VARCHAR(20)"),
+            ("store_id", "INTEGER"),
+            ("supplier_id", "INTEGER"),
+        ):
+            if name not in columns:
+                db.session.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
+                logger.info("企业版供应链：已补充 users.%s 字段", name)
     if "supply_requests" in tables:
         columns = {column["name"] for column in inspector.get_columns("supply_requests")}
         for name, ddl in (
@@ -858,6 +1024,7 @@ def ensure_supply_schema() -> dict:
             changed = True
         if changed:
             db.session.commit()
+    ensure_supply_accounts()
     return {
         "created": 0,
         "stores": Store.query.count(),

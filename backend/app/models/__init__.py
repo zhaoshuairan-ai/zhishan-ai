@@ -46,6 +46,7 @@ from .supply import (
     SupplyInvite,
     SupplyInviteUse,
     SupplyRequest,
+    SupplyStoreApplication,
     SupplySupplier,
 )
 from .upload import UploadedImage
@@ -90,6 +91,7 @@ __all__ = [
     "SupplyAuditLog",
     "SupplyInventory",
     "SupplyRequest",
+    "SupplyStoreApplication",
     "SUPPLY_CATEGORIES",
     "INVITE_TYPES",
     "AUDIT_ACTIONS",

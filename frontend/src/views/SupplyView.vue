@@ -13,10 +13,11 @@ import type {
   SupplyMetrics,
   SupplyRequest,
   SupplyRequestStatus,
+  SupplyRole,
   SupplyStockStatus,
 } from '@/api/types'
-import { useAuthStore } from '@/stores/auth'
 import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
+import { switchSupplyDemo } from '@/utils/supplySession'
 import SupplyAuditPanel from './supply/SupplyAuditPanel.vue'
 import SupplyCommandOverviewPanel from './supply/SupplyCommandOverviewPanel.vue'
 import SupplyInviteManagerPanel from './supply/SupplyInviteManagerPanel.vue'
@@ -26,12 +27,12 @@ import SupplyStoreOverviewPanel from './supply/SupplyStoreOverviewPanel.vue'
 import SupplyStorePanel from './supply/SupplyStorePanel.vue'
 import SupplySupplierBindPanel from './supply/SupplySupplierBindPanel.vue'
 import SupplySupplierLogisticsPanel from './supply/SupplySupplierLogisticsPanel.vue'
+import SupplySupplierNetworkPanel from './supply/SupplySupplierNetworkPanel.vue'
 import SupplySupplierOrdersPanel from './supply/SupplySupplierOrdersPanel.vue'
 import SupplySupplierOverviewPanel from './supply/SupplySupplierOverviewPanel.vue'
 import SupplySupplierPanel from './supply/SupplySupplierPanel.vue'
 import SupplyTracePanel from './supply/SupplyTracePanel.vue'
 
-const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 const portal = useSupplyPortalStore()
@@ -46,6 +47,7 @@ const VIEWS: SupplyPortalView[] = [
   'supplier-fulfillment',
   'supplier-logistics',
   'supplier-bind',
+  'supplier-network',
   'command-invites',
   'command-network',
   'audit',
@@ -72,8 +74,23 @@ const pantryPrefillItems = computed(() =>
     .slice(0, 12),
 )
 
-const initialStore = Number(route.query.store)
-if (Number.isFinite(initialStore) && initialStore > 0) portal.setStore(initialStore)
+const ROLE_VIEWS: Record<'store' | 'supplier' | 'admin', SupplyPortalView[]> = {
+  store: ['overview', 'store', 'receipt', 'trace'],
+  supplier: ['overview', 'supplier', 'supplier-orders', 'supplier-fulfillment', 'supplier-logistics', 'supplier-network', 'supplier-bind', 'trace'],
+  admin: ['overview', 'command-invites', 'command-network', 'audit', 'binding'],
+}
+
+const sessionLoading = ref(true)
+const sessionReady = ref(false)
+const sessionError = ref('')
+
+function canAccess(view: SupplyPortalView): boolean {
+  return (ROLE_VIEWS[role.value] || []).includes(view)
+}
+
+function defaultViewForRole(): SupplyPortalView {
+  return 'overview'
+}
 
 const dashboard = ref<SupplyDashboard | null>(null)
 const loading = ref(true)
@@ -117,7 +134,7 @@ const EMPTY_METRICS: SupplyMetrics = {
   status_distribution: [
     { key: 'pending', label: '待接单', count: 0 },
     { key: 'accepted', label: '已接单', count: 0 },
-    { key: 'allocating', label: '备货中', count: 0 },
+    { key: 'allocating', label: '配货中', count: 0 },
     { key: 'shipped', label: '已发货', count: 0 },
     { key: 'received', label: '已签收', count: 0 },
   ],
@@ -215,7 +232,7 @@ const statusTabs = computed(() => [
   { key: 'all' as const, label: '全部', count: metrics.value.requests },
   { key: 'pending' as const, label: '待接单', count: metrics.value.pending },
   { key: 'accepted' as const, label: '已接单', count: metrics.value.accepted },
-  { key: 'allocating' as const, label: '备货中', count: metrics.value.allocating },
+  { key: 'allocating' as const, label: '配货中', count: metrics.value.allocating },
   { key: 'shipped' as const, label: '已发货', count: metrics.value.shipped },
   { key: 'received' as const, label: '已签收', count: metrics.value.received },
 ])
@@ -263,7 +280,9 @@ const exceptionRequests = computed(() =>
     .slice(0, 4),
 )
 
-const canReset = computed(() => auth.isDemoAccount || auth.user?.role === 'admin')
+const canReset = computed(
+  () => portal.role === 'admin' && portal.identity?.user.role === 'admin',
+)
 const roleActionHint = computed(() =>
   role.value === 'store' ? '提交要货后，由供货商确认配货并回传批次' : '优先处理加急单与缺货替代，再安排冷链发货',
 )
@@ -321,62 +340,15 @@ const detailTimeline = computed(() => {
   return steps
 })
 
-function ensureRoleForView(view: SupplyPortalView) {
-  // 带 store 参数的溯源链接明确属于超市端本店视角，刷新后不能回落到供货商端。
-  const storeTrace = view === 'trace' && Boolean(route.query.store)
-  if ((view === 'store' || view === 'receipt' || storeTrace) && role.value !== 'store') {
-    portal.setRole('store')
-  } else if (
-    (view === 'supplier' ||
-      view === 'supplier-orders' ||
-      view === 'supplier-fulfillment' ||
-      view === 'supplier-logistics' ||
-      view === 'supplier-bind') &&
-    role.value !== 'supplier'
-  ) {
-    portal.setRole('supplier')
-  } else if (
-    (view === 'command-invites' || view === 'command-network' || view === 'audit' || view === 'binding') &&
-    role.value !== 'admin'
-  ) {
-    portal.setRole('admin')
-  }
-}
-
-function ensureStoreForView() {
-  if (role.value !== 'store' || portal.storeId !== 'all') return
-  const firstStore = portal.storeOptions[0]?.id ?? dashboard.value?.scope?.store_id
-  if (firstStore) portal.setStore(firstStore)
-}
-
 function openView(view: SupplyPortalView) {
-  if (view === 'store' || view === 'receipt') {
-    portal.setRole('store')
-    if (portal.storeId === 'all') {
-      const firstStore = portal.storeOptions[0]?.id ?? dashboard.value?.scope?.store_id
-      if (firstStore) portal.setStore(firstStore)
-    }
-  } else if (
-    view === 'supplier' ||
-    view === 'supplier-orders' ||
-    view === 'supplier-fulfillment' ||
-    view === 'supplier-logistics' ||
-    view === 'supplier-bind'
-  ) {
-    portal.setRole('supplier')
-  } else if (view === 'binding' || view === 'command-invites' || view === 'command-network' || view === 'audit') {
-    portal.setRole('admin')
+  if (!canAccess(view)) {
+    ElMessage.warning('当前登录账号无权访问该端功能')
+    return
   }
   portal.setView(view)
-
-  const nextQuery: Record<string, string | string[]> = { ...route.query } as Record<
-    string,
-    string | string[]
-  >
+  const nextQuery = { ...route.query } as Record<string, string | string[]>
   nextQuery.view = view
-  if (role.value === 'store' && portal.storeId !== 'all') nextQuery.store = String(portal.storeId)
-  else delete nextQuery.store
-
+  delete nextQuery.store
   void router.replace({ name: 'supply', query: nextQuery })
   window.setTimeout(() => {
     if (view === 'overview') {
@@ -389,6 +361,7 @@ function openView(view: SupplyPortalView) {
       'supplier-orders': '#supply-supplier-orders',
       'supplier-fulfillment': '#supply-supplier-fulfillment',
       'supplier-logistics': '#supply-supplier-logistics',
+      'supplier-network': '#supply-supplier-network',
       'supplier-bind': '#supply-supplier-bind',
       'command-invites': '#supply-command-invites',
       'command-network': '#supply-command-network',
@@ -404,7 +377,6 @@ function openView(view: SupplyPortalView) {
 function onSupplierBound(result: SupplyJoinResult): void {
   const supplierId = result.supplier_id || result.collaboration?.supplier?.id || null
   if (supplierId) portal.supplierId = supplierId
-  portal.setRole('supplier')
   void load()
 }
 
@@ -426,14 +398,8 @@ async function load(options: { silent?: boolean } = {}) {
     if (sequence !== loadSequence) return
     dashboard.value = data
     portal.syncDashboard(data)
-    if (role.value === 'store') {
-      const scopedStoreId = data.scope?.store_id ?? data.stores[0]?.id
-      if (scopedStoreId && portal.storeId !== scopedStoreId) {
-        portal.setStore(scopedStoreId)
-      }
-    }
-    ensureStoreForView()
     syncSelected()
+    openRequestFromRoute()
   } catch (error) {
     if (sequence !== loadSequence) return
     loadError.value = errorMessage(error)
@@ -446,11 +412,45 @@ async function load(options: { silent?: boolean } = {}) {
   }
 }
 
+async function initSession() {
+  sessionLoading.value = true
+  sessionError.value = ''
+  try {
+    const session = await supplyApi.session()
+    portal.applyIdentity(session)
+    if (!canAccess(activeView.value)) {
+      portal.setView(defaultViewForRole())
+      const nextQuery = { ...route.query, view: defaultViewForRole() } as Record<string, string | string[]>
+      delete nextQuery.store
+      await router.replace({ name: 'supply', query: nextQuery })
+    }
+    sessionReady.value = true
+    await load()
+  } catch (error) {
+    sessionError.value = errorMessage(error)
+    portal.clearSession()
+  } finally {
+    sessionLoading.value = false
+  }
+}
+
 function syncSelected() {
   if (!selected.value) return
   const fresh = requests.value.find((item) => item.id === selected.value?.id)
   selected.value = fresh ?? null
   if (!fresh) detailOpen.value = false
+}
+
+function openRequestFromRoute() {
+  const requestId = Number(route.query.request)
+  if (!Number.isInteger(requestId) || requestId <= 0) return
+  const item = requests.value.find((entry) => entry.id === requestId)
+  if (!item) return
+  openDetail(item)
+  // request 只作为跨角色跳转的一次性定位参数，打开详情后从 URL 移除。
+  const nextQuery = { ...route.query }
+  delete nextQuery.request
+  void router.replace({ name: 'supply', query: nextQuery })
 }
 
 function errorMessage(error: unknown): string {
@@ -480,6 +480,32 @@ function openDetail(item: SupplyRequest) {
   selected.value = item
   detailOpen.value = true
   auditView('order', { object_id: item.id, object_no: item.request_no })
+}
+
+function openRequestById(id: number) {
+  const item = requests.value.find((entry) => entry.id === id)
+  if (item) openDetail(item)
+}
+
+const jumpingRole = ref<SupplyRole | ''>('')
+const canCrossRoleJump = computed(
+  () => Boolean(portal.identity?.demo_mode && portal.identity?.can_demo_switch),
+)
+
+async function jumpToRole(target: 'store' | 'supplier', item: SupplyRequest) {
+  if (jumpingRole.value || !canCrossRoleJump.value) return
+  jumpingRole.value = target
+  try {
+    // 只切换企业演示身份，订单状态保存在服务端，不在切换时重置。
+    await switchSupplyDemo(target, {
+      view: target === 'store' ? 'receipt' : 'supplier-orders',
+      requestId: item.id,
+      storeId: target === 'store' ? item.store_id : undefined,
+    })
+  } catch (error) {
+    jumpingRole.value = ''
+    ElMessage.error(errorMessage(error))
+  }
 }
 
 function filterByStore(storeId: number | 'all') {
@@ -805,19 +831,17 @@ watch(
   () => route.query.view,
   () => {
     portal.setView(activeView.value)
-    ensureRoleForView(activeView.value)
+    if (sessionReady.value && !canAccess(activeView.value)) {
+      void router.replace({ name: 'supply', query: { ...route.query, view: defaultViewForRole() } })
+    }
   },
   { immediate: true },
 )
 
-watch(role, () => {
-  ensureStoreForView()
-  void load()
-})
-
 watch(
   () => portal.storeId,
   (storeId) => {
+    if (!sessionReady.value) return
     void load()
     if (role.value === 'store' && storeId !== 'all') {
       auditView('store', { object_id: storeId })
@@ -842,9 +866,9 @@ watch(
 let pollTimer: number | undefined
 
 onMounted(() => {
-  void load()
+  void initSession()
   pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible' && !loading.value && !refreshing.value) {
+    if (sessionReady.value && document.visibilityState === 'visible' && !loading.value && !refreshing.value) {
       void load({ silent: true })
     }
   }, 12000)
@@ -857,6 +881,19 @@ onUnmounted(() => {
 
 <template>
   <div class="supply-page">
+    <div v-if="sessionLoading" class="session-gate">
+      <span class="session-spinner" />
+      <strong>正在校验登录账号身份…</strong>
+      <p>只加载该账号被授权端口的菜单与数据</p>
+    </div>
+
+    <div v-else-if="sessionError" class="session-gate session-gate-error">
+      <strong>当前账号无法进入企业版</strong>
+      <p>{{ sessionError }}</p>
+      <button type="button" @click="router.replace({ name: 'supply-login' })">返回企业版登录</button>
+    </div>
+
+    <template v-else>
     <SupplyStoreOverviewPanel
       v-if="activeView === 'overview' && role === 'store'"
       :dashboard="dashboard"
@@ -880,9 +917,10 @@ onUnmounted(() => {
       :loading="loading || refreshing"
       @navigate="openView"
       @refresh="load({ silent: true })"
+      @open-request="openRequestById"
     />
 
-    <template v-else-if="activeView === 'store'">
+    <template v-else-if="activeView === 'store' && role === 'store'">
       <div v-if="pantryPrefillItems.length" class="pantry-transfer-banner">
         <span class="transfer-icon"><el-icon><ShoppingCart /></el-icon></span>
         <div class="transfer-copy">
@@ -900,12 +938,11 @@ onUnmounted(() => {
         :store-id="portal.storeId === 'all' ? null : portal.storeId"
         :prefill-items="pantryPrefillItems"
         @refresh="load({ silent: true })"
-        @store-change="portal.setStore"
       />
     </template>
 
     <SupplyReceiptPanel
-      v-else-if="activeView === 'receipt'"
+      v-else-if="activeView === 'receipt' && role === 'store'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       :store-id="portal.storeId === 'all' ? null : portal.storeId"
@@ -913,7 +950,7 @@ onUnmounted(() => {
     />
 
     <SupplySupplierOverviewPanel
-      v-else-if="activeView === 'supplier'"
+      v-else-if="activeView === 'supplier' && role === 'supplier'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @navigate="openView"
@@ -921,14 +958,14 @@ onUnmounted(() => {
     />
 
     <SupplySupplierOrdersPanel
-      v-else-if="activeView === 'supplier-orders'"
+      v-else-if="activeView === 'supplier-orders' && role === 'supplier'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
     />
 
     <SupplySupplierPanel
-      v-else-if="activeView === 'supplier-fulfillment'"
+      v-else-if="activeView === 'supplier-fulfillment' && role === 'supplier'"
       id="supply-supplier-fulfillment"
       :dashboard="dashboard"
       :loading="loading || refreshing"
@@ -936,14 +973,22 @@ onUnmounted(() => {
     />
 
     <SupplySupplierLogisticsPanel
-      v-else-if="activeView === 'supplier-logistics'"
+      v-else-if="activeView === 'supplier-logistics' && role === 'supplier'"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplySupplierNetworkPanel
+      v-else-if="activeView === 'supplier-network' && role === 'supplier'"
+      id="supply-supplier-network"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
     />
 
     <SupplySupplierBindPanel
-      v-else-if="activeView === 'supplier-bind'"
+      v-else-if="activeView === 'supplier-bind' && role === 'supplier'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
@@ -951,28 +996,28 @@ onUnmounted(() => {
     />
 
     <SupplyInviteManagerPanel
-      v-else-if="activeView === 'command-invites'"
+      v-else-if="activeView === 'command-invites' && role === 'admin'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
     />
 
     <SupplyNetworkPanel
-      v-else-if="activeView === 'command-network' || activeView === 'binding'"
+      v-else-if="(activeView === 'command-network' || activeView === 'binding') && role === 'admin'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
     />
 
     <SupplyAuditPanel
-      v-else-if="activeView === 'audit'"
+      v-else-if="activeView === 'audit' && role === 'admin'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
     />
 
     <SupplyTracePanel
-      v-else
+      v-else-if="activeView === 'trace' && (role === 'store' || role === 'supplier')"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
@@ -1234,6 +1279,40 @@ onUnmounted(() => {
           <p>{{ selected.note }}</p>
         </section>
 
+        <section v-if="canCrossRoleJump" class="detail-role-jump">
+          <header>
+            <span class="section-kicker">ONE-CLICK HANDOFF</span>
+            <h4>换角色，继续这条业务链</h4>
+          </header>
+          <div class="jump-grid">
+            <button
+              v-if="role !== 'supplier'"
+              type="button"
+              :disabled="Boolean(jumpingRole)"
+              @click="jumpToRole('supplier', selected)"
+            >
+              <el-icon><Van /></el-icon>
+              <span>
+                <b>{{ jumpingRole === 'supplier' ? '正在切换…' : '以供货商视角处理' }}</b>
+                <small>{{ selected.supplier_name }} · 接单 / 备货 / 发货</small>
+              </span>
+            </button>
+            <button
+              v-if="role !== 'store'"
+              type="button"
+              :disabled="Boolean(jumpingRole)"
+              @click="jumpToRole('store', selected)"
+            >
+              <el-icon><Shop /></el-icon>
+              <span>
+                <b>{{ jumpingRole === 'store' ? '正在切换…' : '以门店视角签收' }}</b>
+                <small>{{ selected.store_name }} · 签收 / 溯源</small>
+              </span>
+            </button>
+          </div>
+          <p>只切换企业演示身份；订单状态、批次、库存与审计记录保持连续。</p>
+        </section>
+
         <footer class="detail-actions">
           <el-button plain @click="detailOpen = false">关闭</el-button>
           <el-button
@@ -1263,6 +1342,7 @@ onUnmounted(() => {
         </footer>
       </div>
     </el-drawer>
+    </template>
   </div>
 </template>
 
@@ -1279,6 +1359,59 @@ onUnmounted(() => {
   margin: 0 auto;
   padding: 0 2px 4px;
   color: var(--supply-ink);
+}
+
+.session-gate {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 72px 24px;
+  border: 1px solid var(--supply-line);
+  border-radius: 18px;
+  background: #fff;
+  text-align: center;
+}
+
+.session-gate strong {
+  color: #174b3a;
+  font-size: 16px;
+}
+
+.session-gate p {
+  margin: 0;
+  color: #71857a;
+  font-size: 11px;
+}
+
+.session-gate button {
+  margin-top: 8px;
+  padding: 9px 15px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: #176d52;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.session-gate-error {
+  border-color: #eed7cd;
+  background: #fffaf7;
+}
+
+.session-spinner {
+  width: 26px;
+  height: 26px;
+  border: 3px solid #d9ece2;
+  border-top-color: #23845f;
+  border-radius: 50%;
+  animation: session-spin 0.8s linear infinite;
+}
+
+@keyframes session-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .supply-hero {
@@ -3235,6 +3368,84 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 
+.detail-role-jump {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid #cfeade;
+  border-radius: 13px;
+  background: linear-gradient(135deg, #f3fbf7, #eaf7f1);
+}
+
+.detail-role-jump header h4 {
+  margin: 2px 0 0;
+  color: #143f34;
+  font-size: 14px;
+}
+
+.jump-grid {
+  display: grid;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.jump-grid button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid #d7ece2;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #155445;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+.jump-grid button:hover:not(:disabled) {
+  border-color: #77c9ad;
+  transform: translateY(-1px);
+}
+
+.jump-grid button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.jump-grid button .el-icon {
+  flex: 0 0 auto;
+  color: #0f7b6c;
+  font-size: 17px;
+}
+
+.jump-grid button span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.jump-grid button b {
+  color: #143f34;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.jump-grid button small {
+  overflow: hidden;
+  color: #668077;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-role-jump > p {
+  margin: 8px 0 0;
+  color: #6b8379;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
 .detail-actions {
   display: flex;
   justify-content: flex-end;
@@ -3537,3 +3748,4 @@ onUnmounted(() => {
   }
 }
 </style>
+

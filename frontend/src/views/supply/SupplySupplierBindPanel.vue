@@ -67,7 +67,7 @@ function fillDemoCode(): void {
       <span class="kicker">NETWORK ACCESS · 独立供货商入口</span>
       <h2>绑定供货网络</h2>
       <p>
-        输入指挥台生成的 SUP 邀请码，进入只属于该网络的独立工作台；门店邀请码 ST-XXXX 不能在此使用。
+        新注册供货商会自动创建自己的网络并成为 Owner，通常无需此页；旧账号可输入平台 / 总部签发的 SUP 邀请码进入独立网络工作台，门店邀请码 ST-XXXX 不能在此使用。
       </p>
     </header>
 
@@ -131,9 +131,9 @@ function fillDemoCode(): void {
       <aside class="guide-card">
         <h3>供货商接入流程</h3>
         <ol>
-          <li><b>指挥台生成</b><span>选择供货网络，生成 SUP-XXXX 供货商邀请码</span></li>
-          <li><b>供货商绑定</b><span>输入 SUP 码，进入独立工作台</span></li>
-          <li><b>门店绑定</b><span>门店使用 ST-XXXX 加入该供货网络</span></li>
+          <li><b>自助注册</b><span>注册供货商账号，自动成为自己网络的 Owner</span></li>
+          <li><b>已有网络</b><span>旧账号可输入平台 / 总部签发的 SUP 码加入网络</span></li>
+          <li><b>门店协同</b><span>你生成 ST 码，或审批门店的 SUP / 搜索申请</span></li>
           <li><b>接单履约</b><span>接单 → 备货 → 填写物流发货 → 门店签收</span></li>
         </ol>
         <div class="guide-note">

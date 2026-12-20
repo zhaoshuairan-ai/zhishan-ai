@@ -45,8 +45,13 @@ AUDIT_ACTIONS = {
     "create_invite": "生成邀请码",
     "refresh_invite": "刷新邀请码",
     "revoke_invite": "作废邀请码",
+    "register_enterprise": "注册企业账号",
     "join_store": "绑定门店",
     "join_supplier": "绑定供货网络",
+    "apply_store_binding": "申请门店绑定",
+    "approve_store_binding": "同意门店绑定",
+    "reject_store_binding": "拒绝门店绑定",
+    "cancel_store_binding": "撤销门店绑定申请",
     "unbind_store": "移除门店绑定",
     "create_request": "提交要货",
     "update_request": "修改要货",
@@ -56,6 +61,7 @@ AUDIT_ACTIONS = {
     "ship_request": "发货",
     "receive_request": "门店签收",
     "update_inventory": "修改库存效期",
+    "forbidden": "越权拦截",
     "reset_demo": "重置演示数据",
 }
 
@@ -103,6 +109,8 @@ class SupplySupplier(db.Model):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
+    # 乡镇直连模式：注册供货商账号即该网络 Owner；历史演示网络允许为空（兼容旧库）。
+    owner_user_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
     invite_code: Mapped[str] = mapped_column(String(20), nullable=False, unique=True, index=True)
     invite_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     contact_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
@@ -129,6 +137,7 @@ class SupplySupplier(db.Model):
             "id": self.id,
             "name": self.name,
             "network_name": self.name,
+            "owner_user_id": self.owner_user_id,
             "invite_code": self.invite_code,
             "invite_expires_at": _iso(self.invite_expires_at),
             "invite_valid": self.invite_valid,
@@ -362,6 +371,74 @@ class Store(db.Model):
             "urgent_requests": urgent_requests,
             "received_today": received_today,
             "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+
+class SupplyStoreApplication(db.Model):
+    """门店 → 供货网络的直连申请；由供货商 Owner 审批，无需指挥台。
+
+    ST 邀请码走即时绑定，不生成申请；SUP 邀请码或搜索供货商时生成申请，
+    供货商同意后才写 stores.supplier_id，避免未经同意的单方面绑定。
+    """
+
+    __tablename__ = "supply_store_applications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    store_id: Mapped[int] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    supplier_id: Mapped[int] = mapped_column(
+        ForeignKey("supply_suppliers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invite_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supply_invites.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    message: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    review_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    applied_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    store = relationship("Store", lazy="joined")
+    supplier = relationship("SupplySupplier", lazy="joined")
+    invite = relationship("SupplyInvite", lazy="joined")
+
+    @property
+    def status_label(self) -> str:
+        return {
+            "pending": "待供货商确认",
+            "approved": "已同意",
+            "rejected": "已拒绝",
+            "cancelled": "已撤销",
+        }.get(self.status, self.status)
+
+    def to_public(self) -> dict:
+        store = self.store
+        supplier = self.supplier
+        return {
+            "id": self.id,
+            "store_id": self.store_id,
+            "store_name": store.name if store else "",
+            "store_code": store.code if store else "",
+            "store_address": store.address if store else "",
+            "store_manager": store.manager if store else "",
+            "store_phone": store.phone if store else "",
+            "supplier_id": self.supplier_id,
+            "supplier_name": supplier.name if supplier else "",
+            "invite_id": self.invite_id,
+            "invite_code": self.invite.code if self.invite else "",
+            "status": self.status,
+            "status_label": self.status_label,
+            "message": self.message,
+            "review_note": self.review_note,
+            "applied_by_user_id": self.applied_by_user_id,
+            "reviewed_by_user_id": self.reviewed_by_user_id,
+            "created_at": _iso(self.created_at),
+            "reviewed_at": _iso(self.reviewed_at),
             "updated_at": _iso(self.updated_at),
         }
 

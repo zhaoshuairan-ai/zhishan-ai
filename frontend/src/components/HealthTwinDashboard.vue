@@ -147,7 +147,15 @@ const scoreRingStyle = computed(() => ({
   background: `conic-gradient(${scoreColor.value} 0 ${model.value.score}%, rgba(125, 211, 252, 0.1) ${model.value.score}% 100%)`,
 }))
 
+const hasNoConstraints = computed(
+  () =>
+    !model.value.conditionLabels.length &&
+    !model.value.goalLabels.length &&
+    !model.value.allergyNames.length,
+)
+
 const scoreBadge = computed(() => {
+  if (hasNoConstraints.value) return '均衡状态'
   if (model.value.score >= 85) return '优秀'
   if (model.value.score >= 75) return '良好'
   if (model.value.score >= 60) return '中等'
@@ -472,7 +480,8 @@ defineExpose({
             </div>
             <div class="score-copy">
               <span class="score-badge" :class="`tone-${model.scoreTone}`">{{ scoreBadge }}</span>
-              <p>{{ model.conditionLabels.length }} 项健康约束 · {{ model.goalLabels.length }} 项饮食目标</p>
+              <p v-if="hasNoConstraints">均衡膳食基线 · 尚未建立健康约束</p>
+              <p v-else>{{ model.conditionLabels.length }} 项健康约束 · {{ model.goalLabels.length }} 项饮食目标</p>
               <small>动态膳食评分 · 非临床诊断</small>
             </div>
           </div>

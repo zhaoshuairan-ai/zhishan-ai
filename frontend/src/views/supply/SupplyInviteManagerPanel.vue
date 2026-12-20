@@ -180,7 +180,10 @@ onMounted(loadInvites)
       <div>
         <span class="kicker">INVITE CONTROL · 双邀请码独立管理</span>
         <h2>门店 / 供货商双邀请码</h2>
-        <p>ST-XXXX 只绑定门店，SUP-XXXX 只绑定供货网络；类型混用由后端直接拒绝并写入审计。</p>
+        <p>
+          这里是可选总部 / 连锁模式：供货商 Owner 也可在自己的「门店协同」生成 ST；
+          SUP 由平台 / 总部签发。ST 只绑定门店，SUP 只绑定供货网络，类型混用会被后端拒绝并写审计。
+        </p>
       </div>
       <div class="head-actions">
         <el-button :loading="loadingInvites" @click="loadInvites">

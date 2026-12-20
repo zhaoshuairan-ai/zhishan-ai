@@ -46,8 +46,14 @@ import type {
   SupplyInviteList,
   SupplyInvitePayload,
   SupplyJoinResult,
+  SupplyLoginPayload,
+  SupplyLoginResult,
+  SupplyRegisterPayload,
   SupplyRequest,
+  SupplyStoreApplication,
+  SupplySupplierSearchItem,
   SupplyScopeParams,
+  SupplySession,
   SupplyShipPayload,
   SupplyUpdateRequestPayload,
   UploadResult,
@@ -326,6 +332,68 @@ function supplyScopeQuery(scope?: SupplyScopeParams): string {
 }
 
 export const supplyApi = {
+  session: () => api.get<SupplySession>('/supply/session'),
+  authConfig: () => api.get<{ demo_mode: boolean; portals: { key: string; label: string }[] }>('/supply/auth/config'),
+  login: (payload: SupplyLoginPayload) => api.post<SupplyLoginResult>('/supply/auth/login', payload),
+  registerEnterprise: (payload: SupplyRegisterPayload) =>
+    api.post<SupplyLoginResult>('/supply/auth/register', payload),
+  searchSuppliers: (keyword: string) =>
+    api.get<{ items: SupplySupplierSearchItem[] }>('/supply/suppliers/search', {
+      keyword,
+    }),
+  applyStoreBinding: (
+    payload: { invite_code?: string; supplier_id?: number; message?: string },
+    scope?: SupplyScopeParams,
+  ) =>
+    api.post<{
+      already_pending: boolean
+      application: SupplyStoreApplication
+      collaboration: SupplyCollaborationPayload
+      message: string
+    }>(`/supply/collaboration/store/apply${supplyScopeQuery(scope)}`, payload),
+  cancelStoreApplication: (scope?: SupplyScopeParams) =>
+    api.post<{
+      application: SupplyStoreApplication
+      collaboration: SupplyCollaborationPayload
+      message: string
+    }>(`/supply/collaboration/store/application/cancel${supplyScopeQuery(scope)}`, {}),
+  storeApplications: (
+    params: { status?: string } = {},
+    scope?: SupplyScopeParams,
+  ) =>
+    api.get<{
+      items: SupplyStoreApplication[]
+      pending_count: number
+      summary: { total: number; pending: number; approved: number; rejected: number }
+    }>('/supply/store-applications', {
+      ...supplyScopeParams(scope),
+      ...Object.fromEntries(Object.entries(params).filter(([, value]) => value)),
+    }),
+  approveStoreApplication: (applicationId: number, reviewNote = '', scope?: SupplyScopeParams) =>
+    api.post<{
+      application: SupplyStoreApplication
+      collaboration: SupplyCollaborationPayload
+      message: string
+    }>(`/supply/store-applications/${applicationId}/approve${supplyScopeQuery(scope)}`, {
+      review_note: reviewNote,
+    }),
+  rejectStoreApplication: (applicationId: number, reviewNote = '', scope?: SupplyScopeParams) =>
+    api.post<{
+      application: SupplyStoreApplication
+      collaboration: SupplyCollaborationPayload
+      message: string
+    }>(`/supply/store-applications/${applicationId}/reject${supplyScopeQuery(scope)}`, {
+      review_note: reviewNote,
+    }),
+  logout: () => api.post<{ logged_out: boolean }>('/auth/logout', {}),
+  demoSession: (
+    portal: 'store' | 'supplier' | 'admin',
+    options?: { store_id?: number },
+  ) =>
+    api.post<SupplyLoginResult>('/supply/auth/demo-session', {
+      portal,
+      ...(options?.store_id ? { store_id: options.store_id } : {}),
+    }),
   dashboard: (scope?: SupplyScopeParams) =>
     api.get<SupplyDashboard>('/supply/dashboard', supplyScopeParams(scope)),
   aiInsights: (scope?: SupplyScopeParams) =>

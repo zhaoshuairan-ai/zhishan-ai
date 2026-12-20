@@ -59,7 +59,7 @@ const filterCards = computed(() =>
 const statusLabel: Record<SupplyRequestStatus, string> = {
   pending: '待接单',
   accepted: '已接单',
-  allocating: '备货中',
+  allocating: '配货中',
   shipped: '已发货',
   received: '已签收',
 }

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, ref } from 'vue'
 import type {
   SupplyDashboard,
@@ -128,7 +128,7 @@ function mergeRefs(target: SupplyKnowledgeRef[], refs?: SupplyKnowledgeRef[]): v
 
 function statusLabelFor(status: SupplyRequestStatus | 'inventory'): string {
   if (status === 'inventory') return '在库待发'
-  return { pending: '待接单', accepted: '已接单', allocating: '备货中', shipped: '已发货', received: '已签收' }[status]
+  return { pending: '待接单', accepted: '已接单', allocating: '配货中', shipped: '已发货', received: '已签收' }[status]
 }
 
 function statusFor(batch: TraceBatch): SupplyRequestStatus | 'inventory' {
@@ -743,7 +743,7 @@ function consultContext(batch: TraceBatch | null): string {
 .trace-hero p {
   max-width: 700px;
   margin: 0;
-  color: rgba(221, 249, 234, 0.64);
+  color: rgba(237, 255, 246, 0.92);
   font-size: 11px;
   line-height: 1.7;
 }
@@ -754,7 +754,7 @@ function consultContext(batch: TraceBatch | null): string {
   flex-wrap: wrap;
   gap: 8px 17px;
   margin-top: 15px;
-  color: rgba(204, 241, 222, 0.58);
+  color: rgba(223, 252, 236, 0.88);
   font-size: 10px;
 }
 
@@ -787,7 +787,7 @@ function consultContext(batch: TraceBatch | null): string {
 
 .trace-hero-side p {
   margin: 8px 0 10px;
-  color: rgba(208, 243, 226, 0.52);
+  color: rgba(226, 250, 238, 0.84);
   font-size: 9px;
   line-height: 1.65;
 }
@@ -1374,3 +1374,7 @@ function consultContext(batch: TraceBatch | null): string {
   }
 }
 </style>
+
+
+
+

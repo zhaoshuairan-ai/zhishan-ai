@@ -17,6 +17,9 @@ export interface User {
   is_active: boolean
   is_demo: boolean
   role: 'admin' | 'user'
+  supply_role?: 'store' | 'supplier' | null
+  store_id?: number | null
+  supplier_id?: number | null
   created_at: string
 }
 
@@ -1141,11 +1144,47 @@ export interface SupplyInvite {
   updated_at: string | null
 }
 
+export interface SupplyStoreApplication {
+  id: number
+  store_id: number
+  store_name: string
+  store_code: string
+  store_address: string
+  store_manager: string
+  store_phone: string
+  supplier_id: number
+  supplier_name: string
+  invite_id: number | null
+  invite_code: string
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  status_label: string
+  message: string
+  review_note: string
+  applied_by_user_id: number | null
+  reviewed_by_user_id: number | null
+  created_at: string | null
+  reviewed_at: string | null
+  updated_at: string | null
+}
+
+export interface SupplySupplierSearchItem {
+  id: number
+  name: string
+  contact_name: string
+  phone: string
+  address: string
+  status: string
+  bound_store_count: number
+}
+
 export interface SupplySupplierCollaboration {
   id: number
   name: string
   network_name: string
   network_bound?: boolean
+  owner_user_id?: number | null
+  is_owner?: boolean
+  pending_application_count?: number
   invite_code: string
   invite_expires_at: string | null
   invite_valid: boolean
@@ -1179,6 +1218,8 @@ export interface SupplyStoreCollaboration {
     phone: string
     address: string
   } | null
+  application?: SupplyStoreApplication | null
+  pending_application?: SupplyStoreApplication | null
   permission_note: string
 }
 
@@ -1212,6 +1253,50 @@ export interface SupplyScopeParams {
   role: SupplyRole
   store_id?: number | 'all' | null
   supplier_id?: number | null
+}
+
+export interface SupplySession {
+  role: SupplyRole
+  role_label: string
+  portal: SupplyRole
+  account_name: string
+  username: string
+  user: User
+  store: SupplyStore | null
+  supplier: SupplySupplierCollaboration | null
+  store_id: number | null
+  store_name: string
+  supplier_id: number | null
+  supplier_name: string
+  network_name: string
+  bound_store_count: number
+  is_bound: boolean
+  is_network_owner?: boolean
+  can_demo_switch: boolean
+  demo_mode: boolean
+  permission_note: string
+}
+
+export interface SupplyLoginPayload {
+  portal: SupplyRole
+  username: string
+  password: string
+  invite_code?: string
+}
+
+export interface SupplyRegisterPayload {
+  portal: 'store' | 'supplier'
+  username: string
+  password: string
+  company_name: string
+  contact_name: string
+  phone: string
+  address?: string
+  display_name?: string
+}
+
+export interface SupplyLoginResult extends AuthResult {
+  session: SupplySession
 }
 
 export interface SupplyKnowledgeRef {

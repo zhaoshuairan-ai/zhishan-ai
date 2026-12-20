@@ -13,9 +13,9 @@ import { ElMessage } from 'element-plus'
 import { dishApi, knowledgeApi, pantryApi } from '@/api'
 import { ApiError } from '@/api/client'
 import type { DishInfo, HealthProfile, KnowledgeEntry } from '@/api/types'
-import { formatDate } from '@/utils/format'
 import { useDietLog } from '@/composables/useDietLog'
 import { useBreakpoint } from '@/composables/useBreakpoint'
+import KnowledgeDetailDrawer from '@/components/KnowledgeDetailDrawer.vue'
 import KnowledgeGalaxy2D from '@/components/KnowledgeGalaxy2D.vue'
 import TraceChain from '@/components/TraceChain.vue'
 
@@ -420,9 +420,17 @@ function cardSummary(item: HubItem): string {
       '营养数据按常见做法估算，点击 AI 营养拆解可按你的健康画像细化。',
     )
   }
+  const fallback =
+    item.entry.category === 'ingredient'
+      ? '常见配料资料，具体营养、适用场景与致敏提示见详情。'
+      : item.entry.category === 'additive'
+        ? '食品添加剂条目，使用范围与限量要求见详情。'
+        : item.entry.category === 'label_rule'
+          ? '标签与核查规则资料，适用边界以标准原文为准。'
+          : '已通过来源核验，点击详情查看完整解释与来源。'
   return firstSentence(
     item.entry.summary || item.description,
-    '已通过来源核验，点击 AI 解读获取更通俗的饮食建议。',
+    fallback,
   )
 }
 
@@ -470,6 +478,18 @@ function cardKeywords(item: HubItem): string[] {
       return true
     })
     .slice(0, 3)
+}
+
+/**
+ * 知识卡片的标签行必须始终有内容：有关键词用关键词，没有时回退到
+ * 分类 / 来源 / 核验状态，避免白砂糖、植物油一类条目出现“有的有标签、
+ * 有的整块留白”的不整齐观感。
+ */
+function cardDisplayTags(item: HubItem): string[] {
+  const keywords = cardKeywords(item)
+  if (keywords.length) return keywords
+  if (item.type === 'dish') return []
+  return [itemCategoryShort(item), cardSourceBadge(item), '来源已核验'].slice(0, 3)
 }
 
 function cardSourceType(item: HubItem): string {
@@ -1413,6 +1433,7 @@ function openEntry(id: number, event?: Event) {
   detailLoading.value = true
 
   const found = findKnowledgeItem(id)
+  if (current.value?.id !== id) related.value = []
   current.value = found?.entry || null
 
   knowledgeApi
@@ -1489,6 +1510,43 @@ function addDishToToday() {
   ElMessage.success(
     `已加入今日饮食：${dishCurrent.value.dish_name} · ${entry.calories} 大卡`,
   )
+}
+
+async function addAvoidForCurrent(label: string) {
+  const keyword = String(label || current.value?.title || '').trim()
+  if (!keyword) return
+
+  try {
+    const profile = healthProfile.value || (await pantryApi.profile())
+    const allergies = [...(profile.allergies || [])]
+    const added = !allergies.includes(keyword)
+    if (added) allergies.push(keyword)
+    const result = await pantryApi.saveProfile({
+      conditions: profile.conditions || [],
+      goals: profile.goals || [],
+      allergies,
+      notes: profile.notes || '',
+    })
+    healthProfile.value = result.profile
+    ElMessage.success(
+      added
+        ? `已把「${keyword}」加入我的忌口，后续 AI 建议会优先避开`
+        : `「${keyword}」已在你的忌口中`,
+    )
+  } catch (error) {
+    ElMessage.error(
+      error instanceof ApiError ? error.message : '忌口保存失败，请登录后重试',
+    )
+  }
+}
+
+function detectIngredients() {
+  drawerVisible.value = false
+  void router.push('/analyze')
+}
+
+function openRelatedEntry(id: number) {
+  openEntry(id)
 }
 </script>
 
@@ -1747,8 +1805,8 @@ function addDishToToday() {
               <p class="kp-kb-summary">{{ cardSummary(item) }}</p>
 
               <template v-if="item.type !== 'dish'">
-                <div v-if="cardKeywords(item).length" class="kp-kb-keywords">
-                  <span v-for="keyword in cardKeywords(item)" :key="keyword">
+                <div class="kp-kb-keywords">
+                  <span v-for="keyword in cardDisplayTags(item)" :key="keyword">
                     #{{ keyword }}
                   </span>
                 </div>
@@ -1837,90 +1895,18 @@ function addDishToToday() {
       营养数值按常见做法估算，不构成医学或合规判定依据。
     </p>
 
-    <el-drawer
-      v-model="drawerVisible"
-      :title="current?.title || '添加剂详情'"
-      :size="'min(560px, 92vw)'"
-      direction="rtl"
+    <KnowledgeDetailDrawer
+      v-model:visible="drawerVisible"
+      :entry="current"
+      :related="related"
+      :loading="detailLoading"
+      :profile-text="knowledgeProfileText"
       @closed="closeDrawer"
-    >
-      <div v-if="current" class="flex flex-col gap-4 px-1 pb-4">
-        <div class="flex flex-wrap gap-2">
-          <span class="rounded-full bg-white border border-gray-200 px-2.5 py-1 text-[11px] text-gray-600">成分风险筛查</span>
-          <span class="rounded-full bg-white border border-gray-200 px-2.5 py-1 text-[11px] text-gray-600">国标溯源</span>
-          <span class="rounded-full bg-white border border-gray-200 px-2.5 py-1 text-[11px] text-gray-500">版本 {{ current.version }}</span>
-        </div>
-
-        <TraceChain
-          :source="current.source_name"
-          :source-type="current.source_type_label"
-          :title="current.title"
-          :category-label="current.category_label"
-          :version="current.version"
-          :ai-text="current.summary"
-          :profile-text="knowledgeProfileText"
-        />
-
-        <p class="rounded-lg bg-white border border-gray-200 px-4 py-3 text-sm leading-7 text-gray-700">
-          {{ current.summary }}
-        </p>
-
-        <div class="space-y-2 text-sm leading-7 text-gray-600">
-          <template v-for="(paragraph, index) in (current.content || '').split('\n')" :key="index">
-            <p v-if="paragraph.trim()">{{ paragraph }}</p>
-          </template>
-        </div>
-
-        <div v-if="current.usage_note" class="rounded-lg border border-solid border-gray-200 bg-white p-4">
-          <div class="text-sm font-semibold text-gray-800">怎么理解这条信息</div>
-          <p class="mt-1 text-sm leading-7 text-gray-600">{{ current.usage_note }}</p>
-        </div>
-
-        <div class="rounded-lg border border-solid border-gray-200 bg-white p-4 text-xs text-gray-500">
-          <div class="flex justify-between gap-3 py-1">
-            <span class="text-gray-400">来源</span>
-            <span class="text-right text-gray-700">{{ current.source_name }}</span>
-          </div>
-          <div class="flex justify-between gap-3 py-1">
-            <span class="text-gray-400">来源类型</span>
-            <span class="text-right text-gray-700">{{ current.source_type_label }}</span>
-          </div>
-          <div class="flex justify-between gap-3 py-1">
-            <span class="text-gray-400">更新时间</span>
-            <span class="text-right text-gray-700">{{ formatDate(current.updated_at, true) }}</span>
-          </div>
-          <a
-            v-if="current.source_url"
-            :href="current.source_url"
-            target="_blank"
-            rel="noopener"
-            class="mt-2 inline-flex text-gray-700 hover:underline"
-          >
-            打开官方查询入口 →
-          </a>
-        </div>
-
-        <div v-if="related.length">
-          <div class="mb-2 text-sm font-semibold text-gray-700">相关条目</div>
-          <div class="flex flex-wrap gap-2">
-            <button
-              v-for="item in related"
-              :key="item.id"
-              type="button"
-              class="rounded-full border border-solid border-gray-200 bg-white px-3 py-1 text-xs text-gray-600 hover:border-gray-300 hover:text-gray-800"
-              @click="openEntry(item.id, $event)"
-            >
-              {{ item.title }}
-            </button>
-          </div>
-        </div>
-
-        <p class="text-xs leading-6 text-gray-400">
-          本条目为概述性内容，未收录标准原文；涉及法规判定请以官方发布文本为准。
-        </p>
-      </div>
-      <div v-else-if="detailLoading" class="mx-4 my-4 h-48 animate-pulse rounded-xl bg-gray-100" />
-    </el-drawer>
+      @ask="askNutritionist"
+      @add-avoid="addAvoidForCurrent"
+      @detect="detectIngredients"
+      @open-related="openRelatedEntry"
+    />
 
     <el-drawer
       v-model="dishDrawerVisible"
@@ -2924,10 +2910,6 @@ function addDishToToday() {
   font-size: 9px;
   line-height: 1.9;
   text-align: center;
-}
-
-.knowledge-page :deep(.el-drawer__body) {
-  padding-top: 4px;
 }
 
 /* ===== AI 营养拆解抽屉 ===== */
@@ -4185,6 +4167,7 @@ function addDishToToday() {
 .kp-collection-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: 14px;
   align-items: stretch;
 }
@@ -4197,8 +4180,9 @@ function addDishToToday() {
   position: relative;
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-width: 0;
-  min-height: 322px;
+  min-height: 318px;
   padding: 14px 15px 13px;
   overflow: hidden;
   border: 1px solid rgba(211, 230, 220, 0.9);
@@ -4475,8 +4459,9 @@ function addDishToToday() {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 20px;
-  margin: 0 0 5px;
+  min-height: 22px;
+  margin: 0 0 7px;
+  padding: 0 1px;
   overflow: hidden;
 }
 
@@ -4484,11 +4469,12 @@ function addDishToToday() {
   max-width: 33%;
   overflow: hidden;
   padding: 2px 6px;
-  border-radius: 5px;
-  background: #f1f8f4;
-  color: #6d897b;
+  border: 1px solid rgba(222, 238, 229, 0.86);
+  border-radius: 6px;
+  background: #f3faf6;
+  color: #678477;
   font-size: 8.5px;
-  font-weight: 600;
+  font-weight: 620;
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4499,8 +4485,10 @@ function addDishToToday() {
   align-items: center;
   justify-content: space-between;
   gap: 7px;
-  min-height: 16px;
-  margin: 0 0 7px;
+  min-height: 18px;
+  margin: 0 0 9px;
+  padding: 5px 1px 1px;
+  border-top: 1px dashed #edf4f0;
   color: #9aada2;
   font-size: 8px;
   line-height: 1.45;
@@ -4529,8 +4517,9 @@ function addDishToToday() {
 .kp-kb-foot {
   display: flex;
   align-items: flex-end;
+  justify-content: flex-start;
   margin-top: auto;
-  padding-top: 9px;
+  padding-top: 10px;
   border-top: 1px solid #edf4f0;
 }
 
@@ -4539,27 +4528,34 @@ function addDishToToday() {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  width: 100%;
-  height: 36px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 9px;
-  background: #1f6d56;
-  color: #ffffff;
-  font-size: 10.5px;
-  font-weight: 750;
+  width: auto;
+  min-width: 112px;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid #cfe7db;
+  border-radius: 8px;
+  background: #f1faf5;
+  color: #206b53;
+  font-size: 10px;
+  font-weight: 720;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.18s ease, transform 0.18s ease;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
 }
 
 .kp-kb-action span {
-  font-size: 12px;
+  font-size: 11px;
   transition: transform 0.18s ease;
 }
 
 .kp-kb-action:hover {
-  background: #195b49;
+  border-color: #aed8c6;
+  background: #e4f5ec;
+  color: #155b46;
 }
 
 .kp-kb-action:hover span {
@@ -4843,7 +4839,7 @@ function addDishToToday() {
   }
 
   .kp-kb-action {
-    height: 35px;
+    height: 30px;
   }
 
   .kp-overview-foot {

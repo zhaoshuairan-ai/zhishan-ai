@@ -112,6 +112,9 @@ class Config:
     SEED_DEMO_ACCOUNT = _as_bool(os.getenv("SEED_DEMO_ACCOUNT"), True)
     DEMO_USERNAME = _env("DEMO_USERNAME", "demo")
     DEMO_PASSWORD = _env("DEMO_PASSWORD", "demo123456")
+    # 评委快速演示：仅在专用弹窗中通过 /api/supply/auth/demo-session 切换角色会话。
+    # 正式部署请设置 SUPPLY_DEMO_MODE=0，此时只允许账号密码 + 邀请码隔离。
+    SUPPLY_DEMO_MODE = _as_bool(os.getenv("SUPPLY_DEMO_MODE"), True)
 
     # ---------- OCR ----------
     # auto: 有本地 OCR 引擎用本地；否则有视觉模型用视觉模型；再否则 demo

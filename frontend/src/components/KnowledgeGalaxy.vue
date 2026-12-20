@@ -348,8 +348,10 @@ const cameraGoal = homeCamera.clone()
 const targetGoal = homeTarget.clone()
 // 星云在画布中占“可用区域”的目标比例。可用区域先扣掉标签安全边距，
 // 再以节点真实投影包围盒（而不是 AABB 球的直径）来适配，避免星云只占中间一小团。
-const FIT_TARGET_FILL = 0.64
-const FIT_PADDING = 28
+// 国赛视觉口径：星云在扣除标签安全边距后的可用区域中占 60%～70%。
+// 0.73 比旧版 0.64 约拉近 15%，同时保留外圈来源标签的呼吸空间。
+const FIT_TARGET_FILL = 0.73
+const FIT_PADDING = 22
 const FIT_MIN_DISTANCE = 3.4
 const FIT_MAX_DISTANCE = 300
 let fitSamples: any[] = []
@@ -1286,7 +1288,7 @@ function projectFitBox(target: any, direction: any, distance: number, width: num
 /**
  * 用真实投影包围盒求适配距离。目标不是“球体直径刚好顶满”，而是让
  * 星云（节点 + 外圈轨道 + 标签锚点）在扣掉标签安全边距后的区域里
- * 占 55%～70%，所以迭代求一个稳定的距离，而不是固定默认距离。
+ * 占 60%～70%，所以迭代求一个稳定的距离，而不是固定默认距离。
  */
 function fitDistanceFor(target: any, direction: any) {
   if (!camera || !host.value) return null

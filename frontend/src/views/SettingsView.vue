@@ -631,6 +631,14 @@ onMounted(async () => {
 
   }
 
+  if (route.query.account === '1') {
+
+    accountOpen.value = true
+
+    router.replace({ name: 'settings' })
+
+  }
+
 })
 
 </script>

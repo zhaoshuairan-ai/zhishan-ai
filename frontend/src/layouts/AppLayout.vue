@@ -19,6 +19,8 @@ import PantryReminder from '@/components/PantryReminder.vue'
 
 import GlobalAiLauncher from '@/components/GlobalAiLauncher.vue'
 
+import SupplyAccessPanel from '@/components/SupplyAccessPanel.vue'
+
 
 
 const route = useRoute()
@@ -47,6 +49,7 @@ const { width } = useBreakpoint()
 
 
 const drawerOpen = ref(false)
+const supplyAccessOpen = ref(false)
 const demoResetting = ref(false)
 
 const canUseDemoMode = computed(
@@ -120,7 +123,20 @@ const mobileCanGoBack = computed(() => {
 
 const isDesktop = computed(() => width.value >= 768)
 
-const userLabel = computed(() => auth.user?.display_name || auth.user?.username || '未登录')
+const userLabel = computed(() => auth.user?.display_name?.trim() || auth.user?.username || '未登录')
+
+const isNewUser = computed(
+  () =>
+    Boolean(auth.user) &&
+    !auth.user?.is_demo &&
+    (!auth.user?.display_name?.trim() || auth.user?.display_name?.trim() === auth.user?.username),
+)
+
+const userRoleLabel = computed(() => {
+  if (!auth.user) return '未登录'
+  if (auth.user.is_demo) return '演示账号'
+  return isNewUser.value ? '普通账号 · 昵称待完善' : '普通账号'
+})
 
 const avatarText = computed(() => userLabel.value.slice(0, 1).toUpperCase())
 
@@ -186,7 +202,13 @@ function enterSupplyPortal() {
     /* ignore */
   }
   drawerOpen.value = false
-  router.push({ name: 'supply', query: { view: 'overview', from } })
+  // 不整页跳转登录页：先弹出 520px 企业版角色速选浮窗。
+  supplyAccessOpen.value = true
+}
+
+function openAccountSettings() {
+  drawerOpen.value = false
+  void router.replace({ name: 'settings', query: { ...route.query, account: '1' } })
 }
 
 
@@ -309,9 +331,9 @@ async function handleInstall() {
         <span class="enterprise-entry-copy">
           <span class="enterprise-entry-title">
             进入企业版 · 智膳云供
-            <em>B端 · 企业版</em>
+            <em>B端</em>
           </span>
-          <small>面向门店与供货商的食材要货、配货协同与批次溯源工作台</small>
+          <small>门店要货 · 供货配货 · 批次溯源</small>
         </span>
         <el-icon class="enterprise-entry-arrow"><ArrowRight /></el-icon>
       </button>
@@ -338,13 +360,12 @@ async function handleInstall() {
 
               <div class="user-meta">
 
-                <div class="user-name">{{ userLabel }}</div>
-
-                <div class="user-role">
-
-                  {{ auth.user?.is_demo ? '演示账号' : '普通账号' }}
-
+                <div class="user-name">
+                  <span>{{ userLabel }}</span>
+                  <em v-if="isNewUser" class="new-user-badge">新用户</em>
                 </div>
+
+                <div class="user-role">{{ userRoleLabel }}</div>
 
               </div>
 
@@ -355,6 +376,10 @@ async function handleInstall() {
             <template #dropdown>
 
               <el-dropdown-menu>
+
+                <el-dropdown-item @click="openAccountSettings">
+                  {{ isNewUser ? '设置昵称' : '修改昵称' }}
+                </el-dropdown-item>
 
                 <el-dropdown-item @click="navigate('settings')">设置与帮助</el-dropdown-item>
 
@@ -592,9 +617,9 @@ async function handleInstall() {
           <span class="enterprise-entry-copy">
             <span class="enterprise-entry-title">
               进入企业版 · 智膳云供
-              <em>B端 · 企业版</em>
+              <em>B端</em>
             </span>
-            <small>面向门店与供货商的食材要货、配货协同与批次溯源工作台</small>
+            <small>门店要货 · 供货配货 · 批次溯源</small>
           </span>
           <el-icon class="enterprise-entry-arrow"><ArrowRight /></el-icon>
         </button>
@@ -607,9 +632,12 @@ async function handleInstall() {
 
             <div>
 
-              <div class="user-name">{{ userLabel }}</div>
+              <div class="user-name">
+                <span>{{ userLabel }}</span>
+                <em v-if="isNewUser" class="new-user-badge">新用户</em>
+              </div>
 
-              <div class="user-role">{{ auth.user?.is_demo ? '演示账号（数据仅本账号可见）' : '已登录' }}</div>
+              <div class="user-role">{{ userRoleLabel }}</div>
 
             </div>
 
@@ -659,6 +687,8 @@ async function handleInstall() {
       </div>
 
     </el-drawer>
+
+    <SupplyAccessPanel v-model="supplyAccessOpen" />
 
     <GlobalAiLauncher v-if="showGlobalAiLauncher" />
 
@@ -1023,6 +1053,14 @@ async function handleInstall() {
 
 .user-name {
 
+  display: flex;
+
+  align-items: center;
+
+  gap: 5px;
+
+  min-width: 0;
+
   font-size: 13.5px;
 
   font-weight: 600;
@@ -1031,7 +1069,39 @@ async function handleInstall() {
 
   overflow: hidden;
 
+}
+
+.user-name > span {
+
+  min-width: 0;
+
+  overflow: hidden;
+
   text-overflow: ellipsis;
+
+}
+
+.new-user-badge {
+
+  flex: 0 0 auto;
+
+  padding: 1px 5px;
+
+  border: 1px solid rgba(67, 203, 160, 0.32);
+
+  border-radius: 999px;
+
+  color: #177c5f;
+
+  background: rgba(67, 203, 160, 0.12);
+
+  font-size: 8.5px;
+
+  font-style: normal;
+
+  font-weight: 700;
+
+  letter-spacing: 0.03em;
 
 }
 
