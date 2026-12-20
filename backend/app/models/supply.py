@@ -1,0 +1,286 @@
+"""企业版「智膳云供」：门店、供货库存与要货协同数据。"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+from sqlalchemy import DateTime, Float, ForeignKey, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from ..extensions import db
+from .user import utcnow
+
+SUPPLY_CATEGORIES = {
+    "vegetable": "蔬菜",
+    "fruit": "水果",
+    "meat": "肉禽",
+    "seafood": "水产",
+    "egg_dairy": "蛋奶",
+    "staple": "主食",
+    "bean": "豆制品",
+    "condiment": "调味料",
+    "other": "其他",
+}
+
+REQUEST_STATUS = {
+    "pending": "待确认",
+    "allocating": "配货中",
+    "shipped": "已发货",
+    "received": "已签收",
+}
+
+URGENCY_LABELS = {
+    "normal": "普通",
+    "urgent": "加急",
+}
+
+STOCK_STATUS = {
+    "sufficient": "库存充足",
+    "low": "库存偏低",
+    "shortage": "缺货",
+}
+
+# 缺货替代建议：保持与门店菜谱食材同一套口语名称，优先推荐同品类、可冷链替代的食材。
+SUBSTITUTE_RULES = {
+    "菠菜": ["油菜", "小白菜", "上海青"],
+    "巴沙鱼柳": ["龙利鱼柳", "鳕鱼柳"],
+    "西红柿": ["圣女果", "番茄罐头"],
+    "鲜鸡蛋": ["鸭蛋", "鹌鹑蛋"],
+    "上海青": ["油菜", "小白菜"],
+    "低脂牛奶": ["全脂牛奶", "豆奶"],
+    "冷鲜鸡胸肉": ["冷鲜鸡腿肉", "猪里脊"],
+    "东北大米": ["珍珠米", "长粒香米"],
+    "西兰花": ["菜花", "芥蓝"],
+}
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
+
+def _json_list(raw: str | None) -> list:
+    try:
+        value = json.loads(raw or "[]")
+        return value if isinstance(value, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+class Store(db.Model):
+    """企业版模拟门店。"""
+
+    __tablename__ = "stores"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
+    address: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    manager: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    def to_public(
+        self,
+        *,
+        open_requests: int = 0,
+        urgent_requests: int = 0,
+        received_today: int = 0,
+    ) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "code": self.code,
+            "address": self.address,
+            "manager": self.manager,
+            "phone": self.phone,
+            "status": self.status,
+            "open_requests": open_requests,
+            "urgent_requests": urgent_requests,
+            "received_today": received_today,
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+
+class SupplyInventory(db.Model):
+    """供货商在门店侧的可配货库存。"""
+
+    __tablename__ = "supply_inventory"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    store_id: Mapped[int] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    supplier_name: Mapped[str] = mapped_column(String(100), nullable=False, default="华北优鲜供应链")
+    ingredient_name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(30), nullable=False, default="other", index=True)
+    quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    reserved_quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    available_quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    unit: Mapped[str] = mapped_column(String(20), nullable=False, default="kg")
+    unit_price: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    min_stock: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    batch_no: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    trace_origin: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    trace_code: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    expiry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    store = relationship("Store", lazy="joined")
+
+    @property
+    def stock_status(self) -> str:
+        if self.available_quantity <= 0:
+            return "shortage"
+        if self.available_quantity <= self.min_stock:
+            return "low"
+        return "sufficient"
+
+    @property
+    def days_to_expiry(self) -> int | None:
+        if not self.expiry_at:
+            return None
+        return (self.expiry_at - utcnow().replace(tzinfo=None)).days
+
+    @property
+    def freshness_status(self) -> str:
+        days = self.days_to_expiry
+        if days is None:
+            return "unknown"
+        if days < 0:
+            return "expired"
+        if days <= 3:
+            return "near_expiry"
+        return "fresh"
+
+    def to_public(self) -> dict:
+        stock_status = self.stock_status
+        return {
+            "id": self.id,
+            "store_id": self.store_id,
+            "store_name": self.store.name if self.store else "",
+            "supplier_name": self.supplier_name,
+            "ingredient_name": self.ingredient_name,
+            "category": self.category,
+            "category_label": SUPPLY_CATEGORIES.get(self.category, self.category),
+            "quantity": round(self.quantity, 2),
+            "reserved_quantity": round(self.reserved_quantity, 2),
+            "available_quantity": round(self.available_quantity, 2),
+            "unit": self.unit,
+            "unit_price": round(self.unit_price, 2),
+            "min_stock": round(self.min_stock, 2),
+            "batch_no": self.batch_no,
+            "trace_origin": self.trace_origin,
+            "trace_code": self.trace_code,
+            "expiry_at": _iso(self.expiry_at),
+            "days_to_expiry": self.days_to_expiry,
+            "freshness_status": self.freshness_status,
+            "freshness_label": {
+                "expired": "已过期",
+                "near_expiry": "临期批次",
+                "fresh": "效期正常",
+                "unknown": "未登记效期",
+            }.get(self.freshness_status, "未登记效期"),
+            "stock_status": stock_status,
+            "stock_status_label": STOCK_STATUS.get(stock_status, stock_status),
+            "stock_ratio": round(
+                max(0.0, min(1.0, self.available_quantity / self.quantity)) if self.quantity else 0, 3
+            ),
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+
+class SupplyRequest(db.Model):
+    """门店要货需求与供货商配货记录。"""
+
+    __tablename__ = "supply_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_no: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
+    store_id: Mapped[int] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    inventory_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supply_inventory.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    ingredient_name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(30), nullable=False, default="other")
+    quantity: Mapped[float] = mapped_column(Float, nullable=False, default=1)
+    unit: Mapped[str] = mapped_column(String(20), nullable=False, default="kg")
+    expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    expected_ship_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    urgency: Mapped[str] = mapped_column(String(20), nullable=False, default="normal", index=True)
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    supplier_name: Mapped[str] = mapped_column(String(100), nullable=False, default="华北优鲜供应链")
+    supplier_quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    batch_no: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    trace_origin: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    trace_code: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    batch_expiry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    knowledge_refs: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    substitute_name: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    shortage_reason: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    stock_status: Mapped[str] = mapped_column(String(20), nullable=False, default="sufficient")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    store = relationship("Store", lazy="joined")
+    inventory = relationship("SupplyInventory", lazy="joined")
+
+    def to_public(self) -> dict:
+        return {
+            "id": self.id,
+            "request_no": self.request_no,
+            "store_id": self.store_id,
+            "store_name": self.store.name if self.store else "",
+            "store_code": self.store.code if self.store else "",
+            "inventory_id": self.inventory_id,
+            "ingredient_name": self.ingredient_name,
+            "category": self.category,
+            "category_label": SUPPLY_CATEGORIES.get(self.category, self.category),
+            "quantity": round(self.quantity, 2),
+            "unit": self.unit,
+            "expected_at": _iso(self.expected_at),
+            "expected_ship_at": _iso(self.expected_ship_at),
+            "urgency": self.urgency,
+            "urgency_label": URGENCY_LABELS.get(self.urgency, self.urgency),
+            "note": self.note,
+            "status": self.status,
+            "status_label": REQUEST_STATUS.get(self.status, self.status),
+            "supplier_name": self.supplier_name,
+            "supplier_quantity": round(self.supplier_quantity, 2) if self.supplier_quantity is not None else None,
+            "batch_no": self.batch_no,
+            "trace_origin": self.trace_origin,
+            "trace_code": self.trace_code,
+            "batch_expiry_at": _iso(self.batch_expiry_at or (self.inventory.expiry_at if self.inventory else None)),
+            "days_to_expiry": (
+                (self.batch_expiry_at - utcnow().replace(tzinfo=None)).days
+                if self.batch_expiry_at
+                else (self.inventory.days_to_expiry if self.inventory else None)
+            ),
+            "near_expiry": bool(
+                (self.batch_expiry_at or (self.inventory.expiry_at if self.inventory else None))
+                and 0
+                <= (
+                    (self.batch_expiry_at or self.inventory.expiry_at)
+                    - utcnow().replace(tzinfo=None)
+                ).days
+                <= 3
+            ),
+            "knowledge_refs": _json_list(self.knowledge_refs),
+            "substitute_name": self.substitute_name,
+            "shortage_reason": self.shortage_reason,
+            "stock_status": self.stock_status,
+            "stock_status_label": STOCK_STATUS.get(self.stock_status, self.stock_status),
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+            "shipped_at": _iso(self.shipped_at),
+            "received_at": _iso(self.received_at),
+        }

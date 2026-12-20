@@ -198,7 +198,7 @@ def _reset_profile(user: User) -> None:
 
     profile.conditions = ["hypertension", "gout"]
     profile.goals = ["weight_loss", "low_sodium"]
-    profile.allergies = ["peanut"]
+    profile.allergies = ["花生"]
     profile.notes = "国赛演示数据：高血压 + 痛风饮食约束，花生过敏，减脂控盐。"
     profile.updated_at = utcnow()
 
@@ -261,7 +261,7 @@ def reset_demo_data(current_user: User) -> dict:
         "profile": {
             "conditions": ["hypertension", "gout"],
             "goals": ["weight_loss", "low_sodium"],
-            "allergies": ["peanut"],
+            "allergies": ["花生"],
         },
         "hygiene": hygiene,
         "message": "国赛演示数据已重置",

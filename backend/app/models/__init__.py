@@ -32,6 +32,16 @@ from .ocr import OCR_FIELDS, OcrResult
 from .prompt import PromptTemplate
 from .record import STATUS_LABELS, AnalysisRecord
 from .report import ReportMeta
+from .supply import (
+    REQUEST_STATUS,
+    STOCK_STATUS,
+    SUBSTITUTE_RULES,
+    SUPPLY_CATEGORIES,
+    URGENCY_LABELS,
+    Store,
+    SupplyInventory,
+    SupplyRequest,
+)
 from .upload import UploadedImage
 from .user import AuthSession, User, utcnow
 
@@ -67,6 +77,14 @@ __all__ = [
     "HEALTH_GOALS",
     "ReportMeta",
     "PromptTemplate",
+    "Store",
+    "SupplyInventory",
+    "SupplyRequest",
+    "SUPPLY_CATEGORIES",
+    "REQUEST_STATUS",
+    "URGENCY_LABELS",
+    "STOCK_STATUS",
+    "SUBSTITUTE_RULES",
     "AssistantEntry",
     "ChatSession",
     "ChatMessage",
