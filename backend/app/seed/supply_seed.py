@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy import inspect, text
 
 from ..extensions import db
-from ..models import Store, SupplyInventory, SupplyRequest
+from ..models import Store, SupplyInventory, SupplyRequest, SupplySupplier
 from ..models.user import utcnow
 
 logger = logging.getLogger(__name__)
@@ -252,11 +252,41 @@ def seed_supply_demo(*, force: bool = False) -> dict:
         SupplyRequest.query.delete(synchronize_session=False)
         SupplyInventory.query.delete(synchronize_session=False)
         Store.query.delete(synchronize_session=False)
+        SupplySupplier.query.delete(synchronize_session=False)
         db.session.flush()
+        # 重置后需要复用主键或重建同名对象，先清空 identity map，避免旧对象覆盖新对象。
+        db.session.expunge_all()
     elif Store.query.count():
-        return {"created": 0, "stores": Store.query.count(), "inventory": SupplyInventory.query.count(), "requests": SupplyRequest.query.count()}
+        return {
+            "created": 0,
+            "stores": Store.query.count(),
+            "inventory": SupplyInventory.query.count(),
+            "requests": SupplyRequest.query.count(),
+        }
 
     now = utcnow()
+    # 旧库或测试清理只删了门店、没有删供货商时，复用已有企业，避免邀请码唯一键冲突。
+    supplier = SupplySupplier.query.filter_by(invite_code="SUP-8K2M").first()
+    if supplier is None:
+        supplier = SupplySupplier(
+            name="华北优鲜供应链",
+            invite_code="SUP-8K2M",
+            contact_name="赵经理",
+            phone="138****6688",
+            address="石家庄市裕华区华北冷链集配中心",
+            status="active",
+            created_at=now - timedelta(days=120),
+        )
+        db.session.add(supplier)
+    supplier.name = "华北优鲜供应链"
+    supplier.invite_expires_at = now + timedelta(days=7)
+    supplier.contact_name = "赵经理"
+    supplier.phone = "138****6688"
+    supplier.address = "石家庄市裕华区华北冷链集配中心"
+    supplier.status = "active"
+    supplier.updated_at = now
+    db.session.flush()
+
     store_specs = [
         ("城东店", "ST-EAST-01", "石家庄市长安区中山东路 88 号", "王店长", "138****1024"),
         ("城西店", "ST-WEST-02", "石家庄市桥西区槐安西路 36 号", "李店长", "139****2048"),
@@ -271,6 +301,8 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             manager=manager,
             phone=phone,
             status="active",
+            supplier_id=supplier.id,
+            supplier_bound_at=now - timedelta(days=45),
             created_at=now - timedelta(days=90),
             updated_at=now,
         )
@@ -471,9 +503,18 @@ def seed_supply_demo(*, force: bool = False) -> dict:
 
 
 def _ensure_supply_columns() -> None:
-    """兼容已经存在的企业版旧表：补上效期、AI 溯源和预计发货字段。"""
+    """兼容已经存在的企业版旧表：补上效期、AI 溯源、预计发货与协同绑定字段。"""
     inspector = inspect(db.engine)
     tables = set(inspector.get_table_names())
+    if "stores" in tables:
+        columns = {column["name"] for column in inspector.get_columns("stores")}
+        for name, ddl in (
+            ("supplier_id", "INTEGER"),
+            ("supplier_bound_at", "DATETIME"),
+        ):
+            if name not in columns:
+                db.session.execute(text(f"ALTER TABLE stores ADD COLUMN {name} {ddl}"))
+                logger.info("企业版供应链：已补充 stores.%s 字段", name)
     if "supply_requests" in tables:
         columns = {column["name"] for column in inspector.get_columns("supply_requests")}
         for name, ddl in (
@@ -501,12 +542,41 @@ def _ensure_supply_columns() -> None:
         db.session.commit()
 
 
+def _ensure_supply_supplier() -> None:
+    """旧库升级：保证存在默认供货商，并把尚未绑定的历史门店纳入协同。"""
+    supplier = SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
+    if supplier is None:
+        now = utcnow()
+        supplier = SupplySupplier(
+            name="华北优鲜供应链",
+            invite_code="SUP-8K2M",
+            invite_expires_at=now + timedelta(days=7),
+            contact_name="赵经理",
+            phone="138****6688",
+            address="石家庄市裕华区华北冷链集配中心",
+            status="active",
+            created_at=now - timedelta(days=120),
+            updated_at=now,
+        )
+        db.session.add(supplier)
+        db.session.flush()
+    bound = False
+    for store in Store.query.filter(Store.supplier_id.is_(None)).all():
+        store.supplier_id = supplier.id
+        store.supplier_bound_at = utcnow()
+        bound = True
+    if bound:
+        db.session.commit()
+        logger.info("企业版供应链：已将历史门店绑定到默认供货商")
+
+
 def ensure_supply_schema() -> dict:
     """启动时确保企业版表存在，并在空库时写入演示数据。"""
     db.create_all()
     _ensure_supply_columns()
     if Store.query.count() == 0:
         return seed_supply_demo()
+    _ensure_supply_supplier()
     return {
         "created": 0,
         "stores": Store.query.count(),

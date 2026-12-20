@@ -342,3 +342,211 @@ def test_supply_demo_reset_requires_demo_or_admin(client, auth, supply_data, app
     assert data["requests"] == 8
     assert len(data["dashboard"]["requests"]) == 8
     assert data["dashboard"]["metrics"]["urgent_open"] == 1
+
+
+def test_store_scope_only_returns_current_store_data(client, auth, supply_data):
+    full = client.get("/api/supply/dashboard", headers=auth).get_json()["data"]
+    store = next(item for item in full["stores"] if item["name"] == "城东店")
+    response = client.get(
+        f"/api/supply/dashboard?role=store&store_id={store['id']}", headers=auth
+    )
+    assert response.status_code == 200, response.get_json()
+    data = response.get_json()["data"]
+
+    assert [item["id"] for item in data["stores"]] == [store["id"]]
+    assert data["scope"]["role"] == "store"
+    assert data["scope"]["store_id"] == store["id"]
+    assert data["scope"]["can_create_request"] is True
+    assert data["collaboration"]["store"]["bound"] is True
+    assert data["collaboration"]["store"]["store"]["name"] == "城东店"
+    assert data["store_options"]
+    assert all(item["store_id"] == store["id"] for item in data["inventory"])
+    assert all(item["store_id"] == store["id"] for item in data["requests"])
+    assert data["metrics"]["stores"] == 1
+    assert data["metrics"]["requests"] == len(data["requests"])
+    assert data["ai"]["store_count"] == 1
+    assert data["metrics"]["today_requests"] >= 0
+
+
+def test_store_scope_cannot_cross_store_or_allocate(client, auth, supply_data):
+    full = client.get("/api/supply/dashboard", headers=auth).get_json()["data"]
+    store = next(item for item in full["stores"] if item["name"] == "城东店")
+    other = next(item for item in full["stores"] if item["name"] == "城西店")
+    pending = next(item for item in full["requests"] if item["store_id"] == store["id"] and item["status"] == "pending")
+
+    allocate = client.post(
+        f"/api/supply/requests/{pending['id']}/allocate?role=store&store_id={store['id']}",
+        headers=auth,
+        json={"supplier_quantity": pending["quantity"]},
+    )
+    assert allocate.status_code == 403
+
+    cross_create = client.post(
+        f"/api/supply/requests?role=store&store_id={store['id']}",
+        headers=auth,
+        json={
+            "store_id": other["id"],
+            "ingredient_name": "鲜鸡蛋",
+            "category": "egg_dairy",
+            "quantity": 2,
+            "unit": "箱",
+            "expected_at": "2026-12-20T09:00:00",
+            "urgency": "normal",
+            "note": "跨店越权测试",
+        },
+    )
+    assert cross_create.status_code == 403
+
+    supplier_create = client.post(
+        "/api/supply/requests?role=supplier",
+        headers=auth,
+        json={
+            "store_id": store["id"],
+            "ingredient_name": "鲜鸡蛋",
+            "category": "egg_dairy",
+            "quantity": 2,
+            "unit": "箱",
+            "expected_at": "2026-12-20T09:00:00",
+            "urgency": "normal",
+            "note": "供货商越权测试",
+        },
+    )
+    assert supplier_create.status_code == 403
+
+
+def test_unbound_store_must_join_with_invite_before_requesting(client, auth, supply_data, app):
+    full = client.get("/api/supply/dashboard", headers=auth).get_json()["data"]
+    store = next(item for item in full["stores"] if item["name"] == "城东店")
+    with app.app_context():
+        row = db.session.get(Store, store["id"])
+        row.supplier_id = None
+        row.supplier_bound_at = None
+        db.session.commit()
+
+    unbound = client.get(
+        f"/api/supply/dashboard?role=store&store_id={store['id']}", headers=auth
+    ).get_json()["data"]
+    assert unbound["collaboration"]["store"]["bound"] is False
+    assert unbound["scope"]["can_create_request"] is False
+    assert unbound["inventory"] == []
+    assert unbound["requests"] == []
+
+    payload = {
+        "store_id": store["id"],
+        "ingredient_name": "鲜鸡蛋",
+        "category": "egg_dairy",
+        "quantity": 2,
+        "unit": "箱",
+        "expected_at": "2026-12-20T09:00:00",
+        "urgency": "normal",
+        "note": "绑定前不能提交",
+    }
+    blocked = client.post(
+        f"/api/supply/requests?role=store&store_id={store['id']}",
+        headers=auth,
+        json=payload,
+    )
+    assert blocked.status_code == 409
+    assert "邀请码" in blocked.get_json()["message"]
+
+    wrong = client.post(
+        f"/api/supply/collaboration/join?role=store&store_id={store['id']}",
+        headers=auth,
+        json={"store_id": store["id"], "invite_code": "SUP-XXXX"},
+    )
+    assert wrong.status_code == 400
+
+    joined = client.post(
+        f"/api/supply/collaboration/join?role=store&store_id={store['id']}",
+        headers=auth,
+        json={"store_id": store["id"], "invite_code": "sup-8k2m"},
+    )
+    assert joined.status_code == 200, joined.get_json()
+    assert (
+        joined.get_json()["data"]["collaboration"]["store"]["store"]["collaboration_status"]
+        == "bound"
+    )
+
+    created = client.post(
+        f"/api/supply/requests?role=store&store_id={store['id']}",
+        headers=auth,
+        json=payload,
+    )
+    assert created.status_code == 201, created.get_json()
+
+
+def test_supplier_invite_refresh_and_store_unbind(client, auth, supply_data):
+    full = client.get("/api/supply/dashboard", headers=auth).get_json()["data"]
+    supplier_id = full["collaboration"]["supplier"]["id"]
+    code = full["collaboration"]["supplier"]["invite_code"]
+    assert code == "SUP-8K2M"
+    assert full["collaboration"]["supplier"]["bound_store_count"] == 3
+
+    refreshed = client.post(
+        f"/api/supply/collaboration/invite/refresh?role=supplier&supplier_id={supplier_id}",
+        headers=auth,
+    )
+    assert refreshed.status_code == 200, refreshed.get_json()
+    supplier = refreshed.get_json()["data"]["supplier"]
+    assert supplier["invite_code"] != code
+    assert supplier["invite_valid"] is True
+    new_code = supplier["invite_code"]
+
+    store = next(item for item in full["stores"] if item["name"] == "社区店")
+    removed = client.delete(
+        f"/api/supply/collaboration/stores/{store['id']}?role=supplier&supplier_id={supplier_id}",
+        headers=auth,
+    )
+    assert removed.status_code == 200, removed.get_json()
+    assert removed.get_json()["data"]["supplier"]["bound_store_count"] == 2
+
+    supplier_view = client.get(
+        f"/api/supply/dashboard?role=supplier&supplier_id={supplier_id}", headers=auth
+    ).get_json()["data"]
+    assert all(item["id"] != store["id"] for item in supplier_view["stores"])
+    assert all(item["store_id"] != store["id"] for item in supplier_view["inventory"])
+
+    blocked = client.post(
+        f"/api/supply/requests?role=store&store_id={store['id']}",
+        headers=auth,
+        json={
+            "store_id": store["id"],
+            "ingredient_name": "鲜鸡蛋",
+            "category": "egg_dairy",
+            "quantity": 2,
+            "unit": "箱",
+            "expected_at": "2026-12-20T09:00:00",
+            "urgency": "normal",
+            "note": "解绑后不能提交",
+        },
+    )
+    assert blocked.status_code == 409
+
+    old_code = client.post(
+        f"/api/supply/collaboration/join?role=store&store_id={store['id']}",
+        headers=auth,
+        json={"store_id": store["id"], "invite_code": code},
+    )
+    assert old_code.status_code == 400
+
+    rejoined = client.post(
+        f"/api/supply/collaboration/join?role=store&store_id={store['id']}",
+        headers=auth,
+        json={"store_id": store["id"], "invite_code": new_code},
+    )
+    assert rejoined.status_code == 200, rejoined.get_json()
+
+
+def test_store_cannot_manage_invite_or_remove_bindings(client, auth, supply_data):
+    full = client.get("/api/supply/dashboard", headers=auth).get_json()["data"]
+    store = full["stores"][0]
+    refresh = client.post(
+        f"/api/supply/collaboration/invite/refresh?role=store&store_id={store['id']}",
+        headers=auth,
+    )
+    assert refresh.status_code == 403
+    remove = client.delete(
+        f"/api/supply/collaboration/stores/{store['id']}?role=store&store_id={store['id']}",
+        headers=auth,
+    )
+    assert remove.status_code == 403

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import math
+import secrets
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from ..extensions import db
@@ -15,12 +17,75 @@ from ..models import (
     Store,
     SupplyInventory,
     SupplyRequest,
+    SupplySupplier,
 )
 from ..models.user import utcnow
-from ..utils.errors import ConflictError, NotFoundError, ValidationError
+from ..utils.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 
 OPEN_STATUSES = ("pending", "allocating", "shipped")
 NEAR_EXPIRY_DAYS = 3
+INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+INVITE_DAYS = 7
+DEMO_PERMISSION_NOTE = "国赛演示模式，可切换身份；正式版按账号与邀请码隔离。"
+
+
+@dataclass
+class SupplyScope:
+    """一次请求的权限上下文：门店端只看本店，供货商端只看绑定门店。"""
+
+    role: str
+    store: Store | None = None
+    supplier: SupplySupplier | None = None
+    bound_stores: list[Store] = field(default_factory=list)
+
+    @property
+    def store_ids(self) -> list[int]:
+        if self.role == "store":
+            return [self.store.id] if self.store else []
+        return [store.id for store in self.bound_stores]
+
+    @property
+    def is_bound(self) -> bool:
+        if self.role == "store":
+            return bool(self.store and self.store.supplier_id)
+        return bool(self.supplier)
+
+    def store_options(self) -> list[dict]:
+        """门店切换候选项只返回身份信息，不携带其他门店的 KPI/库存。"""
+        if self.role == "supplier":
+            return [store.to_public() for store in self.bound_stores]
+        stores = Store.query.order_by(Store.id.asc()).all()
+        return [
+            {
+                "id": store.id,
+                "name": store.name,
+                "code": store.code,
+                "manager": store.manager,
+                "supplier_id": store.supplier_id,
+                "supplier_name": store.supplier.name if store.supplier else "",
+                "collaboration_status": "bound" if store.supplier_id else "unbound",
+                "collaboration_status_label": "已绑定供货商" if store.supplier_id else "未绑定供货商",
+            }
+            for store in stores
+        ]
+
+    def to_public(self) -> dict:
+        supplier = self.supplier
+        return {
+            "role": self.role,
+            "role_label": "超市端" if self.role == "store" else "供货商端",
+            "store_id": self.store.id if self.store else None,
+            "store_name": self.store.name if self.store else "",
+            "supplier_id": supplier.id if supplier else None,
+            "supplier_name": supplier.name if supplier else "",
+            "bound_store_count": len(self.bound_stores) if self.role == "supplier" else (1 if self.store else 0),
+            "bound_store_names": [store.name for store in self.bound_stores]
+            if self.role == "supplier"
+            else ([self.store.name] if self.store else []),
+            "is_bound": self.is_bound,
+            "can_create_request": bool(self.role == "store" and self.is_bound),
+            "permission_note": DEMO_PERMISSION_NOTE,
+        }
 
 # 演示用历史日均消耗，真实项目可替换为 POS/出库聚合；这里保留可解释的基准值。
 HISTORY_DAILY = {
@@ -125,6 +190,223 @@ def _request_or_404(request_id: int) -> SupplyRequest:
     return item
 
 
+def _supplier_or_default(supplier_id: int | None = None) -> SupplySupplier | None:
+    if supplier_id is not None:
+        supplier = db.session.get(SupplySupplier, supplier_id)
+        if not supplier:
+            raise NotFoundError("供货商不存在", details={"supplier_id": supplier_id})
+        return supplier
+    return (
+        SupplySupplier.query.filter_by(status="active")
+        .order_by(SupplySupplier.id.asc())
+        .first()
+        or SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
+    )
+
+
+def resolve_scope(
+    *,
+    role: str | None = None,
+    store_id: int | None = None,
+    supplier_id: int | None = None,
+) -> SupplyScope:
+    """解析演示身份；正式版可在此替换为账号-企业-门店绑定关系。"""
+    normalized = (role or "supplier").strip().lower()
+    if normalized not in ("store", "supplier"):
+        raise ValidationError("role 只能是 store 或 supplier")
+    supplier = _supplier_or_default(supplier_id)
+    if normalized == "store":
+        store = _store_or_404(store_id) if store_id else Store.query.order_by(Store.id.asc()).first()
+        if store is None:
+            return SupplyScope(role="store")
+        if supplier is not None and store.supplier_id and store.supplier_id != supplier.id:
+            raise ForbiddenError("门店不属于该供货商")
+        scoped_supplier = store.supplier
+        bound = (
+            Store.query.filter_by(supplier_id=scoped_supplier.id).order_by(Store.id.asc()).all()
+            if scoped_supplier
+            else []
+        )
+        return SupplyScope(role="store", store=store, supplier=scoped_supplier, bound_stores=bound)
+    bound = (
+        Store.query.filter_by(supplier_id=supplier.id).order_by(Store.id.asc()).all()
+        if supplier
+        else []
+    )
+    return SupplyScope(role="supplier", supplier=supplier, bound_stores=bound)
+
+
+def _require_role(scope: SupplyScope | None, role: str) -> None:
+    if scope is not None and scope.role != role:
+        raise ForbiddenError(
+            "当前演示身份无权执行该操作",
+            details={"required_role": role, "current_role": scope.role},
+        )
+
+
+def _require_store_bound(scope: SupplyScope | None, store_id: int | None = None) -> Store:
+    store = _store_or_404(store_id) if store_id else (scope.store if scope else None)
+    if store is None:
+        raise NotFoundError("门店不存在")
+    if scope is not None and scope.role == "store" and scope.store and store.id != scope.store.id:
+        raise ForbiddenError("超市端只能操作本店数据")
+    if not store.supplier_id:
+        raise ConflictError("门店尚未绑定供货商，请先输入企业协同邀请码")
+    return store
+
+
+def _ensure_request_access(item: SupplyRequest, scope: SupplyScope | None) -> None:
+    if scope is None:
+        return
+    if scope.role == "store":
+        if not scope.store or item.store_id != scope.store.id:
+            raise ForbiddenError("超市端只能访问本店要货数据")
+        return
+    if not scope.supplier or not item.store or item.store.supplier_id != scope.supplier.id:
+        raise ForbiddenError("该要货单不属于当前供货商的绑定门店")
+
+
+def _generate_invite_code() -> str:
+    for _ in range(100):
+        code = "SUP-" + "".join(secrets.choice(INVITE_ALPHABET) for _ in range(4))
+        if not SupplySupplier.query.filter_by(invite_code=code).first():
+            return code
+    raise ConflictError("邀请码生成失败，请重试")
+
+
+def _supplier_collaboration(supplier: SupplySupplier | None, stores: list[Store]) -> dict | None:
+    if supplier is None:
+        return None
+    return {
+        **supplier.to_public(stores=stores),
+        "role": "supplier",
+        "can_manage": True,
+        "permission_note": DEMO_PERMISSION_NOTE,
+    }
+
+
+def _store_collaboration(scope: SupplyScope) -> dict:
+    store = scope.store
+    if store is None:
+        return {
+            "role": "store",
+            "bound": False,
+            "can_join": False,
+            "can_create_request": False,
+            "store": None,
+            "supplier": None,
+            "permission_note": DEMO_PERMISSION_NOTE,
+        }
+    supplier = store.supplier
+    return {
+        "role": "store",
+        "bound": bool(supplier),
+        "can_join": not bool(supplier),
+        "can_create_request": bool(supplier),
+        "store": store.to_public(),
+        "supplier": (
+            {
+                "id": supplier.id,
+                "name": supplier.name,
+                "contact_name": supplier.contact_name,
+                "phone": supplier.phone,
+                "address": supplier.address,
+            }
+            if supplier
+            else None
+        ),
+        "permission_note": DEMO_PERMISSION_NOTE,
+    }
+
+
+def collaboration_payload(scope: SupplyScope) -> dict:
+    """统一的协同载荷：供货商侧 supplier 有值，门店侧 store 有值。"""
+    if scope.role == "supplier":
+        return {
+            "role": "supplier",
+            "supplier": _supplier_collaboration(scope.supplier, scope.bound_stores),
+            "store": None,
+            "permission_note": DEMO_PERMISSION_NOTE,
+        }
+    return {
+        "role": "store",
+        "supplier": None,
+        "store": _store_collaboration(scope),
+        "permission_note": DEMO_PERMISSION_NOTE,
+    }
+
+
+def get_collaboration(
+    *,
+    role: str | None = None,
+    store_id: int | None = None,
+    supplier_id: int | None = None,
+) -> dict:
+    return collaboration_payload(resolve_scope(role=role, store_id=store_id, supplier_id=supplier_id))
+
+
+def join_collaboration(
+    *,
+    store_id: int,
+    invite_code: str,
+    scope: SupplyScope | None = None,
+) -> dict:
+    _require_role(scope, "store")
+    store = _store_or_404(store_id)
+    if scope is not None and scope.store and store.id != scope.store.id:
+        raise ForbiddenError("超市端只能绑定本店")
+    code = str(invite_code or "").strip().upper()
+    if not code:
+        raise ValidationError("请输入企业协同邀请码")
+    supplier = SupplySupplier.query.filter_by(invite_code=code).first()
+    if supplier is None or supplier.status != "active":
+        raise ValidationError("邀请码不正确，请向供货商核对后重试")
+    if not supplier.invite_expires_at or supplier.invite_expires_at <= utcnow().replace(tzinfo=None):
+        raise ConflictError("邀请码已过期，请供货商刷新后重新获取")
+    if store.supplier_id and store.supplier_id != supplier.id:
+        raise ConflictError(f"门店已绑定「{store.supplier.name if store.supplier else '其他供货商'}」，请先由供货商移除")
+    already_bound = store.supplier_id == supplier.id
+    if not already_bound:
+        store.supplier_id = supplier.id
+        store.supplier_bound_at = utcnow()
+        store.updated_at = utcnow()
+        db.session.commit()
+    refreshed = resolve_scope(role="store", store_id=store.id, supplier_id=supplier.id)
+    return {
+        "already_bound": already_bound,
+        "collaboration": collaboration_payload(refreshed),
+        "message": "已加入企业协同" if not already_bound else "门店已在该供货商的协同范围内",
+    }
+
+
+def refresh_invite(scope: SupplyScope | None) -> dict:
+    _require_role(scope, "supplier")
+    if scope is None or scope.supplier is None:
+        raise NotFoundError("供货商不存在")
+    supplier = scope.supplier
+    supplier.invite_code = _generate_invite_code()
+    supplier.invite_expires_at = utcnow() + timedelta(days=INVITE_DAYS)
+    supplier.updated_at = utcnow()
+    db.session.commit()
+    refreshed = resolve_scope(role="supplier", supplier_id=supplier.id)
+    return collaboration_payload(refreshed)
+
+
+def unbind_store(store_id: int, scope: SupplyScope | None) -> dict:
+    _require_role(scope, "supplier")
+    if scope is None or scope.supplier is None:
+        raise NotFoundError("供货商不存在")
+    store = _store_or_404(store_id)
+    if store.supplier_id != scope.supplier.id:
+        raise ForbiddenError("只能移除本供货商绑定的门店")
+    store.supplier_id = None
+    store.supplier_bound_at = None
+    store.updated_at = utcnow()
+    db.session.commit()
+    refreshed = resolve_scope(role="supplier", supplier_id=scope.supplier.id)
+    return collaboration_payload(refreshed)
+
+
 def _find_inventory(store_id: int, ingredient_name: str) -> SupplyInventory | None:
     # 临期优先：先按有效期升序，再按可供量降序；没有登记效期的批次排最后。
     return (
@@ -138,10 +420,14 @@ def _find_inventory(store_id: int, ingredient_name: str) -> SupplyInventory | No
     )
 
 
-def _find_inventory_any_store(ingredient_name: str) -> SupplyInventory | None:
+def _find_inventory_any_store(
+    ingredient_name: str, store_ids: list[int] | None = None
+) -> SupplyInventory | None:
+    sql = SupplyInventory.query.filter_by(ingredient_name=ingredient_name)
+    if store_ids:
+        sql = sql.filter(SupplyInventory.store_id.in_(store_ids))
     return (
-        SupplyInventory.query.filter_by(ingredient_name=ingredient_name)
-        .order_by(
+        sql.order_by(
             SupplyInventory.expiry_at.is_(None),
             SupplyInventory.expiry_at.asc(),
             SupplyInventory.available_quantity.desc(),
@@ -196,9 +482,20 @@ def _metrics(stores: list[Store], inventory: list[SupplyInventory], requests: li
     ]
     inventory_alerts = [item for item in inventory if item.stock_status in {"low", "shortage"}]
     received = status_counts.get("received", 0)
+    today = date.today()
+    today_requests = sum(
+        1 for item in requests if item.created_at and item.created_at.date() == today
+    )
+    today_received = sum(
+        1
+        for item in requests
+        if item.status == "received" and item.received_at and item.received_at.date() == today
+    )
     return {
         "stores": len(stores),
         "requests": len(requests),
+        "today_requests": today_requests,
+        "today_received": today_received,
         "pending": status_counts.get("pending", 0),
         "allocating": status_counts.get("allocating", 0),
         "shipped": status_counts.get("shipped", 0),
@@ -562,17 +859,39 @@ def build_ai_insights(
     }
 
 
-def get_ai_insights() -> dict:
-    stores = Store.query.order_by(Store.id.asc()).all()
-    inventory = SupplyInventory.query.order_by(SupplyInventory.id.asc()).all()
-    requests = SupplyRequest.query.order_by(SupplyRequest.created_at.desc()).all()
+def _scoped_entities(scope: SupplyScope) -> tuple[list[Store], list[SupplyInventory], list[SupplyRequest]]:
+    if scope.role == "store":
+        stores = [scope.store] if scope.store else []
+        if not scope.store or not scope.store.supplier_id:
+            return stores, [], []
+        store_ids = [scope.store.id]
+    else:
+        stores = list(scope.bound_stores)
+        store_ids = [store.id for store in stores]
+    if not store_ids:
+        return stores, [], []
+    inventory = (
+        SupplyInventory.query.filter(SupplyInventory.store_id.in_(store_ids))
+        .order_by(SupplyInventory.store_id.asc(), SupplyInventory.id.asc())
+        .all()
+    )
+    requests = (
+        SupplyRequest.query.filter(SupplyRequest.store_id.in_(store_ids))
+        .order_by(SupplyRequest.created_at.desc(), SupplyRequest.id.desc())
+        .all()
+    )
+    return stores, inventory, requests
+
+
+def get_ai_insights(scope: SupplyScope | None = None) -> dict:
+    scoped = scope or resolve_scope(role="supplier")
+    stores, inventory, requests = _scoped_entities(scoped)
     return build_ai_insights(stores, inventory, requests)
 
 
-def get_dashboard() -> dict:
-    stores = Store.query.order_by(Store.id.asc()).all()
-    inventory = SupplyInventory.query.order_by(SupplyInventory.store_id.asc(), SupplyInventory.id.asc()).all()
-    requests = SupplyRequest.query.order_by(SupplyRequest.created_at.desc(), SupplyRequest.id.desc()).all()
+def get_dashboard(scope: SupplyScope | None = None) -> dict:
+    scoped = scope or resolve_scope(role="supplier")
+    stores, inventory, requests = _scoped_entities(scoped)
     store_stats = _store_stats(stores, requests)
     status_order = {"pending": 0, "allocating": 1, "shipped": 2, "received": 3}
     requests.sort(
@@ -606,6 +925,9 @@ def get_dashboard() -> dict:
 
     return {
         "stores": [store.to_public(**store_stats.get(store.id, {})) for store in stores],
+        "store_options": scoped.store_options(),
+        "scope": scoped.to_public(),
+        "collaboration": collaboration_payload(scoped),
         "inventory": inventory_public,
         "requests": requests_public,
         "metrics": _metrics(stores, inventory, requests),
@@ -617,25 +939,29 @@ def get_dashboard() -> dict:
             "substitutes": SUBSTITUTE_RULES,
             "near_expiry_days": NEAR_EXPIRY_DAYS,
             "knowledge_note": "来源引用复用智膳智库，标准原文与检测结论以官方文本/实验室结果为准。",
+            "demo_mode": True,
+            "permission_note": DEMO_PERMISSION_NOTE,
+            "role_isolation": "store_only_current_store" if scoped.role == "store" else "supplier_bound_stores",
         },
     }
 
 
-def list_requests(*, status: str = "", query: str = "") -> list[dict]:
-    sql = SupplyRequest.query
-    if status:
-        if status not in REQUEST_STATUS:
-            raise ValidationError("未知的要货状态")
-        sql = sql.filter(SupplyRequest.status == status)
-    if query:
-        keyword = f"%{query.strip()}%"
-        sql = sql.filter(
-            SupplyRequest.ingredient_name.like(keyword)
-            | SupplyRequest.request_no.like(keyword)
-            | SupplyRequest.store.has(Store.name.like(keyword))
-        )
-    results = []
-    for item in sql.order_by(SupplyRequest.created_at.desc()).all():
+def list_requests(*, status: str = "", query: str = "", scope: SupplyScope | None = None) -> list[dict]:
+    scoped = scope or resolve_scope(role="supplier")
+    if status and status not in REQUEST_STATUS:
+        raise ValidationError("未知的要货状态")
+    _, _, requests = _scoped_entities(scoped)
+    results: list[dict] = []
+    keyword = query.strip().lower()
+    for item in requests:
+        if status and item.status != status:
+            continue
+        if keyword:
+            haystack = " ".join(
+                [item.ingredient_name, item.request_no, item.store.name if item.store else ""]
+            ).lower()
+            if keyword not in haystack:
+                continue
         public = item.to_public()
         if not public.get("knowledge_refs"):
             public["knowledge_refs"] = _knowledge_refs_for(
@@ -647,12 +973,13 @@ def list_requests(*, status: str = "", query: str = "") -> list[dict]:
     return results
 
 
-def list_inventory(*, store_id: int | None = None) -> list[dict]:
-    sql = SupplyInventory.query
-    if store_id:
-        sql = sql.filter(SupplyInventory.store_id == store_id)
+def list_inventory(*, store_id: int | None = None, scope: SupplyScope | None = None) -> list[dict]:
+    scoped = scope or resolve_scope(role="supplier")
+    _, inventory, _ = _scoped_entities(scoped)
+    if store_id is not None:
+        inventory = [item for item in inventory if item.store_id == store_id]
     results = []
-    for item in sql.order_by(SupplyInventory.id.asc()).all():
+    for item in inventory:
         public = item.to_public()
         public["knowledge_refs"] = _knowledge_refs_for(
             item.ingredient_name,
@@ -663,18 +990,25 @@ def list_inventory(*, store_id: int | None = None) -> list[dict]:
     return results
 
 
-def list_stores() -> list[dict]:
-    stores = Store.query.order_by(Store.id.asc()).all()
-    requests = SupplyRequest.query.all()
+def list_stores(scope: SupplyScope | None = None) -> list[dict]:
+    scoped = scope or resolve_scope(role="supplier")
+    stores, _, requests = _scoped_entities(scoped)
     stats = _store_stats(stores, requests)
     return [store.to_public(**stats.get(store.id, {})) for store in stores]
 
 
-def update_inventory_expiry(inventory_id: int, payload: dict) -> dict:
+def update_inventory_expiry(
+    inventory_id: int, payload: dict, *, scope: SupplyScope | None = None
+) -> dict:
     """供货商标记批次到期日；系统据此计算临期优先级。"""
+    _require_role(scope, "supplier")
     item = db.session.get(SupplyInventory, inventory_id)
     if not item:
         raise NotFoundError("库存批次不存在", details={"inventory_id": inventory_id})
+    if scope is not None and (
+        not scope.supplier or not item.store or item.store.supplier_id != scope.supplier.id
+    ):
+        raise ForbiddenError("该批次不属于当前供货商的绑定门店")
     raw_expiry = payload.get("expiry_at")
     if raw_expiry:
         item.expiry_at = _parse_datetime(raw_expiry, "批次到期时间")
@@ -685,9 +1019,10 @@ def update_inventory_expiry(inventory_id: int, payload: dict) -> dict:
     return item.to_public()
 
 
-def create_request(payload: dict) -> dict:
+def create_request(payload: dict, *, scope: SupplyScope | None = None) -> dict:
+    _require_role(scope, "store")
     store_id = _as_int(payload.get("store_id"), "门店")
-    _store_or_404(store_id)
+    store = _require_store_bound(scope, store_id)
     ingredient_name = str(payload.get("ingredient_name") or "").strip()
     if not ingredient_name:
         raise ValidationError("请填写食材名称")
@@ -718,7 +1053,7 @@ def create_request(payload: dict) -> dict:
         urgency=urgency,
         note=note,
         status="pending",
-        supplier_name=inventory.supplier_name if inventory else "华北优鲜供应链",
+        supplier_name=store.supplier.name if store.supplier else (inventory.supplier_name if inventory else ""),
         stock_status=stock_status,
         shortage_reason=shortage_reason,
         batch_no="",
@@ -732,13 +1067,17 @@ def create_request(payload: dict) -> dict:
     return item.to_public()
 
 
-def update_request(request_id: int, payload: dict) -> dict:
+def update_request(
+    request_id: int, payload: dict, *, scope: SupplyScope | None = None
+) -> dict:
     """门店只能在「待确认」阶段修改要货内容。"""
+    _require_role(scope, "store")
     item = _request_or_404(request_id)
+    _ensure_request_access(item, scope)
     if item.status != "pending":
         raise ConflictError("只有待确认的要货单可以修改")
     store_id = _as_int(payload.get("store_id", item.store_id), "门店")
-    _store_or_404(store_id)
+    store = _require_store_bound(scope, store_id)
     ingredient_name = str(payload.get("ingredient_name", item.ingredient_name) or "").strip()
     if not ingredient_name:
         raise ValidationError("请填写食材名称")
@@ -766,7 +1105,7 @@ def update_request(request_id: int, payload: dict) -> dict:
     item.expected_ship_at = None
     item.urgency = urgency
     item.note = note
-    item.supplier_name = inventory.supplier_name if inventory else "华北优鲜供应链"
+    item.supplier_name = store.supplier.name if store.supplier else (inventory.supplier_name if inventory else "")
     item.stock_status = stock_status
     item.shortage_reason = shortage_reason
     item.batch_no = ""
@@ -779,9 +1118,11 @@ def update_request(request_id: int, payload: dict) -> dict:
     return item.to_public()
 
 
-def withdraw_request(request_id: int) -> dict:
+def withdraw_request(request_id: int, *, scope: SupplyScope | None = None) -> dict:
     """门店撤回尚未确认的要货单。"""
+    _require_role(scope, "store")
     item = _request_or_404(request_id)
+    _ensure_request_access(item, scope)
     if item.status != "pending":
         raise ConflictError("只有待确认的要货单可以撤回")
     request_no = item.request_no
@@ -790,8 +1131,12 @@ def withdraw_request(request_id: int) -> dict:
     return {"deleted_id": request_id, "request_no": request_no}
 
 
-def allocate_request(request_id: int, payload: dict) -> dict:
+def allocate_request(
+    request_id: int, payload: dict, *, scope: SupplyScope | None = None
+) -> dict:
+    _require_role(scope, "supplier")
     item = _request_or_404(request_id)
+    _ensure_request_access(item, scope)
     if item.status != "pending":
         raise ConflictError("只有待确认的要货单可以配货")
     quantity = _as_float(payload.get("supplier_quantity") or item.quantity, "配货数量")
@@ -818,7 +1163,9 @@ def allocate_request(request_id: int, payload: dict) -> dict:
         inventory = _find_inventory(item.store_id, substitute_name or item.ingredient_name)
     if inventory is None or (substitute_name and inventory.available_quantity <= 0):
         if substitute_name:
-            inventory = _find_inventory_any_store(substitute_name)
+            inventory = _find_inventory_any_store(
+                substitute_name, scope.store_ids if scope is not None else None
+            )
     if inventory is None:
         inventory = item.inventory
 
@@ -880,8 +1227,10 @@ def allocate_request(request_id: int, payload: dict) -> dict:
     return item.to_public()
 
 
-def ship_request(request_id: int) -> dict:
+def ship_request(request_id: int, *, scope: SupplyScope | None = None) -> dict:
+    _require_role(scope, "supplier")
     item = _request_or_404(request_id)
+    _ensure_request_access(item, scope)
     if item.status != "allocating":
         raise ConflictError("只有配货中的要货单可以发货")
     item.status = "shipped"
@@ -891,8 +1240,10 @@ def ship_request(request_id: int) -> dict:
     return item.to_public()
 
 
-def receive_request(request_id: int) -> dict:
+def receive_request(request_id: int, *, scope: SupplyScope | None = None) -> dict:
+    _require_role(scope, "store")
     item = _request_or_404(request_id)
+    _ensure_request_access(item, scope)
     if item.status != "shipped":
         raise ConflictError("只有已发货的要货单可以签收")
     quantity = item.supplier_quantity if item.supplier_quantity is not None else item.quantity
@@ -908,8 +1259,11 @@ def receive_request(request_id: int) -> dict:
     return item.to_public()
 
 
-def batch_allocate(request_ids: list[int], payload: dict) -> dict:
+def batch_allocate(
+    request_ids: list[int], payload: dict, *, scope: SupplyScope | None = None
+) -> dict:
     """批量确认普通需求；库存不足的单据跳过并返回原因，交由人工替代配货。"""
+    _require_role(scope, "supplier")
     if not request_ids:
         raise ValidationError("请选择要配货的需求")
     ids = list(dict.fromkeys(request_ids))
@@ -923,6 +1277,11 @@ def batch_allocate(request_ids: list[int], payload: dict) -> dict:
         if item is None:
             failed.append({"id": request_id, "reason": "需求不存在"})
             continue
+        try:
+            _ensure_request_access(item, scope)
+        except ForbiddenError as exc:
+            failed.append({"id": item.id, "request_no": item.request_no, "reason": str(exc)})
+            continue
         if item.status != "pending":
             failed.append({"id": item.id, "request_no": item.request_no, "reason": "只有待确认需求可以配货"})
             continue
@@ -933,7 +1292,9 @@ def batch_allocate(request_ids: list[int], payload: dict) -> dict:
         inventory = _find_inventory(item.store_id, check_name)
         if inventory is None or inventory.available_quantity <= 0:
             if item.substitute_name:
-                inventory = _find_inventory_any_store(check_name)
+                inventory = _find_inventory_any_store(
+                    check_name, scope.store_ids if scope is not None else None
+                )
         if inventory is None or inventory.available_quantity + 0.0001 < item.quantity:
             failed.append(
                 {
@@ -950,6 +1311,7 @@ def batch_allocate(request_ids: list[int], payload: dict) -> dict:
                     **payload,
                     "supplier_quantity": item.quantity,
                 },
+                scope=scope,
             )
             allocated.append(result)
         except Exception as exc:  # noqa: BLE001 - 批量操作需要逐单返回失败原因
@@ -959,8 +1321,9 @@ def batch_allocate(request_ids: list[int], payload: dict) -> dict:
     return {"allocated": allocated, "failed": failed, "count": len(allocated)}
 
 
-def batch_ship(request_ids: list[int]) -> dict:
+def batch_ship(request_ids: list[int], *, scope: SupplyScope | None = None) -> dict:
     """一键发货：只处理配货中的单据，其他状态返回失败原因。"""
+    _require_role(scope, "supplier")
     if not request_ids:
         raise ValidationError("请选择要发货的需求")
     ids = list(dict.fromkeys(request_ids))
@@ -974,22 +1337,36 @@ def batch_ship(request_ids: list[int]) -> dict:
             failed.append({"id": request_id, "reason": "需求不存在"})
             continue
         try:
-            shipped.append(ship_request(item.id))
+            _ensure_request_access(item, scope)
+            shipped.append(ship_request(item.id, scope=scope))
         except Exception as exc:  # noqa: BLE001
             db.session.rollback()
             failed.append({"id": item.id, "request_no": item.request_no, "reason": str(exc)})
     return {"shipped": shipped, "failed": failed, "count": len(shipped)}
 
 
-def reset_demo() -> dict:
+def reset_demo(scope: SupplyScope | None = None) -> dict:
+    store_code = scope.store.code if scope and scope.store else None
+    supplier_name = scope.supplier.name if scope and scope.supplier else None
     SupplyRequest.query.delete(synchronize_session=False)
     SupplyInventory.query.delete(synchronize_session=False)
     Store.query.delete(synchronize_session=False)
+    SupplySupplier.query.delete(synchronize_session=False)
     db.session.commit()
+    db.session.expunge_all()
     from ..seed.supply_seed import seed_supply_demo
 
     result = seed_supply_demo(force=True)
-    result["dashboard"] = get_dashboard()
+    seeded_store = Store.query.filter_by(code=store_code).first() if store_code else None
+    seeded_supplier = (
+        SupplySupplier.query.filter_by(name=supplier_name).first() if supplier_name else None
+    )
+    refreshed = resolve_scope(
+        role=scope.role if scope else "supplier",
+        store_id=seeded_store.id if seeded_store else None,
+        supplier_id=seeded_supplier.id if seeded_supplier else None,
+    )
+    result["dashboard"] = get_dashboard(refreshed)
     return result
 
 
