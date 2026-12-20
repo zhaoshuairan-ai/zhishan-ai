@@ -36,10 +36,13 @@ import type {
   SupplyBatchAllocateResult,
   SupplyBatchShipResult,
   SupplyCreateRequestPayload,
+  SupplyCollaborationPayload,
   SupplyDashboard,
   SupplyDemoResetResult,
   SupplyInventory,
+  SupplyJoinResult,
   SupplyRequest,
+  SupplyScopeParams,
   SupplyUpdateRequestPayload,
   UploadResult,
   User,
@@ -295,26 +298,101 @@ export const pantryApi = {
   notifyTest: () => api.post<{ counts: { expiring: number; expired: number }; channels: Array<{ channel: string; status: string; detail: string }> }>('/pantry/notify-test'),
 }
 
+function supplyScopeParams(scope?: SupplyScopeParams): Record<string, unknown> {
+  if (!scope) return {}
+  const params: Record<string, unknown> = { role: scope.role }
+  if (scope.store_id !== undefined && scope.store_id !== null && scope.store_id !== 'all') {
+    params.store_id = scope.store_id
+  }
+  if (scope.supplier_id !== undefined && scope.supplier_id !== null) {
+    params.supplier_id = scope.supplier_id
+  }
+  return params
+}
+
+function supplyScopeQuery(scope?: SupplyScopeParams): string {
+  const params = new URLSearchParams()
+  Object.entries(supplyScopeParams(scope)).forEach(([key, value]) => {
+    params.set(key, String(value))
+  })
+  const text = params.toString()
+  return text ? `?${text}` : ''
+}
+
 export const supplyApi = {
-  dashboard: () => api.get<SupplyDashboard>('/supply/dashboard'),
-  aiInsights: () => api.get<SupplyAiInsights>('/supply/ai-insights'),
-  updateInventoryExpiry: (id: number, expiry_at: string | null) =>
-    api.patch<{ inventory: SupplyInventory }>(`/supply/inventory/${id}/expiry`, {
-      expiry_at,
-    }),
-  createRequest: (payload: SupplyCreateRequestPayload) =>
-    api.post<{ request: SupplyRequest }>('/supply/requests', payload),
-  updateRequest: (id: number, payload: SupplyUpdateRequestPayload) =>
-    api.put<{ request: SupplyRequest }>(`/supply/requests/${id}`, payload),
-  withdrawRequest: (id: number) =>
-    api.delete<{ deleted_id: number; request_no: string }>(`/supply/requests/${id}`),
-  allocate: (id: number, payload: SupplyAllocatePayload) =>
-    api.post<{ request: SupplyRequest }>(`/supply/requests/${id}/allocate`, payload),
-  batchAllocate: (payload: { request_ids: number[]; expected_ship_at?: string; batch_no?: string }) =>
-    api.post<SupplyBatchAllocateResult>('/supply/requests/batch-allocate', payload),
-  batchShip: (payload: { request_ids: number[] }) =>
-    api.post<SupplyBatchShipResult>('/supply/requests/batch-ship', payload),
-  ship: (id: number) => api.post<{ request: SupplyRequest }>(`/supply/requests/${id}/ship`, {}),
-  receive: (id: number) => api.post<{ request: SupplyRequest }>(`/supply/requests/${id}/receive`, {}),
-  resetDemo: () => api.post<SupplyDemoResetResult>('/supply/demo-reset', {}),
+  dashboard: (scope?: SupplyScopeParams) =>
+    api.get<SupplyDashboard>('/supply/dashboard', supplyScopeParams(scope)),
+  aiInsights: (scope?: SupplyScopeParams) =>
+    api.get<SupplyAiInsights>('/supply/ai-insights', supplyScopeParams(scope)),
+  collaboration: (scope?: SupplyScopeParams) =>
+    api.get<SupplyCollaborationPayload>('/supply/collaboration', supplyScopeParams(scope)),
+  joinCollaboration: (
+    payload: { store_id: number; invite_code: string },
+    scope?: SupplyScopeParams,
+  ) =>
+    api.post<SupplyJoinResult>(
+      `/supply/collaboration/join${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  refreshInvite: (scope?: SupplyScopeParams) =>
+    api.post<SupplyCollaborationPayload>(
+      `/supply/collaboration/invite/refresh${supplyScopeQuery(scope)}`,
+      {},
+    ),
+  unbindStore: (storeId: number, scope?: SupplyScopeParams) =>
+    api.delete<SupplyCollaborationPayload>(
+      `/supply/collaboration/stores/${storeId}${supplyScopeQuery(scope)}`,
+    ),
+  updateInventoryExpiry: (id: number, expiry_at: string | null, scope?: SupplyScopeParams) =>
+    api.patch<{ inventory: SupplyInventory }>(
+      `/supply/inventory/${id}/expiry${supplyScopeQuery(scope)}`,
+      { expiry_at },
+    ),
+  createRequest: (payload: SupplyCreateRequestPayload, scope?: SupplyScopeParams) =>
+    api.post<{ request: SupplyRequest }>(
+      `/supply/requests${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  updateRequest: (id: number, payload: SupplyUpdateRequestPayload, scope?: SupplyScopeParams) =>
+    api.put<{ request: SupplyRequest }>(
+      `/supply/requests/${id}${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  withdrawRequest: (id: number, scope?: SupplyScopeParams) =>
+    api.delete<{ deleted_id: number; request_no: string }>(
+      `/supply/requests/${id}${supplyScopeQuery(scope)}`,
+    ),
+  allocate: (id: number, payload: SupplyAllocatePayload, scope?: SupplyScopeParams) =>
+    api.post<{ request: SupplyRequest }>(
+      `/supply/requests/${id}/allocate${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  batchAllocate: (
+    payload: { request_ids: number[]; expected_ship_at?: string; batch_no?: string },
+    scope?: SupplyScopeParams,
+  ) =>
+    api.post<SupplyBatchAllocateResult>(
+      `/supply/requests/batch-allocate${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  batchShip: (payload: { request_ids: number[] }, scope?: SupplyScopeParams) =>
+    api.post<SupplyBatchShipResult>(
+      `/supply/requests/batch-ship${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  ship: (id: number, scope?: SupplyScopeParams) =>
+    api.post<{ request: SupplyRequest }>(
+      `/supply/requests/${id}/ship${supplyScopeQuery(scope)}`,
+      {},
+    ),
+  receive: (id: number, scope?: SupplyScopeParams) =>
+    api.post<{ request: SupplyRequest }>(
+      `/supply/requests/${id}/receive${supplyScopeQuery(scope)}`,
+      {},
+    ),
+  resetDemo: (scope?: SupplyScopeParams) =>
+    api.post<SupplyDemoResetResult>(
+      `/supply/demo-reset${supplyScopeQuery(scope)}`,
+      {},
+    ),
 }

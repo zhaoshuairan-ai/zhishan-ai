@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import type { SupplyAiInsight, SupplyDashboard, SupplyMetrics } from '@/api/types'
 import type { SupplyPortalView } from '@/stores/supplyPortal'
 import { formatDate } from '@/utils/format'
+import SupplyInviteCard from './SupplyInviteCard.vue'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -11,11 +12,14 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   navigate: [view: SupplyPortalView]
+  refresh: []
 }>()
 
 const EMPTY_METRICS: SupplyMetrics = {
   stores: 0,
   requests: 0,
+  today_requests: 0,
+  today_received: 0,
   pending: 0,
   allocating: 0,
   shipped: 0,
@@ -35,6 +39,12 @@ const requests = computed(() => props.dashboard?.requests || [])
 const inventory = computed(() => props.dashboard?.inventory || [])
 const ai = computed(() => props.dashboard?.ai || null)
 const nearExpiryDays = computed(() => props.dashboard?.meta?.near_expiry_days ?? 3)
+const supplierCollaboration = computed(
+  () => props.dashboard?.collaboration?.supplier || null,
+)
+const supplierId = computed(
+  () => props.dashboard?.scope?.supplier_id || supplierCollaboration.value?.id || null,
+)
 
 function pad(value: number): string {
   return String(value).padStart(2, '0')
@@ -63,9 +73,6 @@ const businessDate = computed(() => localDateKey(parseBusinessDate()))
 const weekday = computed(() => ai.value?.context.weekday || '')
 const weather = computed(() => ai.value?.context.weather || '天气数据待同步')
 const coverageDays = computed(() => ai.value?.context.coverage_days ?? 2)
-const todayRequests = computed(() =>
-  requests.value.filter((item) => dateKey(item.created_at) === businessDate.value),
-)
 
 const fulfillmentRate = computed(() => {
   const raw = Number(metrics.value.fulfillment_rate || 0)
@@ -110,22 +117,32 @@ interface KpiCard {
 const kpis = computed<KpiCard[]>(() => [
   {
     key: 'stores',
-    label: '门店总数',
+    label: '绑定门店',
     value: metrics.value.stores,
     suffix: '家',
-    hint: '全平台在营门店',
+    hint: '仅本供货商协同范围',
     tone: 'green',
     icon: 'Shop',
     view: 'store',
   },
   {
     key: 'today',
-    label: '今日需求',
-    value: todayRequests.value.length,
+    label: '今日新需求',
+    value: metrics.value.today_requests,
     suffix: '单',
-    hint: `${businessDate.value} 新建要货`,
+    hint: `累计需求 ${metrics.value.requests} 单`,
     tone: 'teal',
     icon: 'DocumentAdd',
+    view: 'store',
+  },
+  {
+    key: 'requests',
+    label: '累计需求',
+    value: metrics.value.requests,
+    suffix: '单',
+    hint: `待确认 ${metrics.value.pending}、配货中 ${metrics.value.allocating}、已发货 ${metrics.value.shipped}、已签收 ${metrics.value.received}`,
+    tone: 'green',
+    icon: 'Tickets',
     view: 'store',
   },
   {
@@ -173,7 +190,8 @@ const kpis = computed<KpiCard[]>(() => [
     label: '履约完成率',
     value: fulfillmentRate.value,
     suffix: '%',
-    hint: '已签收 / 全部要货',
+    hint: `已签收 ${metrics.value.received} / 累计 ${metrics.value.requests}`,
+
     tone: 'mint',
     icon: 'TrendCharts',
     view: 'overview',
@@ -320,14 +338,14 @@ function trendHeight(value: number): string {
             <span class="eyebrow-pulse" />
             ENTERPRISE SUPPLY COMMAND
             <span class="eyebrow-sep" />
-            全平台指挥台
+            企业协同指挥台
           </div>
           <h1>企业供应链 <span>指挥台</span></h1>
           <p>
-            从门店缺料提报、供货商汇总配货到批次食安溯源，把全平台要货、库存与履约状态收进一张实时看板。
+            从绑定门店缺料提报、供货商汇总配货到批次食安溯源，把协同范围内的要货、库存与履约状态收进一张实时看板。
           </p>
           <div class="hero-facts">
-            <span><b>{{ metrics.stores }}</b> 家门店</span>
+            <span><b>{{ metrics.stores }}</b> 家绑定门店</span>
             <span><b>{{ metrics.open_requests }}</b> 条进行中</span>
             <span><b>{{ metrics.urgent_open }}</b> 条加急</span>
             <span class="hero-updated">{{ updatedLabel() }}</span>
@@ -343,15 +361,15 @@ function trendHeight(value: number): string {
               </div>
             </div>
             <div class="ring-caption">
-              <b>全平台履约</b>
-              <small>{{ metrics.received }} 已签收 / {{ metrics.requests }} 总需求</small>
+              <b>绑定门店履约</b>
+              <small>{{ metrics.received }} 已签收 / {{ metrics.requests }} 累计需求</small>
             </div>
           </div>
 
           <div class="mini-distribution">
             <div class="mini-head">
-              <span>门店需求分布</span>
-              <em>全平台</em>
+              <span>绑定门店需求分布</span>
+              <em>协同范围</em>
             </div>
             <div v-for="store in storeStats" :key="store.id" class="mini-store-row">
               <span class="mini-store-name">{{ store.name }}</span>
@@ -384,7 +402,7 @@ function trendHeight(value: number): string {
           业务日 {{ businessDate }}<template v-if="weekday"> · {{ weekday }}</template>
         </span>
         <span>{{ weather }} · 建议覆盖 {{ coverageDays }} 天备货</span>
-        <span class="hero-scope">统计口径：全平台 · 不随单店筛选变化</span>
+        <span class="hero-scope">统计口径：已绑定门店 · 按企业协同范围隔离</span>
       </div>
     </div>
 
@@ -393,14 +411,22 @@ function trendHeight(value: number): string {
     </div>
 
     <template v-else>
+      <SupplyInviteCard
+        :collaboration="supplierCollaboration"
+        :supplier-id="supplierId"
+        :loading="loading"
+        mode="summary"
+        @refresh="emit('refresh')"
+      />
+
       <section class="overview-section">
         <div class="section-head">
           <div>
-            <span class="section-kicker">PLATFORM KPI · LIVE</span>
-            <h2>全平台实时指标</h2>
-            <p>门店、需求、履约、缺口与批次风险统一口径；日期随演示数据同步刷新。</p>
+            <span class="section-kicker">ENTERPRISE KPI · LIVE</span>
+            <h2>绑定门店实时指标</h2>
+            <p>今日与累计需求、履约、缺口与批次风险统一口径；仅统计本供货商已绑定的门店。</p>
           </div>
-          <span class="scope-chip">全平台口径</span>
+          <span class="scope-chip">企业协同口径</span>
         </div>
 
         <div class="kpi-grid">

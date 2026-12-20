@@ -16,6 +16,7 @@ import {
   findSupplyIngredient,
   groupSupplyIngredients,
 } from '@/data/supplyIngredients'
+import SupplyStoreBindingCard from './SupplyStoreBindingCard.vue'
 import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
 
 const props = defineProps<{
@@ -84,6 +85,18 @@ function blankForm(): SupplyCreateRequestPayload {
 const form = reactive<SupplyCreateRequestPayload>(blankForm())
 const stores = computed(() => props.dashboard?.stores || [])
 const currentStore = computed(() => stores.value.find((store) => store.id === currentStoreId.value) || null)
+const storeCollaboration = computed(
+  () => props.dashboard?.collaboration?.store || null,
+)
+const canCreate = computed(() => {
+  const collab = storeCollaboration.value
+  if (collab) return collab.bound && collab.can_create_request
+  return Boolean(props.dashboard?.scope?.can_create_request ?? true)
+})
+const scope = computed(() => {
+  const storeId = currentStoreId.value || props.storeId || null
+  return storeId ? { role: 'store' as const, store_id: storeId } : undefined
+})
 const storeRequests = computed(() =>
   (props.dashboard?.requests || []).filter((item) => item.store_id === currentStoreId.value),
 )
@@ -311,6 +324,10 @@ function normalizeExpectedAt(): string {
 }
 
 async function submitForm() {
+  if (!canCreate.value) {
+    ElMessage.warning('本店尚未绑定供货商，请输入企业协同邀请码后再提交要货')
+    return
+  }
   if (!currentStoreId.value) {
     ElMessage.warning('请先选择要货门店')
     return
@@ -341,10 +358,10 @@ async function submitForm() {
       note: form.note.trim(),
     }
     if (editingId.value) {
-      await supplyApi.updateRequest(editingId.value, payload)
+      await supplyApi.updateRequest(editingId.value, payload, scope.value)
       ElMessage.success('要货需求已更新')
     } else {
-      const result = await supplyApi.createRequest(payload)
+      const result = await supplyApi.createRequest(payload, scope.value)
       ElMessage.success(
         result.request.stock_status === 'shortage'
           ? '要货需求已提交，供货商将优先确认替代方案'
@@ -374,7 +391,7 @@ async function receive(item: SupplyRequest) {
   }
   receivingId.value = item.id
   try {
-    await supplyApi.receive(item.id)
+    await supplyApi.receive(item.id, scope.value)
     ElMessage.success('已签收，批次库存与协同状态已更新')
     emit('refresh')
   } catch (error) {
@@ -396,7 +413,7 @@ async function withdraw(item: SupplyRequest) {
   }
   withdrawingId.value = item.id
   try {
-    await supplyApi.withdrawRequest(item.id)
+    await supplyApi.withdrawRequest(item.id, scope.value)
     if (editingId.value === item.id) resetForm()
     ElMessage.success('要货需求已撤回')
     emit('refresh')
@@ -467,6 +484,14 @@ function openTrace(item: SupplyRequest) {
     </div>
 
     <template v-else>
+      <SupplyStoreBindingCard
+        :collaboration="storeCollaboration"
+        :store-id="currentStoreId || null"
+        :store-name="currentStore?.name"
+        :loading="props.loading"
+        @joined="emit('refresh')"
+      />
+
       <section class="store-kpis" aria-label="本店要货指标">
         <article class="store-kpi current-store">
           <span class="kpi-label">当前门店</span>
@@ -495,7 +520,15 @@ function openTrace(item: SupplyRequest) {
         </button>
       </section>
 
-      <section id="request-form" class="request-form-card">
+      <section v-if="!canCreate" class="request-locked-card">
+        <span class="locked-icon"><el-icon><Lock /></el-icon></span>
+        <div>
+          <strong>要货入口已锁定</strong>
+          <p>本店尚未绑定供货商企业协同。请在上方输入供货商邀请码完成绑定，绑定成功后才能提交要货。</p>
+        </div>
+      </section>
+
+      <section v-if="canCreate" id="request-form" class="request-form-card">
         <header class="form-head">
           <div>
             <span class="section-kicker">{{ editingId ? 'EDIT REQUEST' : 'NEW REQUEST' }}</span>
@@ -1022,6 +1055,39 @@ function openTrace(item: SupplyRequest) {
 .request-form-card {
   padding: 20px 22px 16px;
   border-top: 3px solid var(--supply-mint, #0f7b6c);
+}
+
+.request-locked-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 14px 16px;
+  border: 1px dashed #e4cda9;
+  border-radius: 14px;
+  background: #fffaf1;
+}
+
+.locked-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 9px;
+  background: #f5e9d5;
+  color: #a67532;
+}
+
+.request-locked-card strong {
+  color: #6b4d25;
+  font-size: 11px;
+}
+
+.request-locked-card p {
+  margin: 3px 0 0;
+  color: #967d57;
+  font-size: 9px;
+  line-height: 1.6;
 }
 
 .form-head,

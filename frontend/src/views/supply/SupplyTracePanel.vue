@@ -101,6 +101,9 @@ const consultBatch = ref<TraceBatch | null>(null)
 const requests = computed(() => props.dashboard?.requests || [])
 const inventory = computed(() => props.dashboard?.inventory || [])
 const nearExpiryDays = computed(() => props.dashboard?.meta?.near_expiry_days ?? 3)
+const isStoreScope = computed(() => props.dashboard?.scope?.role === 'store')
+const scopeStoreName = computed(() => props.dashboard?.scope?.store_name || '当前门店')
+const scopeStoreNames = computed(() => props.dashboard?.scope?.bound_store_names || [])
 
 function isNear(days?: number | null, explicit?: boolean): boolean {
   return Boolean(explicit) || (typeof days === 'number' && days <= nearExpiryDays.value)
@@ -202,7 +205,8 @@ const batches = computed<TraceBatch[]>(() => {
     mergeRefs(batch.knowledge_refs, item.knowledge_refs)
   }
 
-  for (const row of inventory.value) {
+  // 超市端只能看到本店已下单/在途/已签收的批次，不展示供货商在库待发库存。
+  for (const row of isStoreScope.value ? [] : inventory.value) {
     if (!row.batch_no) continue
     let batch = map.get(row.batch_no)
     if (!batch) {
@@ -405,24 +409,36 @@ function consultContext(batch: TraceBatch | null): string {
       <div class="trace-hero-main">
         <div class="trace-kicker">
           <span class="trace-dot" />
-          GLOBAL BATCH TRACE
+          {{ isStoreScope ? 'STORE BATCH TRACE' : 'SUPPLIER BATCH TRACE' }}
           <span class="trace-sep" />
-          全局只读溯源
+          {{ isStoreScope ? '本店只读溯源' : '绑定门店只读溯源' }}
         </div>
-        <h2>批次与 <span>食安溯源</span></h2>
+        <h2>{{ isStoreScope ? '本店批次与' : '批次与' }} <span>食安溯源</span></h2>
         <p>
-          按批次追踪食材从供货商/基地、中心仓到门店签收的完整链路；临期批次优先展示，标准引用与知识库原文可回溯。
+          {{
+            isStoreScope
+              ? `只看 ${scopeStoreName} 已确认配货、在途与已签收的批次，其他门店和供货商在库批次不可见。`
+              : '按批次追踪绑定门店从供货商/基地、中心仓到签收的完整链路；临期批次优先展示，标准引用可回溯。'
+          }}
         </p>
         <div class="trace-hero-stats">
           <span><b>{{ batches.length }}</b> 个批次</span>
           <span><b>{{ nearCount }}</b> 个临期/过期</span>
           <span><b>{{ receivedBatchCount }}</b> 个已签收</span>
-          <span><b>{{ coveredStoreCount }}</b> 家门店覆盖</span>
+          <span v-if="isStoreScope"><b>1</b> 家本店</span>
+          <span v-else><b>{{ coveredStoreCount }}</b> 家绑定门店</span>
         </div>
       </div>
       <div class="trace-hero-side">
-        <span class="readonly-badge"><el-icon><Lock /></el-icon> 全局 · 只读</span>
-        <p>溯源视图不改变门店/供货商角色，也不展示配货汇总列表。需要处理缺口请回到供货商配货。</p>
+        <span class="readonly-badge">
+          <el-icon><Lock /></el-icon>
+          {{ isStoreScope ? '本店 · 只读' : '绑定门店 · 只读' }}
+        </span>
+        <p v-if="isStoreScope">只展示本店批次，不展示供货商库存或其他门店记录。需要补货请回到「本店要货」。</p>
+        <p v-else>
+          展示 {{ scopeStoreNames.length ? scopeStoreNames.join(' / ') : '已绑定门店' }} 的批次；不展示未绑定门店。
+          需要处理缺口请回到供货商配货。
+        </p>
         <button type="button" class="trace-refresh" :disabled="loading" @click="emit('refresh')">
           <el-icon><Refresh /></el-icon>
           刷新批次
@@ -444,8 +460,8 @@ function consultContext(batch: TraceBatch | null): string {
           <el-option label="全部食材" value="all" />
           <el-option v-for="name in ingredientOptions" :key="name" :label="name" :value="name" />
         </el-select>
-        <el-select v-model="storeFilter" class="trace-select" placeholder="全部门店">
-          <el-option label="全部门店" value="all" />
+        <el-select v-if="!isStoreScope" v-model="storeFilter" class="trace-select" placeholder="绑定门店">
+          <el-option label="全部绑定门店" value="all" />
           <el-option v-for="store in storeOptions" :key="store.id" :label="store.name" :value="store.id" />
         </el-select>
         <button v-if="hasFilter" type="button" class="clear-filter" @click="clearFilters">清空筛选</button>
@@ -460,7 +476,13 @@ function consultContext(batch: TraceBatch | null): string {
     <div v-else-if="!batches.length" class="trace-empty">
       <el-icon><Box /></el-icon>
       <b>还没有可追溯的批次</b>
-      <span>供货商确认配货后会生成批次号，门店签收后即可在这里查到完整链路。</span>
+      <span>
+        {{
+          isStoreScope
+            ? '本店暂无已配货/在途/已签收批次。供货商确认配货并生成批次后会同步到这里。'
+            : '绑定门店暂无批次。供货商确认配货后会生成批次号，门店签收后即可在这里查到完整链路。'
+        }}
+      </span>
     </div>
 
     <div v-else-if="!filteredBatches.length" class="trace-empty">
@@ -572,7 +594,10 @@ function consultContext(batch: TraceBatch | null): string {
     </div>
 
     <footer class="trace-footnote">
-      <span><el-icon><Lock /></el-icon> 全局只读视图 · 不展示供货商配货汇总</span>
+      <span>
+        <el-icon><Lock /></el-icon>
+        {{ isStoreScope ? '本店只读视图 · 不含其他门店与供货商库存' : '绑定门店只读视图 · 不含未绑定门店' }}
+      </span>
       <span>批次、追溯码与知识引用为追溯线索；检测结论以官方报告/实验室结果为准</span>
     </footer>
 

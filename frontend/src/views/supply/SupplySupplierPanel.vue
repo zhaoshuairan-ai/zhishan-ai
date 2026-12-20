@@ -13,6 +13,7 @@ import type {
   SupplyRequestStatus,
   SupplyUrgency,
 } from '@/api/types'
+import SupplyInviteCard from './SupplyInviteCard.vue'
 import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
 
 const props = defineProps<{
@@ -23,6 +24,21 @@ const props = defineProps<{
 const emit = defineEmits<{
   refresh: []
 }>()
+
+const supplierCollaboration = computed(
+  () => props.dashboard?.collaboration?.supplier || null,
+)
+const supplierScope = computed<{ role: 'supplier'; supplier_id?: number | null }>(() => {
+  const supplierId =
+    props.dashboard?.scope?.supplier_id || supplierCollaboration.value?.id || null
+  return supplierId
+    ? { role: 'supplier' as const, supplier_id: supplierId }
+    : { role: 'supplier' as const }
+})
+const boundStoreLabel = computed(() => {
+  const stores = props.dashboard?.stores || []
+  return stores.length ? stores.map((store) => store.name).join(' / ') : '暂无绑定门店'
+})
 
 type UrgencyFilter = 'all' | SupplyUrgency
 type StatusFilter = 'all' | SupplyRequestStatus
@@ -474,14 +490,18 @@ async function submitAllocate() {
   }
   allocating.value = true
   try {
-    await supplyApi.allocate(item.id, {
-      supplier_quantity: Number(allocateForm.supplier_quantity),
-      batch_no: allocateForm.batch_no.trim(),
-      trace_origin: allocateForm.trace_origin.trim(),
-      trace_code: allocateForm.trace_code.trim(),
-      substitute_name: allocateForm.substitute_name.trim(),
-      expected_ship_at: toIso(allocateForm.expected_ship_at),
-    })
+    await supplyApi.allocate(
+      item.id,
+      {
+        supplier_quantity: Number(allocateForm.supplier_quantity),
+        batch_no: allocateForm.batch_no.trim(),
+        trace_origin: allocateForm.trace_origin.trim(),
+        trace_code: allocateForm.trace_code.trim(),
+        substitute_name: allocateForm.substitute_name.trim(),
+        expected_ship_at: toIso(allocateForm.expected_ship_at),
+      },
+      supplierScope.value,
+    )
     ElMessage.success('配货已确认，可继续安排发货')
     allocateOpen.value = false
     emit('refresh')
@@ -518,7 +538,10 @@ async function batchAllocateNormal() {
   }
   actionLoading.value = true
   try {
-    const result = await supplyApi.batchAllocate({ request_ids: targets.map((item) => item.id) })
+    const result = await supplyApi.batchAllocate(
+      { request_ids: targets.map((item) => item.id) },
+      supplierScope.value,
+    )
     const message = batchResultMessage(result.count, result.failed, '批量确认')
     if (result.failed.length) ElMessage.warning(message)
     else ElMessage.success(message)
@@ -538,7 +561,10 @@ async function batchAllocateGroup(group: SupplierGroup) {
   }
   actionLoading.value = true
   try {
-    const result = await supplyApi.batchAllocate({ request_ids: targets.map((item) => item.id) })
+    const result = await supplyApi.batchAllocate(
+      { request_ids: targets.map((item) => item.id) },
+      supplierScope.value,
+    )
     const message = batchResultMessage(result.count, result.failed, `${group.ingredient_name} 批量确认`)
     if (result.failed.length) ElMessage.warning(message)
     else ElMessage.success(message)
@@ -562,7 +588,7 @@ async function ship(item: SupplyRequest) {
   }
   actionLoading.value = true
   try {
-    await supplyApi.ship(item.id)
+    await supplyApi.ship(item.id, supplierScope.value)
     ElMessage.success('已发货，门店端状态同步更新')
     emit('refresh')
   } catch (error) {
@@ -586,7 +612,7 @@ async function batchShipGroup(group: SupplierGroup) {
   }
   actionLoading.value = true
   try {
-    const result = await supplyApi.batchShip({ request_ids: ids })
+    const result = await supplyApi.batchShip({ request_ids: ids }, supplierScope.value)
     const message = batchResultMessage(result.count, result.failed, '一键发货')
     if (result.failed.length) ElMessage.warning(message)
     else ElMessage.success(message)
@@ -661,6 +687,7 @@ async function saveExpiry() {
         supplyApi.updateInventoryExpiry(
           row.inventory.id,
           row.expiry_input ? toIso(row.expiry_input) : null,
+          supplierScope.value,
         ),
       ),
     )
@@ -731,15 +758,15 @@ const aiContextLabel = computed(() => {
 </script>
 
 <template>
-  <div class="supplier-panel">
+  <div id="supply-supplier-workspace" class="supplier-panel">
     <header class="panel-intro">
       <div>
         <span class="section-kicker">SUPPLIER WORKSPACE · 02</span>
         <h2>供货商配货工作台</h2>
-        <p>按食材汇总门店需求，优先处理加急与缺口，再用批次与溯源完成发货。</p>
+        <p>只汇总已绑定门店需求，优先处理加急、缺口与临期，再用批次与溯源完成发货。</p>
       </div>
       <div class="head-actions">
-        <span class="scope-badge">供货商口径 · 全平台汇总</span>
+        <span class="scope-badge">供货商口径 · {{ boundStoreLabel }}</span>
         <span class="sync-line"><i class="live-dot" />自动同步 · {{ syncLabel }}</span>
         <button type="button" class="sync-btn" :disabled="props.loading" @click="emit('refresh')">
           <el-icon><Refresh /></el-icon>
@@ -764,6 +791,14 @@ const aiContextLabel = computed(() => {
     </div>
 
     <template v-else>
+      <SupplyInviteCard
+        :collaboration="supplierCollaboration"
+        :supplier-id="supplierScope.supplier_id || null"
+        :loading="props.loading"
+        mode="summary"
+        @refresh="emit('refresh')"
+      />
+
       <section class="supplier-kpis" aria-label="供货商关键指标">
         <article v-for="kpi in kpis" :key="kpi.key" class="supplier-kpi" :class="`tone-${kpi.tone}`">
           <span class="kpi-label">{{ kpi.label }}</span>

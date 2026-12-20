@@ -1077,11 +1077,97 @@ export interface SupplyStore {
   manager: string
   phone: string
   status: string
+  supplier_id?: number | null
+  supplier_name?: string
+  supplier_bound_at?: string | null
+  collaboration_status?: 'bound' | 'unbound'
+  collaboration_status_label?: string
   open_requests: number
   urgent_requests: number
   received_today: number
   created_at: string | null
   updated_at: string | null
+}
+
+export interface SupplyStoreOption {
+  id: number
+  name: string
+  code: string
+  manager: string
+  supplier_id?: number | null
+  supplier_name?: string
+  collaboration_status?: 'bound' | 'unbound'
+  collaboration_status_label?: string
+}
+
+export interface SupplyScope {
+  role: SupplyRole
+  role_label: string
+  store_id: number | null
+  store_name: string
+  supplier_id: number | null
+  supplier_name: string
+  bound_store_count: number
+  bound_store_names: string[]
+  is_bound: boolean
+  can_create_request: boolean
+  permission_note: string
+}
+
+export interface SupplySupplierCollaboration {
+  id: number
+  name: string
+  invite_code: string
+  invite_expires_at: string | null
+  invite_valid: boolean
+  invite_status: 'valid' | 'expired'
+  invite_status_label: string
+  contact_name: string
+  phone: string
+  address: string
+  status: string
+  bound_store_count: number
+  bound_stores: SupplyStore[]
+  created_at: string | null
+  updated_at: string | null
+  role?: 'supplier'
+  can_manage?: boolean
+  permission_note?: string
+}
+
+export interface SupplyStoreCollaboration {
+  role: 'store'
+  bound: boolean
+  can_join: boolean
+  can_create_request: boolean
+  store: SupplyStore | null
+  supplier: {
+    id: number
+    name: string
+    contact_name: string
+    phone: string
+    address: string
+  } | null
+  permission_note: string
+}
+
+export interface SupplyCollaborationPayload {
+  role: SupplyRole
+  supplier: SupplySupplierCollaboration | null
+  store: SupplyStoreCollaboration | null
+  permission_note: string
+}
+
+export interface SupplyJoinResult {
+  already_bound: boolean
+  collaboration: SupplyCollaborationPayload
+  message: string
+}
+
+export interface SupplyScopeParams {
+  role: SupplyRole
+  store_id?: number | 'all' | null
+  supplier_id?: number | null
 }
 
 export interface SupplyKnowledgeRef {
@@ -1166,6 +1252,8 @@ export interface SupplyRequest {
 export interface SupplyMetrics {
   stores: number
   requests: number
+  today_requests: number
+  today_received: number
   pending: number
   allocating: number
   shipped: number
@@ -1261,6 +1349,9 @@ export interface SupplyAiInsights {
 
 export interface SupplyDashboard {
   stores: SupplyStore[]
+  store_options: SupplyStoreOption[]
+  scope: SupplyScope
+  collaboration: SupplyCollaborationPayload
   inventory: SupplyInventory[]
   requests: SupplyRequest[]
   metrics: SupplyMetrics
@@ -1272,6 +1363,9 @@ export interface SupplyDashboard {
     substitutes?: Record<string, string[]>
     near_expiry_days?: number
     knowledge_note?: string
+    demo_mode?: boolean
+    permission_note?: string
+    role_isolation?: string
   }
 }
 
