@@ -12,6 +12,13 @@ export type SupplyPortalView =
   | 'overview'
   | 'store'
   | 'supplier'
+  | 'supplier-orders'
+  | 'supplier-fulfillment'
+  | 'supplier-logistics'
+  | 'supplier-bind'
+  | 'command-invites'
+  | 'command-network'
+  | 'audit'
   | 'trace'
   | 'receipt'
   | 'binding'
@@ -21,7 +28,8 @@ const STORE_KEY = 'fsai_supply_current_store'
 
 function readRole(): SupplyRole {
   if (typeof localStorage === 'undefined') return 'store'
-  return localStorage.getItem(ROLE_KEY) === 'supplier' ? 'supplier' : 'store'
+  const saved = localStorage.getItem(ROLE_KEY)
+  return saved === 'supplier' || saved === 'admin' ? saved : 'store'
 }
 
 function readStore(): number | 'all' {

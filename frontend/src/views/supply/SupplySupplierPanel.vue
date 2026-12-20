@@ -13,7 +13,6 @@ import type {
   SupplyRequestStatus,
   SupplyUrgency,
 } from '@/api/types'
-import SupplyInviteCard from './SupplyInviteCard.vue'
 import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
 
 const props = defineProps<{
@@ -77,6 +76,17 @@ const actionLoading = ref(false)
 const allocating = ref(false)
 const allocateOpen = ref(false)
 const allocateTarget = ref<SupplyRequest | null>(null)
+const shipOpen = ref(false)
+const shipping = ref(false)
+const shipTarget = ref<SupplyRequest | null>(null)
+const shipBatchIds = ref<number[]>([])
+const shipForm = reactive({
+  carrier: '顺丰冷链',
+  tracking_no: '',
+  estimated_arrival_at: '',
+  batch_no: '',
+  note: '',
+})
 const traceOpen = ref(false)
 const traceTitle = ref('')
 const traceSubtitle = ref('')
@@ -240,14 +250,14 @@ function groupsFrom(source: SupplyRequest[]): SupplierGroup[] {
         gap: 0,
         suggested: 0,
         earliest: null,
-        status_counts: { pending: 0, allocating: 0, shipped: 0, received: 0 },
+        status_counts: { pending: 0, accepted: 0, allocating: 0, shipped: 0, received: 0 },
       }
       map.set(key, group)
     }
     group.requests.push(item)
     group.total_quantity += item.quantity
     group.status_counts[item.status] += 1
-    if (item.status === 'pending') {
+    if (item.status === 'pending' || item.status === 'accepted') {
       group.pending_count += 1
       group.pending_quantity += item.quantity
       if (item.urgency === 'normal') group.normal_pending.push(item)
@@ -304,8 +314,9 @@ const groups = computed(() => {
 
 const statusTabs = computed(() => [
   { key: 'all' as const, label: '全部', count: requests.value.length },
-  { key: 'pending' as const, label: '待确认', count: requests.value.filter((item) => item.status === 'pending').length },
-  { key: 'allocating' as const, label: '配货中', count: requests.value.filter((item) => item.status === 'allocating').length },
+  { key: 'pending' as const, label: '待接单', count: requests.value.filter((item) => item.status === 'pending').length },
+  { key: 'accepted' as const, label: '已接单', count: requests.value.filter((item) => item.status === 'accepted').length },
+  { key: 'allocating' as const, label: '备货中', count: requests.value.filter((item) => item.status === 'allocating').length },
   { key: 'shipped' as const, label: '已发货', count: requests.value.filter((item) => item.status === 'shipped').length },
   { key: 'received' as const, label: '已签收', count: requests.value.filter((item) => item.status === 'received').length },
 ])
@@ -321,7 +332,9 @@ const todayQuantity = computed(() =>
 
 const todayUnits = computed(() => new Set(todayRequests.value.map((item) => item.unit)).size)
 
-const pendingCount = computed(() => requests.value.filter((item) => item.status === 'pending').length)
+const pendingCount = computed(
+  () => requests.value.filter((item) => item.status === 'pending' || item.status === 'accepted').length,
+)
 const urgentCount = computed(
   () => requests.value.filter((item) => item.urgency === 'urgent' && item.status !== 'received').length,
 )
@@ -428,8 +441,9 @@ const allocateNearExpiry = computed(() => {
 
 function groupStatusSummary(group: SupplierGroup): string {
   const labels: string[] = []
-  if (group.status_counts.pending) labels.push(`待确认 ${group.status_counts.pending}`)
-  if (group.status_counts.allocating) labels.push(`配货中 ${group.status_counts.allocating}`)
+  if (group.status_counts.pending) labels.push(`待接单 ${group.status_counts.pending}`)
+  if (group.status_counts.accepted) labels.push(`已接单 ${group.status_counts.accepted}`)
+  if (group.status_counts.allocating) labels.push(`备货中 ${group.status_counts.allocating}`)
   if (group.status_counts.shipped) labels.push(`已发货 ${group.status_counts.shipped}`)
   if (group.status_counts.received) labels.push(`已签收 ${group.status_counts.received}`)
   return labels.join(' · ')
@@ -529,103 +543,133 @@ async function batchAllocateNormal() {
   }
   try {
     await ElMessageBox.confirm(
-      `将批量确认 ${targets.length} 条普通待确认需求，系统优先使用可供库存；加急单不会进入批量配货。`,
-      '批量确认普通需求',
-      { confirmButtonText: '批量确认', cancelButtonText: '取消', type: 'warning' },
+      `将批量确认 ${targets.length} 条普通待接单需求，接单后进入备货队列；加急单请单条确认。`,
+      '批量确认接单',
+      { confirmButtonText: '批量接单', cancelButtonText: '取消', type: 'warning' },
     )
   } catch {
     return
   }
   actionLoading.value = true
   try {
-    const result = await supplyApi.batchAllocate(
+    const result = await supplyApi.batchAccept(
       { request_ids: targets.map((item) => item.id) },
       supplierScope.value,
     )
-    const message = batchResultMessage(result.count, result.failed, '批量确认')
+    const message = batchResultMessage(result.count, result.failed, '批量接单')
     if (result.failed.length) ElMessage.warning(message)
     else ElMessage.success(message)
     emit('refresh')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '批量确认失败')
+    ElMessage.error(error instanceof Error ? error.message : '批量接单失败')
   } finally {
     actionLoading.value = false
   }
 }
 
 async function batchAllocateGroup(group: SupplierGroup) {
-  const targets = group.normal_pending
+  const targets = group.normal_pending.filter((item) => item.status === 'pending')
   if (!targets.length) {
     ElMessage.info('该食材组没有可批量确认的普通需求')
     return
   }
   actionLoading.value = true
   try {
-    const result = await supplyApi.batchAllocate(
+    const result = await supplyApi.batchAccept(
       { request_ids: targets.map((item) => item.id) },
       supplierScope.value,
     )
-    const message = batchResultMessage(result.count, result.failed, `${group.ingredient_name} 批量确认`)
+    const message = batchResultMessage(result.count, result.failed, `${group.ingredient_name} 批量接单`)
     if (result.failed.length) ElMessage.warning(message)
     else ElMessage.success(message)
     emit('refresh')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '批量确认失败')
+    ElMessage.error(error instanceof Error ? error.message : '批量接单失败')
   } finally {
     actionLoading.value = false
   }
 }
 
-async function ship(item: SupplyRequest) {
-  try {
-    await ElMessageBox.confirm(
-      `确认「${item.ingredient_name} · ${item.store_name}」已装车发货？发货后门店端会同步为已发货。`,
-      '确认发货',
-      { confirmButtonText: '确认发货', cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
-    return
-  }
+async function accept(item: SupplyRequest) {
   actionLoading.value = true
   try {
-    await supplyApi.ship(item.id, supplierScope.value)
-    ElMessage.success('已发货，门店端状态同步更新')
+    await supplyApi.accept(item.id, supplierScope.value)
+    ElMessage.success(`已接单「${item.ingredient_name}」，请安排备货`)
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '接单失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+function openShip(item: SupplyRequest) {
+  shipTarget.value = item
+  shipBatchIds.value = []
+  shipForm.carrier = item.carrier || '顺丰冷链'
+  shipForm.tracking_no = item.tracking_no || `SF${Date.now().toString().slice(-10)}`
+  shipForm.estimated_arrival_at = toInputValue(item.estimated_arrival_at) || defaultShipAt()
+  shipForm.batch_no = item.batch_no
+  shipForm.note = item.shipping_note || ''
+  shipOpen.value = true
+}
+
+async function submitShip() {
+  if (!shipForm.carrier.trim()) {
+    ElMessage.warning('请填写物流公司')
+    return
+  }
+  if (!shipForm.tracking_no.trim()) {
+    ElMessage.warning('请填写物流单号')
+    return
+  }
+  shipping.value = true
+  try {
+    const payload = {
+      carrier: shipForm.carrier.trim(),
+      tracking_no: shipForm.tracking_no.trim(),
+      estimated_arrival_at: toIso(shipForm.estimated_arrival_at) || '',
+      batch_no: shipForm.batch_no.trim(),
+      note: shipForm.note.trim(),
+    }
+    if (shipBatchIds.value.length) {
+      const result = await supplyApi.batchShip(
+        { request_ids: shipBatchIds.value, ...payload },
+        supplierScope.value,
+      )
+      const message = batchResultMessage(result.count, result.failed, '批量发货')
+      if (result.failed.length) ElMessage.warning(message)
+      else ElMessage.success(message)
+    } else if (shipTarget.value) {
+      await supplyApi.ship(shipTarget.value.id, payload, supplierScope.value)
+      ElMessage.success('已发货，物流与批次信息已同步门店')
+    }
+    shipOpen.value = false
     emit('refresh')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '发货失败')
   } finally {
-    actionLoading.value = false
+    shipping.value = false
   }
 }
 
 async function batchShipGroup(group: SupplierGroup) {
   const ids = group.requests.filter((item) => item.status === 'allocating').map((item) => item.id)
   if (!ids.length) return
-  try {
-    await ElMessageBox.confirm(
-      `将「${group.ingredient_name}」的 ${ids.length} 条配货单统一发货，是否继续？`,
-      '一键发货',
-      { confirmButtonText: '确认发货', cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
-    return
-  }
-  actionLoading.value = true
-  try {
-    const result = await supplyApi.batchShip({ request_ids: ids }, supplierScope.value)
-    const message = batchResultMessage(result.count, result.failed, '一键发货')
-    if (result.failed.length) ElMessage.warning(message)
-    else ElMessage.success(message)
-    emit('refresh')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '批量发货失败')
-  } finally {
-    actionLoading.value = false
-  }
+  shipTarget.value = null
+  shipBatchIds.value = ids
+  shipForm.carrier = '顺丰冷链'
+  shipForm.tracking_no = `SF${Date.now().toString().slice(-10)}`
+  shipForm.estimated_arrival_at = defaultShipAt()
+  shipForm.batch_no = group.requests.find((item) => item.batch_no)?.batch_no || ''
+  shipForm.note = ''
+  shipOpen.value = true
 }
 
 function openSubstituteAllocate(group: SupplierGroup) {
-  const target = group.requests.find((item) => item.status === 'pending')
+  const target = group.requests.find(
+    (item) => item.status === 'accepted' || item.status === 'pending',
+  )
   if (target) openAllocate(target)
 }
 
@@ -780,7 +824,7 @@ const aiContextLabel = computed(() => {
           @click="batchAllocateNormal"
         >
           <el-icon><Finished /></el-icon>
-          批量确认普通需求
+          批量确认接单
           <span v-if="batchNormalRequests.length" class="batch-count">{{ batchNormalRequests.length }}</span>
         </el-button>
       </div>
@@ -791,13 +835,20 @@ const aiContextLabel = computed(() => {
     </div>
 
     <template v-else>
-      <SupplyInviteCard
-        :collaboration="supplierCollaboration"
-        :supplier-id="supplierScope.supplier_id || null"
-        :loading="props.loading"
-        mode="summary"
-        @refresh="emit('refresh')"
-      />
+      <section class="supplier-network-strip" aria-label="供货网络范围">
+        <span class="network-label"><el-icon><Connection /></el-icon>供货商工作台 · 绑定网络</span>
+        <strong>
+          {{
+            props.dashboard?.scope?.supplier_name ||
+            supplierCollaboration?.network_name ||
+            supplierCollaboration?.name ||
+            '待绑定供货网络'
+          }}
+        </strong>
+        <span class="network-meta">{{ props.dashboard?.stores?.length ?? 0 }} 家绑定门店</span>
+        <span class="network-meta">{{ inventory.length }} 条网络库存</span>
+        <span class="network-meta">仅本网络需求与批次可见</span>
+      </section>
 
       <section class="supplier-kpis" aria-label="供货商关键指标">
         <article v-for="kpi in kpis" :key="kpi.key" class="supplier-kpi" :class="`tone-${kpi.tone}`">
@@ -938,9 +989,17 @@ const aiContextLabel = computed(() => {
                 type="primary"
                 plain
                 :loading="actionLoading"
-                @click="group.normal_pending.length ? batchAllocateGroup(group) : openSubstituteAllocate(group)"
+                @click="
+                  group.normal_pending.some((item) => item.status === 'pending')
+                    ? batchAllocateGroup(group)
+                    : openSubstituteAllocate(group)
+                "
               >
-                {{ group.normal_pending.length ? '批量配货' : '确认配货' }}
+                {{
+                  group.normal_pending.some((item) => item.status === 'pending')
+                    ? '批量接单'
+                    : '确认配货'
+                }}
               </el-button>
               <el-button
                 v-if="group.gap > 0 && group.pending_count"
@@ -1062,10 +1121,13 @@ const aiContextLabel = computed(() => {
                   <span v-else class="muted-cell">待供方确认</span>
                 </div>
                 <div class="store-cell store-actions" data-label="操作">
-                  <button v-if="item.status === 'pending'" type="button" class="text-action primary" @click="openAllocate(item)">
-                    确认配货
+                  <button v-if="item.status === 'pending'" type="button" class="text-action primary" @click="accept(item)">
+                    确认接单
                   </button>
-                  <button v-else-if="item.status === 'allocating'" type="button" class="text-action primary" @click="ship(item)">
+                  <button v-else-if="item.status === 'accepted'" type="button" class="text-action primary" @click="openAllocate(item)">
+                    配货
+                  </button>
+                  <button v-else-if="item.status === 'allocating'" type="button" class="text-action primary" @click="openShip(item)">
                     发货
                   </button>
                   <span v-else-if="item.status === 'shipped'" class="muted-cell">等待签收</span>
@@ -1163,6 +1225,62 @@ const aiContextLabel = computed(() => {
       <template #footer>
         <el-button @click="allocateOpen = false">取消</el-button>
         <el-button type="primary" :loading="allocating" @click="submitAllocate">确认配货</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="shipOpen" width="620px" class="supply-dialog" :close-on-click-modal="false" destroy-on-close>
+      <template #header>
+        <div class="dialog-heading">
+          <span class="dialog-icon"><el-icon><Van /></el-icon></span>
+          <div>
+            <h3>发货 · 物流与批次</h3>
+            <p>
+              {{
+                shipBatchIds.length
+                  ? `批量发货 ${shipBatchIds.length} 条备货单`
+                  : `${shipTarget?.store_name || ''} · ${shipTarget?.ingredient_name || ''}`
+              }}
+            </p>
+          </div>
+        </div>
+      </template>
+      <el-form label-position="top" class="supply-form ship-form">
+        <div class="form-grid">
+          <el-form-item label="物流公司" required>
+            <el-input v-model="shipForm.carrier" placeholder="如 顺丰冷链 / 京东冷链" />
+          </el-form-item>
+          <el-form-item label="物流单号" required>
+            <el-input v-model="shipForm.tracking_no" placeholder="填写可追踪的运单号" />
+          </el-form-item>
+          <el-form-item label="预计到达时间">
+            <el-date-picker
+              v-model="shipForm.estimated_arrival_at"
+              type="datetime"
+              value-format="YYYY-MM-DDTHH:mm:ss"
+              placeholder="选择预计到店时间"
+              style="width: 100%"
+            />
+          </el-form-item>
+          <el-form-item label="批次号">
+            <el-input v-model="shipForm.batch_no" placeholder="沿用配货批次或重新指定" />
+          </el-form-item>
+        </div>
+        <el-form-item label="物流备注">
+          <el-input
+            v-model="shipForm.note"
+            type="textarea"
+            :rows="3"
+            maxlength="300"
+            show-word-limit
+            placeholder="如 全程 0-4℃ 冷链、到店核对批次与温度记录"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="shipOpen = false">取消</el-button>
+        <el-button type="primary" :loading="shipping" @click="submitShip">
+          确认发货并同步门店
+        </el-button>
       </template>
     </el-dialog>
 
@@ -1398,6 +1516,23 @@ const aiContextLabel = computed(() => {
   background: rgba(255, 255, 255, 0.2);
   font-size: 10px;
 }
+
+.supplier-network-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 13px;
+  padding: 10px 14px;
+  border: 1px solid #cfe7da;
+  border-radius: 12px;
+  color: #4d6b5a;
+  background: #f5fcf8;
+  font-size: 9px;
+}
+
+.supplier-network-strip .network-label { display: inline-flex; align-items: center; gap: 4px; color: #7e9688; }
+.supplier-network-strip strong { color: #1b5f45; font-size: 12px; }
+.supplier-network-strip .network-meta { padding: 2px 6px; border-radius: 999px; background: #e8f5ee; color: #4d7560; }
 
 .supplier-kpis {
   display: grid;

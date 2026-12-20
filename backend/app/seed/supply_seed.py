@@ -7,7 +7,16 @@ from datetime import timedelta
 from sqlalchemy import inspect, text
 
 from ..extensions import db
-from ..models import Store, SupplyInventory, SupplyRequest, SupplySupplier
+from ..models import (
+    AUDIT_ACTIONS,
+    Store,
+    SupplyAuditLog,
+    SupplyInventory,
+    SupplyInvite,
+    SupplyInviteUse,
+    SupplyRequest,
+    SupplySupplier,
+)
 from ..models.user import utcnow
 
 logger = logging.getLogger(__name__)
@@ -249,6 +258,9 @@ def _inventory_rows() -> list[dict]:
 def seed_supply_demo(*, force: bool = False) -> dict:
     """写入企业版演示数据；force=True 时先清空企业版三张表。"""
     if force:
+        SupplyInviteUse.query.delete(synchronize_session=False)
+        SupplyInvite.query.delete(synchronize_session=False)
+        SupplyAuditLog.query.delete(synchronize_session=False)
         SupplyRequest.query.delete(synchronize_session=False)
         SupplyInventory.query.delete(synchronize_session=False)
         Store.query.delete(synchronize_session=False)
@@ -266,7 +278,9 @@ def seed_supply_demo(*, force: bool = False) -> dict:
 
     now = utcnow()
     # 旧库或测试清理只删了门店、没有删供货商时，复用已有企业，避免邀请码唯一键冲突。
-    supplier = SupplySupplier.query.filter_by(invite_code="SUP-8K2M").first()
+    supplier = SupplySupplier.query.filter_by(name="华北优鲜供应链").first()
+    if supplier is None:
+        supplier = SupplySupplier.query.filter_by(invite_code="SUP-8K2M").first()
     if supplier is None:
         supplier = SupplySupplier(
             name="华北优鲜供应链",
@@ -285,6 +299,60 @@ def seed_supply_demo(*, force: bool = False) -> dict:
     supplier.address = "石家庄市裕华区华北冷链集配中心"
     supplier.status = "active"
     supplier.updated_at = now
+    db.session.flush()
+
+    invite_specs = [
+        {
+            "code": "ST-2F7K",
+            "code_type": "store",
+            "label": "门店协同码 · 演示",
+            "max_uses": 10,
+            "single_use": False,
+            "used_count": 1,
+            "status": "active",
+            "expires_at": now + timedelta(days=7),
+        },
+        {
+            "code": "SUP-8K2M",
+            "code_type": "supplier",
+            "label": "供货网络接入码 · 演示",
+            "max_uses": 5,
+            "single_use": False,
+            "used_count": 1,
+            "status": "active",
+            "expires_at": now + timedelta(days=7),
+        },
+        {
+            "code": "ST-9Q4T",
+            "code_type": "store",
+            "label": "已作废门店码 · 审计示例",
+            "max_uses": 1,
+            "single_use": True,
+            "used_count": 1,
+            "status": "revoked",
+            "expires_at": now + timedelta(days=7),
+            "revoked_at": now - timedelta(hours=3),
+        },
+    ]
+    invites: dict[str, SupplyInvite] = {}
+    for spec in invite_specs:
+        invite = SupplyInvite.query.filter_by(code=spec["code"]).first()
+        if invite is None:
+            invite = SupplyInvite(code=spec["code"], code_type=spec["code_type"])
+            db.session.add(invite)
+        invite.supplier_id = supplier.id
+        invite.label = spec["label"]
+        invite.max_uses = spec["max_uses"]
+        invite.single_use = spec["single_use"]
+        invite.used_count = spec["used_count"]
+        invite.status = spec["status"]
+        invite.expires_at = spec["expires_at"]
+        invite.revoked_at = spec.get("revoked_at")
+        invite.created_by_user_id = None
+        invite.last_used_at = now - timedelta(hours=5) if spec["used_count"] else None
+        invite.created_at = now - timedelta(days=2)
+        invite.updated_at = now - timedelta(hours=3)
+        invites[spec["code"]] = invite
     db.session.flush()
 
     store_specs = [
@@ -309,6 +377,37 @@ def seed_supply_demo(*, force: bool = False) -> dict:
         db.session.add(store)
         stores[name] = store
     db.session.flush()
+
+    db.session.add_all(
+        [
+            SupplyInviteUse(
+                invite_id=invites["ST-2F7K"].id,
+                code="ST-2F7K",
+                code_type="store",
+                role="store",
+                store_id=stores["城东店"].id,
+                store_name="城东店",
+                supplier_id=supplier.id,
+                supplier_name=supplier.name,
+                user_id=None,
+                username="演示店长",
+                used_at=now - timedelta(hours=5),
+            ),
+            SupplyInviteUse(
+                invite_id=invites["SUP-8K2M"].id,
+                code="SUP-8K2M",
+                code_type="supplier",
+                role="supplier",
+                store_id=None,
+                store_name="",
+                supplier_id=supplier.id,
+                supplier_name=supplier.name,
+                user_id=None,
+                username="演示供货商",
+                used_at=now - timedelta(hours=6),
+            ),
+        ]
+    )
 
     inventory: dict[tuple[str, str], SupplyInventory] = {}
     for row in _inventory_rows():
@@ -372,8 +471,9 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             "expected_at": now + timedelta(days=1, hours=1),
             "urgency": "normal",
             "note": "门店早餐档口常规补货。",
-            "status": "pending",
+            "status": "accepted",
             "supplier_quantity": None,
+            "accepted_at": now - timedelta(hours=2, minutes=50),
             "created_at": now - timedelta(hours=3, minutes=40),
         },
         {
@@ -463,9 +563,21 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             batch_no = batch_no or f"B-DEMO-{index:03d}"
             trace_origin = trace_origin or "华北中心仓"
             trace_code = trace_code or f"TRACE-{batch_no}"
+        accepted_at = spec.get("accepted_at") or (
+            spec["created_at"] + timedelta(minutes=25)
+            if spec["status"] != "pending"
+            else None
+        )
+        packed_at = (
+            spec["created_at"] + timedelta(hours=1)
+            if spec["status"] in {"allocating", "shipped", "received"}
+            else None
+        )
+        has_logistics = spec["status"] in {"shipped", "received"}
         item = SupplyRequest(
             request_no=f"{prefix}-{index:03d}",
             store_id=stores[spec["store"]].id,
+            supplier_id=supplier.id,
             inventory_id=inv.id if inv else None,
             ingredient_name=spec["ingredient_name"],
             category=spec["category"],
@@ -485,13 +597,139 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             substitute_name=spec.get("substitute_name", ""),
             shortage_reason=spec.get("shortage_reason", ""),
             stock_status="shortage" if spec.get("substitute_name") else "sufficient",
+            carrier="顺丰冷链" if has_logistics else "",
+            tracking_no=f"SF{now:%y%m%d}{index:04d}" if has_logistics else "",
+            estimated_arrival_at=spec["expected_at"] if has_logistics else None,
+            shipping_note=(
+                "全程 0-4℃ 冷链，到店后请核对批次与温度记录"
+                if has_logistics
+                else ""
+            ),
             created_at=spec["created_at"],
             updated_at=spec.get("received_at") or spec.get("shipped_at") or spec["created_at"],
+            accepted_at=accepted_at,
+            packed_at=packed_at,
             shipped_at=spec.get("shipped_at"),
             received_at=spec.get("received_at"),
         )
         db.session.add(item)
 
+    db.session.commit()
+
+    # 审计演示日志：覆盖登录、绑定、接单、发货、签收、作废邀请码等关键操作。
+    sample_requests = SupplyRequest.query.order_by(SupplyRequest.id.asc()).all()
+    sample_by_name = {item.ingredient_name: item for item in sample_requests}
+    audit_specs = [
+        ("login", "admin", None, None, "session", "demo", now - timedelta(hours=6)),
+        ("join_supplier", "supplier", None, supplier, "invite", "SUP-8K2M", now - timedelta(hours=6)),
+        ("join_store", "store", stores["城东店"], supplier, "invite", "ST-2F7K", now - timedelta(hours=5)),
+        (
+            "view_order",
+            "supplier",
+            stores["城西店"],
+            supplier,
+            "request",
+            sample_by_name.get("鲜鸡蛋").request_no if sample_by_name.get("鲜鸡蛋") else "",
+            now - timedelta(hours=4, minutes=40),
+        ),
+        (
+            "view_store",
+            "store",
+            stores["城东店"],
+            supplier,
+            "store",
+            stores["城东店"].code,
+            now - timedelta(hours=4, minutes=20),
+        ),
+        (
+            "view_batch",
+            "supplier",
+            stores["社区店"],
+            supplier,
+            "batch",
+            sample_by_name.get("冷鲜鸡胸肉").batch_no if sample_by_name.get("冷鲜鸡胸肉") else "",
+            now - timedelta(hours=3, minutes=40),
+        ),
+        (
+            "accept_request",
+            "supplier",
+            stores["城西店"],
+            supplier,
+            "request",
+            sample_by_name.get("鲜鸡蛋").request_no if sample_by_name.get("鲜鸡蛋") else "",
+            now - timedelta(hours=2, minutes=50),
+        ),
+        (
+            "ship_request",
+            "supplier",
+            stores["社区店"],
+            supplier,
+            "request",
+            sample_by_name.get("冷鲜鸡胸肉").request_no if sample_by_name.get("冷鲜鸡胸肉") else "",
+            now - timedelta(hours=2),
+        ),
+        (
+            "receive_request",
+            "store",
+            stores["城东店"],
+            supplier,
+            "request",
+            sample_by_name.get("东北大米").request_no if sample_by_name.get("东北大米") else "",
+            now - timedelta(hours=1),
+        ),
+        (
+            "revoke_invite",
+            "admin",
+            None,
+            supplier,
+            "invite",
+            "ST-9Q4T",
+            now - timedelta(hours=3),
+        ),
+    ]
+    for action, role, store, audit_supplier, object_type, object_no, created_at in audit_specs:
+        db.session.add(
+            SupplyAuditLog(
+                user_id=None,
+                username="demo",
+                role=role,
+                role_label={"store": "门店", "supplier": "供货商", "admin": "指挥台"}.get(role, role),
+                store_id=store.id if store else None,
+                store_name=store.name if store else "",
+                supplier_id=audit_supplier.id if audit_supplier else None,
+                supplier_name=audit_supplier.name if audit_supplier else "",
+                action=action,
+                action_label=AUDIT_ACTIONS.get(action, action),
+                object_type=object_type,
+                object_id=None,
+                object_no=object_no,
+                result="success",
+                detail="演示审计日志：还原国赛演示关键操作链路",
+                ip="127.0.0.1",
+                created_at=created_at,
+            )
+        )
+    db.session.add(
+        SupplyAuditLog(
+            user_id=None,
+            username="demo",
+            role="store",
+            role_label="门店",
+            store_id=stores["城西店"].id,
+            store_name=stores["城西店"].name,
+            supplier_id=supplier.id,
+            supplier_name=supplier.name,
+            action="join_store",
+            action_label=AUDIT_ACTIONS.get("join_store", "绑定门店"),
+            object_type="invite",
+            object_id=None,
+            object_no="SUP-8K2M",
+            result="failed",
+            detail="演示失败审计：门店绑定入口误用供货商邀请码，被类型隔离拒绝",
+            ip="127.0.0.1",
+            created_at=now - timedelta(hours=4),
+        )
+    )
     db.session.commit()
     logger.info("企业版供应链演示数据已写入：%s 家门店，%s 条库存，%s 条要货", len(stores), len(inventory), len(request_specs))
     return {
@@ -521,6 +759,13 @@ def _ensure_supply_columns() -> None:
             ("expected_ship_at", "DATETIME"),
             ("batch_expiry_at", "DATETIME"),
             ("knowledge_refs", "TEXT NOT NULL DEFAULT '[]'"),
+            ("supplier_id", "INTEGER"),
+            ("accepted_at", "DATETIME"),
+            ("packed_at", "DATETIME"),
+            ("carrier", "VARCHAR(80) NOT NULL DEFAULT ''"),
+            ("tracking_no", "VARCHAR(80) NOT NULL DEFAULT ''"),
+            ("estimated_arrival_at", "DATETIME"),
+            ("shipping_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
         ):
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE supply_requests ADD COLUMN {name} {ddl}"))
@@ -542,7 +787,7 @@ def _ensure_supply_columns() -> None:
         db.session.commit()
 
 
-def _ensure_supply_supplier() -> None:
+def _ensure_supply_supplier() -> SupplySupplier | None:
     """旧库升级：保证存在默认供货商，并把尚未绑定的历史门店纳入协同。"""
     supplier = SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
     if supplier is None:
@@ -568,6 +813,34 @@ def _ensure_supply_supplier() -> None:
     if bound:
         db.session.commit()
         logger.info("企业版供应链：已将历史门店绑定到默认供货商")
+    return supplier
+
+
+def _ensure_demo_invites(supplier: SupplySupplier) -> None:
+    if SupplyInvite.query.count() > 0:
+        return
+    now = utcnow()
+    for code, code_type, label, max_uses in (
+        ("ST-2F7K", "store", "门店协同码 · 演示", 10),
+        ("SUP-8K2M", "supplier", "供货网络接入码 · 演示", 5),
+    ):
+        db.session.add(
+            SupplyInvite(
+                code=code,
+                code_type=code_type,
+                supplier_id=supplier.id,
+                label=label,
+                expires_at=now + timedelta(days=7),
+                max_uses=max_uses,
+                single_use=False,
+                used_count=0,
+                status="active",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    db.session.commit()
+    logger.info("企业版供应链：已补种门店/供货商双邀请码")
 
 
 def ensure_supply_schema() -> dict:
@@ -576,7 +849,15 @@ def ensure_supply_schema() -> dict:
     _ensure_supply_columns()
     if Store.query.count() == 0:
         return seed_supply_demo()
-    _ensure_supply_supplier()
+    supplier = _ensure_supply_supplier() or SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
+    if supplier is not None:
+        _ensure_demo_invites(supplier)
+        changed = False
+        for item in SupplyRequest.query.filter(SupplyRequest.supplier_id.is_(None)).all():
+            item.supplier_id = item.store.supplier_id if item.store else supplier.id
+            changed = True
+        if changed:
+            db.session.commit()
     return {
         "created": 0,
         "stores": Store.query.count(),

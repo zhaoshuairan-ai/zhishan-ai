@@ -33,13 +33,18 @@ from .prompt import PromptTemplate
 from .record import STATUS_LABELS, AnalysisRecord
 from .report import ReportMeta
 from .supply import (
+    AUDIT_ACTIONS,
+    INVITE_TYPES,
     REQUEST_STATUS,
     STOCK_STATUS,
     SUBSTITUTE_RULES,
     SUPPLY_CATEGORIES,
     URGENCY_LABELS,
     Store,
+    SupplyAuditLog,
     SupplyInventory,
+    SupplyInvite,
+    SupplyInviteUse,
     SupplyRequest,
     SupplySupplier,
 )
@@ -80,9 +85,14 @@ __all__ = [
     "PromptTemplate",
     "Store",
     "SupplySupplier",
+    "SupplyInvite",
+    "SupplyInviteUse",
+    "SupplyAuditLog",
     "SupplyInventory",
     "SupplyRequest",
     "SUPPLY_CATEGORIES",
+    "INVITE_TYPES",
+    "AUDIT_ACTIONS",
     "REQUEST_STATUS",
     "URGENCY_LABELS",
     "STOCK_STATUS",

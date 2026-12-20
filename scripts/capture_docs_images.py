@@ -155,25 +155,55 @@ def capture_user(browser) -> None:
     if not service_shot:
         shutil.copyfile(OUT / "settings.jpg", OUT / "settings-service.jpg")
 
-    # 企业版独立门户：固定供货商演示身份，确保概览展示协同邀请码与绑定门店口径。
+    # 企业版三角色工作台：指挥台控全局，供货商只看绑定网络，门店只看本店。
+    page.evaluate(
+        "localStorage.setItem('fsai_supply_role', 'admin');"
+        "localStorage.removeItem('fsai_supply_current_store');"
+    )
+    open_page(page, "/supply?view=overview", 2800)
+    shot(page, "supply-overview-desktop.jpg")
+    open_page(page, "/supply?view=command-invites", 2600)
+    shot(page, "supply-admin-invites-desktop.jpg")
+    open_page(page, "/supply?view=command-network", 2400)
+    shot(page, "supply-admin-network-desktop.jpg")
+    open_page(page, "/supply?view=audit", 2600)
+    shot(page, "supply-audit-desktop.jpg")
+
     page.evaluate(
         "localStorage.setItem('fsai_supply_role', 'supplier');"
-        "localStorage.setItem('fsai_supply_current_store', 'all');"
+        "localStorage.removeItem('fsai_supply_current_store');"
     )
-    open_page(page, "/supply?view=overview", 2600)
-    shot(page, "supply-overview-desktop.jpg")
-    open_page(page, "/supply?view=store&store=1", 2400)
-    shot(page, "supply-store-desktop.jpg")
-    open_page(page, "/supply?view=receipt&store=1", 2200)
-    shot(page, "supply-receipt-desktop.jpg")
-    open_page(page, "/supply?view=supplier", 2600)
+    open_page(page, "/supply?view=supplier", 2800)
     shot(page, "supply-supplier-desktop.jpg")
-    open_page(page, "/supply?view=binding", 2400)
+    open_page(page, "/supply?view=supplier-orders", 2600)
+    shot(page, "supply-supplier-orders-desktop.jpg")
+    open_page(page, "/supply?view=supplier-fulfillment", 2600)
+    shot(page, "supply-supplier-fulfillment-desktop.jpg")
+    open_page(page, "/supply?view=supplier-logistics", 2400)
+    shot(page, "supply-supplier-logistics-desktop.jpg")
+    open_page(page, "/supply?view=supplier-bind", 2400)
     shot(page, "supply-binding-desktop.jpg")
+
+    page.evaluate(
+        "localStorage.setItem('fsai_supply_role', 'store');"
+        "localStorage.setItem('fsai_supply_current_store', '1');"
+    )
+    open_page(page, "/supply?view=overview&store=1", 2600)
+    shot(page, "supply-store-desktop.jpg")
+    open_page(page, "/supply?view=receipt&store=1", 2400)
+    shot(page, "supply-receipt-desktop.jpg")
     # 供货商视角只展示绑定门店批次；超市端只展示本店在途/已签收批次。
+    page.evaluate(
+        "localStorage.setItem('fsai_supply_role', 'supplier');"
+        "localStorage.removeItem('fsai_supply_current_store');"
+    )
     open_page(page, "/supply?view=trace", 2400)
     page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
     shot(page, "supply-trace-desktop.jpg")
+    page.evaluate(
+        "localStorage.setItem('fsai_supply_role', 'store');"
+        "localStorage.setItem('fsai_supply_current_store', '1');"
+    )
     open_page(page, "/supply?view=trace&store=1", 2200)
     page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
     shot(page, "supply-store-trace-desktop.jpg")

@@ -33,6 +33,9 @@ import type {
   SettingsStatus,
   SupplyAllocatePayload,
   SupplyAiInsights,
+  SupplyAuditList,
+  SupplyAuditQuery,
+  SupplyBatchAcceptResult,
   SupplyBatchAllocateResult,
   SupplyBatchShipResult,
   SupplyCreateRequestPayload,
@@ -40,9 +43,12 @@ import type {
   SupplyDashboard,
   SupplyDemoResetResult,
   SupplyInventory,
+  SupplyInviteList,
+  SupplyInvitePayload,
   SupplyJoinResult,
   SupplyRequest,
   SupplyScopeParams,
+  SupplyShipPayload,
   SupplyUpdateRequestPayload,
   UploadResult,
   User,
@@ -331,14 +337,46 @@ export const supplyApi = {
     scope?: SupplyScopeParams,
   ) =>
     api.post<SupplyJoinResult>(
-      `/supply/collaboration/join${supplyScopeQuery(scope)}`,
+      `/supply/collaboration/store/join${supplyScopeQuery(scope)}`,
       payload,
     ),
-  refreshInvite: (scope?: SupplyScopeParams) =>
-    api.post<SupplyCollaborationPayload>(
-      `/supply/collaboration/invite/refresh${supplyScopeQuery(scope)}`,
+  joinSupplierNetwork: (payload: { invite_code: string }, scope?: SupplyScopeParams) =>
+    api.post<SupplyJoinResult>(
+      `/supply/collaboration/supplier/join${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  invites: (
+    params: { code_type?: string; status?: string } = {},
+    scope?: SupplyScopeParams,
+  ) =>
+    api.get<SupplyInviteList>('/supply/invites', {
+      ...supplyScopeParams(scope),
+      ...Object.fromEntries(Object.entries(params).filter(([, value]) => value)),
+    }),
+  createInvite: (payload: SupplyInvitePayload, scope?: SupplyScopeParams) =>
+    api.post<{ invite: SupplyInviteList['items'][number] }>(
+      `/supply/invites${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  refreshInvite: (inviteId: number, scope?: SupplyScopeParams) =>
+    api.post<{ invite: SupplyInviteList['items'][number] }>(
+      `/supply/invites/${inviteId}/refresh${supplyScopeQuery(scope)}`,
       {},
     ),
+  revokeInvite: (inviteId: number, scope?: SupplyScopeParams) =>
+    api.post<{ invite: SupplyInviteList['items'][number] }>(
+      `/supply/invites/${inviteId}/revoke${supplyScopeQuery(scope)}`,
+      {},
+    ),
+  auditLogs: (query: SupplyAuditQuery = {}, scope?: SupplyScopeParams) =>
+    api.get<SupplyAuditList>('/supply/audit-logs', {
+      ...supplyScopeParams(scope),
+      ...Object.fromEntries(
+        Object.entries(query).filter(
+          ([, value]) => value !== '' && value !== null && value !== undefined && value !== 'all',
+        ),
+      ),
+    }),
   unbindStore: (storeId: number, scope?: SupplyScopeParams) =>
     api.delete<SupplyCollaborationPayload>(
       `/supply/collaboration/stores/${storeId}${supplyScopeQuery(scope)}`,
@@ -367,6 +405,16 @@ export const supplyApi = {
       `/supply/requests/${id}/allocate${supplyScopeQuery(scope)}`,
       payload,
     ),
+  accept: (id: number, scope?: SupplyScopeParams) =>
+    api.post<{ request: SupplyRequest }>(
+      `/supply/requests/${id}/accept${supplyScopeQuery(scope)}`,
+      {},
+    ),
+  batchAccept: (payload: { request_ids: number[] }, scope?: SupplyScopeParams) =>
+    api.post<SupplyBatchAcceptResult>(
+      `/supply/requests/batch-accept${supplyScopeQuery(scope)}`,
+      payload,
+    ),
   batchAllocate: (
     payload: { request_ids: number[]; expected_ship_at?: string; batch_no?: string },
     scope?: SupplyScopeParams,
@@ -375,20 +423,28 @@ export const supplyApi = {
       `/supply/requests/batch-allocate${supplyScopeQuery(scope)}`,
       payload,
     ),
-  batchShip: (payload: { request_ids: number[] }, scope?: SupplyScopeParams) =>
+  batchShip: (payload: { request_ids: number[] } & SupplyShipPayload, scope?: SupplyScopeParams) =>
     api.post<SupplyBatchShipResult>(
       `/supply/requests/batch-ship${supplyScopeQuery(scope)}`,
       payload,
     ),
-  ship: (id: number, scope?: SupplyScopeParams) =>
+  ship: (id: number, payload: SupplyShipPayload, scope?: SupplyScopeParams) =>
     api.post<{ request: SupplyRequest }>(
       `/supply/requests/${id}/ship${supplyScopeQuery(scope)}`,
-      {},
+      payload,
     ),
   receive: (id: number, scope?: SupplyScopeParams) =>
     api.post<{ request: SupplyRequest }>(
       `/supply/requests/${id}/receive${supplyScopeQuery(scope)}`,
       {},
+    ),
+  recordView: (
+    payload: { object_type: 'order' | 'store' | 'batch'; object_id?: number; object_no?: string },
+    scope?: SupplyScopeParams,
+  ) =>
+    api.post<{ audit: unknown }>(
+      `/supply/view-audit${supplyScopeQuery(scope)}`,
+      payload,
     ),
   resetDemo: (scope?: SupplyScopeParams) =>
     api.post<SupplyDemoResetResult>(

@@ -1064,8 +1064,8 @@ export interface RecipeHistoryItem {
 
 // ---------- 企业版「智膳云供」供应链协同 ----------
 
-export type SupplyRole = 'store' | 'supplier'
-export type SupplyRequestStatus = 'pending' | 'allocating' | 'shipped' | 'received'
+export type SupplyRole = 'store' | 'supplier' | 'admin'
+export type SupplyRequestStatus = 'pending' | 'accepted' | 'allocating' | 'shipped' | 'received'
 export type SupplyUrgency = 'normal' | 'urgent'
 export type SupplyStockStatus = 'sufficient' | 'low' | 'shortage'
 
@@ -1107,6 +1107,7 @@ export interface SupplyScope {
   store_name: string
   supplier_id: number | null
   supplier_name: string
+  network_name?: string
   bound_store_count: number
   bound_store_names: string[]
   is_bound: boolean
@@ -1114,9 +1115,37 @@ export interface SupplyScope {
   permission_note: string
 }
 
+export interface SupplyInvite {
+  id: number
+  code: string
+  code_type: 'store' | 'supplier'
+  code_type_label: string
+  supplier_id: number | null
+  supplier_name: string
+  network_name: string
+  label: string
+  expires_at: string | null
+  is_expired: boolean
+  max_uses: number
+  single_use: boolean
+  used_count: number
+  remaining_uses: number | null
+  usage_label: string
+  remaining_time_label: string
+  status: 'active' | 'revoked'
+  status_label: string
+  is_valid: boolean
+  last_used_at: string | null
+  revoked_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
 export interface SupplySupplierCollaboration {
   id: number
   name: string
+  network_name: string
+  network_bound?: boolean
   invite_code: string
   invite_expires_at: string | null
   invite_valid: boolean
@@ -1140,6 +1169,8 @@ export interface SupplyStoreCollaboration {
   bound: boolean
   can_join: boolean
   can_create_request: boolean
+  invite_type?: 'store'
+  invite_hint?: string
   store: SupplyStore | null
   supplier: {
     id: number
@@ -1155,11 +1186,24 @@ export interface SupplyCollaborationPayload {
   role: SupplyRole
   supplier: SupplySupplierCollaboration | null
   store: SupplyStoreCollaboration | null
+  invites?: SupplyInvite[]
+  networks?: SupplySupplierOption[]
   permission_note: string
+}
+
+export interface SupplySupplierOption {
+  id: number
+  name: string
+  contact_name: string
+  phone: string
+  status: string
+  bound_store_count: number
 }
 
 export interface SupplyJoinResult {
   already_bound: boolean
+  invite?: SupplyInvite
+  supplier_id?: number
   collaboration: SupplyCollaborationPayload
   message: string
 }
@@ -1230,6 +1274,7 @@ export interface SupplyRequest {
   note: string
   status: SupplyRequestStatus
   status_label: string
+  supplier_id?: number | null
   supplier_name: string
   supplier_quantity: number | null
   batch_no: string
@@ -1243,26 +1288,55 @@ export interface SupplyRequest {
   shortage_reason: string
   stock_status: SupplyStockStatus
   stock_status_label: string
+  carrier: string
+  tracking_no: string
+  estimated_arrival_at: string | null
+  shipping_note: string
+  logistics_label: string
   created_at: string | null
   updated_at: string | null
+  accepted_at: string | null
+  packed_at: string | null
   shipped_at: string | null
   received_at: string | null
+}
+
+export interface SupplyTrend {
+  current: number
+  previous: number
+  value: number
+  display: string
+  direction: 'up' | 'down' | 'flat'
+  label: string
 }
 
 export interface SupplyMetrics {
   stores: number
   requests: number
   today_requests: number
+  yesterday_requests: number
   today_received: number
+  yesterday_received: number
   pending: number
+  accepted: number
   allocating: number
   shipped: number
   received: number
   open_requests: number
   urgent_open: number
   shortage_open: number
+  today_shortage: number
+  yesterday_shortage: number
   inventory_alerts: number
   fulfillment_rate: number
+  yesterday_fulfillment_rate: number
+  status_distribution: Array<{ key: SupplyRequestStatus; label: string; count: number }>
+  trends: {
+    requests: SupplyTrend
+    shortage: SupplyTrend
+    fulfillment: SupplyTrend
+    received: SupplyTrend
+  }
   inventory_value: number
   updated_at: string
 }
@@ -1350,8 +1424,11 @@ export interface SupplyAiInsights {
 export interface SupplyDashboard {
   stores: SupplyStore[]
   store_options: SupplyStoreOption[]
+  supplier_options: SupplySupplierOption[]
   scope: SupplyScope
   collaboration: SupplyCollaborationPayload
+  invites: SupplyInvite[]
+  audit_summary: { total: number; today: number }
   inventory: SupplyInventory[]
   requests: SupplyRequest[]
   metrics: SupplyMetrics
@@ -1399,8 +1476,22 @@ export interface SupplyBatchFailure {
   reason: string
 }
 
+export interface SupplyShipPayload {
+  carrier: string
+  tracking_no: string
+  estimated_arrival_at: string
+  batch_no?: string
+  note?: string
+}
+
 export interface SupplyBatchAllocateResult {
   allocated: SupplyRequest[]
+  failed: SupplyBatchFailure[]
+  count: number
+}
+
+export interface SupplyBatchAcceptResult {
+  accepted: SupplyRequest[]
   failed: SupplyBatchFailure[]
   count: number
 }
@@ -1409,6 +1500,69 @@ export interface SupplyBatchShipResult {
   shipped: SupplyRequest[]
   failed: SupplyBatchFailure[]
   count: number
+}
+
+export interface SupplyInvitePayload {
+  code_type: 'store' | 'supplier'
+  supplier_id?: number | null
+  label?: string
+  expires_days?: number
+  max_uses?: number
+  single_use?: boolean
+}
+
+export interface SupplyInviteList {
+  items: SupplyInvite[]
+  summary: {
+    total: number
+    store: number
+    supplier: number
+    active: number
+    revoked: number
+  }
+}
+
+export interface SupplyAuditLog {
+  id: number
+  user_id: number | null
+  username: string
+  role: 'store' | 'supplier' | 'admin' | string
+  role_label: string
+  store_id: number | null
+  store_name: string
+  supplier_id: number | null
+  supplier_name: string
+  action: string
+  action_label: string
+  object_type: string
+  object_id: number | null
+  object_no: string
+  result: 'success' | 'failed' | string
+  detail: string
+  ip: string
+  created_at: string | null
+}
+
+export interface SupplyAuditList {
+  items: SupplyAuditLog[]
+  total: number
+  page: number
+  per_page: number
+  pages: number
+  action_counts: Record<string, number>
+  actions: Record<string, string>
+}
+
+export interface SupplyAuditQuery {
+  audit_role?: string
+  store_id?: number | 'all' | null
+  action?: string
+  result?: string
+  date_from?: string
+  date_to?: string
+  keyword?: string
+  page?: number
+  per_page?: number
 }
 
 export interface SupplyDemoResetResult {
