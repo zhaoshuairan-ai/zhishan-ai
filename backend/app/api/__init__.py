@@ -21,6 +21,7 @@ def register_blueprints(app: Flask) -> None:
     from .records import bp as records_bp
     from .reports import bp as reports_bp
     from .settings_api import bp as settings_bp
+    from .supply import bp as supply_bp
     from .uploads import bp as uploads_bp
 
     for blueprint in (
@@ -41,5 +42,6 @@ def register_blueprints(app: Flask) -> None:
         family_bp,
         admin_bp,
         settings_bp,
+        supply_bp,
     ):
         app.register_blueprint(blueprint, url_prefix="/api")

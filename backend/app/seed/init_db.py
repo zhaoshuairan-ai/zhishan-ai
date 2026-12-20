@@ -224,13 +224,20 @@ def init_database(*, verbose: bool = False, with_demo_data: bool = True) -> dict
         dashboard_records = seed_dashboard_records()
         if dashboard_records.get("total"):
             demo_records = dashboard_records
+
+    # 企业版供应链演示数据：与家庭版演示数据相互独立，已有数据时不覆盖。
+    from .supply_seed import seed_supply_demo
+
+    supply_records = seed_supply_demo()
+
     message = (
         f"数据库初始化完成：知识库 {knowledge['total']} 条"
         f"（新增 {knowledge['created']}，更新 {knowledge['updated']}）；"
         f"科普问答 {assistant_stats['total']} 条；"
         f"核查规则 {rules['total']} 条；"
         f"演示账号：{demo_user.get('username') if demo_user.get('username') else '未创建'}；"
-        f"演示记录：{demo_records.get('created', 0)} 条"
+        f"演示记录：{demo_records.get('created', 0)} 条；"
+        f"企业版：{supply_records.get('stores', 0)} 家门店 / {supply_records.get('requests', 0)} 条要货"
     )
     if migrated:
         message += f"；补充字段：{', '.join(migrated)}"
@@ -245,6 +252,7 @@ def init_database(*, verbose: bool = False, with_demo_data: bool = True) -> dict
         "rules": rules,
         "demo_user": demo_user,
         "demo_records": demo_records,
+        "supply_records": supply_records,
         "migrated_columns": migrated,
         "backfilled_columns": backfilled,
     }

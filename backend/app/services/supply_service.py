@@ -1,0 +1,1002 @@
+"""企业版供应链协同业务：要货、配货、发货、签收与演示数据重置。"""
+from __future__ import annotations
+
+import json
+import math
+from datetime import date, datetime, timedelta, timezone
+
+from ..extensions import db
+from ..models import (
+    REQUEST_STATUS,
+    SUBSTITUTE_RULES,
+    SUPPLY_CATEGORIES,
+    URGENCY_LABELS,
+    KnowledgeEntry,
+    Store,
+    SupplyInventory,
+    SupplyRequest,
+)
+from ..models.user import utcnow
+from ..utils.errors import ConflictError, NotFoundError, ValidationError
+
+OPEN_STATUSES = ("pending", "allocating", "shipped")
+NEAR_EXPIRY_DAYS = 3
+
+# 演示用历史日均消耗，真实项目可替换为 POS/出库聚合；这里保留可解释的基准值。
+HISTORY_DAILY = {
+    "西红柿": 24,
+    "鲜鸡蛋": 8,
+    "巴沙鱼柳": 6,
+    "上海青": 12,
+    "低脂牛奶": 3,
+    "冷鲜鸡胸肉": 8,
+    "东北大米": 4,
+    "西兰花": 5,
+    "龙利鱼柳": 4,
+}
+
+KNOWLEDGE_FALLBACKS = {
+    "shelf-life-storage": {
+        "title": "保质期与贮存条件的关系",
+        "source_name": "食品安全通用常识（教材级）",
+        "summary": "保质期与贮存条件共同决定食品安全，冷链中断即使未过期也可能带来风险。",
+    },
+    "date-marking": {
+        "title": "生产日期与保质期怎么看",
+        "source_name": "GB 7718《食品安全国家标准 预包装食品标签通则》（名称引用）",
+        "summary": "批次、生产日期与到期日应可追溯，临期批次应优先流转。",
+    },
+    "near-expiry-food": {
+        "title": "临期食品能不能吃",
+        "source_name": "食品安全通用常识（教材级）",
+        "summary": "临期不等于变质，但应检查包装、贮存条件并按先进先出优先消耗。",
+    },
+    "product-standard-no": {
+        "title": "产品标准号是什么",
+        "source_name": "GB 7718《食品安全国家标准 预包装食品标签通则》（名称引用）",
+        "summary": "产品标准号用于标识执行标准，是来源与合规核验的一部分。",
+    },
+    "nutrition-label-basics": {
+        "title": "营养成分表的基本结构",
+        "source_name": "GB 28050《食品安全国家标准 预包装食品营养标签通则》（名称引用）",
+        "summary": "营养成分表按项目、每100g或每份及NRV%呈现，可作为食物成分参考。",
+    },
+    "ocr-vs-lab-test": {
+        "title": "标签识别不能替代实验室检测",
+        "source_name": "平台功能边界说明（工程性说明）",
+        "summary": "批次、来源和标签信息是追溯线索，微生物、农残等安全指标仍需实验室检测。",
+    },
+}
+
+
+def _as_float(value, field: str, *, minimum: float = 0.01) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValidationError(f"{field}必须是数字")
+    if not math.isfinite(number) or number < minimum:
+        raise ValidationError(f"{field}必须大于 0")
+    return round(number, 2)
+
+
+def _as_int(value, field: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValidationError(f"{field}必须是整数")
+    return number
+
+
+def _parse_datetime(value, field: str) -> datetime:
+    if not value:
+        return utcnow() + timedelta(days=1)
+    text = str(value).strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValidationError(f"{field}格式不正确，应为 ISO 日期时间")
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _next_request_no() -> str:
+    prefix = datetime.now().strftime("SQ%Y%m%d")
+    serial = SupplyRequest.query.count() + 1
+    for _ in range(1000):
+        candidate = f"{prefix}-{serial:03d}"
+        if not SupplyRequest.query.filter_by(request_no=candidate).first():
+            return candidate
+        serial += 1
+    return f"{prefix}-{int(datetime.now().timestamp())}"
+
+
+def _store_or_404(store_id: int) -> Store:
+    store = db.session.get(Store, store_id)
+    if not store:
+        raise NotFoundError("门店不存在", details={"store_id": store_id})
+    return store
+
+
+def _request_or_404(request_id: int) -> SupplyRequest:
+    item = db.session.get(SupplyRequest, request_id)
+    if not item:
+        raise NotFoundError("要货需求不存在", details={"request_id": request_id})
+    return item
+
+
+def _find_inventory(store_id: int, ingredient_name: str) -> SupplyInventory | None:
+    # 临期优先：先按有效期升序，再按可供量降序；没有登记效期的批次排最后。
+    return (
+        SupplyInventory.query.filter_by(store_id=store_id, ingredient_name=ingredient_name)
+        .order_by(
+            SupplyInventory.expiry_at.is_(None),
+            SupplyInventory.expiry_at.asc(),
+            SupplyInventory.available_quantity.desc(),
+        )
+        .first()
+    )
+
+
+def _find_inventory_any_store(ingredient_name: str) -> SupplyInventory | None:
+    return (
+        SupplyInventory.query.filter_by(ingredient_name=ingredient_name)
+        .order_by(
+            SupplyInventory.expiry_at.is_(None),
+            SupplyInventory.expiry_at.asc(),
+            SupplyInventory.available_quantity.desc(),
+        )
+        .first()
+    )
+
+
+def _stock_for(store_id: int, ingredient_name: str, quantity: float) -> tuple[str, str, SupplyInventory | None]:
+    inventory = _find_inventory(store_id, ingredient_name)
+    if not inventory or inventory.available_quantity <= 0:
+        available = inventory.available_quantity if inventory else 0
+        return "shortage", f"当前可配 {available:g}{inventory.unit if inventory else ''}，低于要货量 {quantity:g}", inventory
+    if inventory.available_quantity < quantity:
+        return (
+            "shortage",
+            f"当前可配 {inventory.available_quantity:g}{inventory.unit}，缺口 {quantity - inventory.available_quantity:g}{inventory.unit}",
+            inventory,
+        )
+    if inventory.available_quantity <= inventory.min_stock:
+        return "low", "配货后可能低于安全库存", inventory
+    return "sufficient", "", inventory
+
+
+def _store_stats(stores: list[Store], requests: list[SupplyRequest]) -> dict[int, dict]:
+    today = date.today()
+    stats = {
+        store.id: {"open_requests": 0, "urgent_requests": 0, "received_today": 0}
+        for store in stores
+    }
+    for item in requests:
+        bucket = stats.setdefault(
+            item.store_id, {"open_requests": 0, "urgent_requests": 0, "received_today": 0}
+        )
+        if item.status in OPEN_STATUSES:
+            bucket["open_requests"] += 1
+            if item.urgency == "urgent":
+                bucket["urgent_requests"] += 1
+        if item.status == "received" and item.received_at and item.received_at.date() == today:
+            bucket["received_today"] += 1
+    return stats
+
+
+def _metrics(stores: list[Store], inventory: list[SupplyInventory], requests: list[SupplyRequest]) -> dict:
+    status_counts = {key: 0 for key in REQUEST_STATUS}
+    for item in requests:
+        status_counts[item.status] = status_counts.get(item.status, 0) + 1
+    open_requests = [item for item in requests if item.status in OPEN_STATUSES]
+    urgent_open = [item for item in open_requests if item.urgency == "urgent"]
+    shortage_open = [
+        item for item in open_requests if item.stock_status == "shortage" or item.substitute_name
+    ]
+    inventory_alerts = [item for item in inventory if item.stock_status in {"low", "shortage"}]
+    received = status_counts.get("received", 0)
+    return {
+        "stores": len(stores),
+        "requests": len(requests),
+        "pending": status_counts.get("pending", 0),
+        "allocating": status_counts.get("allocating", 0),
+        "shipped": status_counts.get("shipped", 0),
+        "received": received,
+        "open_requests": len(open_requests),
+        "urgent_open": len(urgent_open),
+        "shortage_open": len(shortage_open),
+        "inventory_alerts": len(inventory_alerts),
+        "fulfillment_rate": round(received / len(requests) * 100, 1) if requests else 0,
+        "inventory_value": round(
+            sum(item.quantity * item.unit_price for item in inventory), 2
+        ),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _knowledge_refs_for(
+    ingredient_name: str,
+    category: str,
+    *,
+    near_expiry: bool = False,
+) -> list[dict]:
+    """复用现有智库条目作为批次/标准引用；不复制知识正文，只返回跳转所需元数据。"""
+    wanted: list[tuple[str, str]] = [
+        ("shelf-life-storage", "保质期与贮存条件决定临期优先顺序"),
+        ("date-marking", "批次号、生产日期与到期日核验"),
+    ]
+    if category in ("meat", "seafood", "egg_dairy") or near_expiry:
+        wanted.append(("near-expiry-food", "临期/冷链风险提示"))
+    if category == "staple":
+        wanted.append(("product-standard-no", "主粮来源与执行标准核验"))
+    wanted.append(("nutrition-label-basics", "食物成分/营养参考（名称级）"))
+    wanted.append(("ocr-vs-lab-test", "溯源信息不等同实验室检测"))
+
+    slugs = [slug for slug, _ in wanted]
+    entries = {
+        entry.slug: entry
+        for entry in KnowledgeEntry.query.filter(
+            KnowledgeEntry.slug.in_(slugs),
+            KnowledgeEntry.status == "published",
+        ).all()
+    }
+    refs: list[dict] = []
+    seen: set[str] = set()
+    for slug, reason in wanted:
+        if slug in seen:
+            continue
+        seen.add(slug)
+        entry = entries.get(slug)
+        fallback = KNOWLEDGE_FALLBACKS.get(slug, {})
+        refs.append(
+            {
+                "entry_id": entry.id if entry else None,
+                "id": entry.id if entry else None,
+                "slug": slug,
+                "title": entry.title if entry else fallback.get("title", slug),
+                "summary": entry.summary if entry else fallback.get("summary", ""),
+                "source_name": entry.source_name if entry else fallback.get("source_name", ""),
+                "source_url": entry.source_url if entry else None,
+                "reason": reason,
+                "ingredient_name": ingredient_name,
+            }
+        )
+        if len(refs) >= 4:
+            break
+    return refs
+
+
+def _near_expiry_batches(inventory: list[SupplyInventory], *, ingredient: str | None = None) -> list[dict]:
+    now = utcnow().replace(tzinfo=None)
+    rows = []
+    for item in inventory:
+        if ingredient and item.ingredient_name != ingredient:
+            continue
+        if not item.expiry_at or item.available_quantity <= 0:
+            continue
+        days = (item.expiry_at - now).days
+        if 0 <= days <= NEAR_EXPIRY_DAYS:
+            rows.append(
+                {
+                    "inventory_id": item.id,
+                    "store_name": item.store.name if item.store else "",
+                    "ingredient_name": item.ingredient_name,
+                    "batch_no": item.batch_no,
+                    "quantity": item.available_quantity,
+                    "unit": item.unit,
+                    "expiry_at": item.expiry_at.isoformat() + "Z",
+                    "days_to_expiry": days,
+                }
+            )
+    rows.sort(key=lambda row: (row["days_to_expiry"], row["inventory_id"]))
+    return rows
+
+
+def _ai_context() -> dict:
+    now = utcnow()
+    weekday = "一二三四五六日"[now.weekday()]
+    weekend = now.weekday() >= 5
+    cold = now.month in (11, 12, 1, 2, 3)
+    if (now.month == 12 and now.day >= 15) or (now.month == 1 and now.day <= 5):
+        festival = "年末 / 元旦备货"
+    elif now.month in (1, 2):
+        festival = "春节备货"
+    else:
+        festival = "常规经营周期"
+    return {
+        "date": now.date().isoformat(),
+        "weekday": f"周{weekday}",
+        "weekend": weekend,
+        "cold_weather": cold,
+        "weather": "冬季低温" if cold else "常规气温",
+        "weather_note": "演示场景因子；接入真实气象接口后可替换为门店所在城市天气。",
+        "festival": festival,
+        "coverage_days": 2 + (1 if weekend else 0) + (1 if festival != "常规经营周期" else 0),
+        "data_note": "历史消耗采用演示日均基准；天气与节日为可解释场景因子。",
+    }
+
+
+def _group_category_label(category: str) -> str:
+    return SUPPLY_CATEGORIES.get(category, category)
+
+
+def _substitute_for(ingredient_name: str, category: str, inventory: list[SupplyInventory]) -> dict | None:
+    names = list(SUBSTITUTE_RULES.get(ingredient_name, []))
+    if not names:
+        names = [
+            item.ingredient_name
+            for item in inventory
+            if item.category == category and item.ingredient_name != ingredient_name
+        ]
+    for name in names:
+        rows = [item for item in inventory if item.ingredient_name == name and item.available_quantity > 0]
+        if not rows:
+            continue
+        same_category = any(item.category == category for item in rows)
+        reason = (
+            f"与「{ingredient_name}」同属{_group_category_label(category)}，可同规格替代，维持菜品结构"
+            if same_category
+            else f"口感/工艺接近「{ingredient_name}」，可同规格替代"
+        )
+        return {
+            "name": name,
+            "available": round(sum(item.available_quantity for item in rows), 1),
+            "unit": rows[0].unit,
+            "reason": reason,
+            "same_category": same_category,
+        }
+    return None
+
+
+def _build_ai_groups(
+    inventory: list[SupplyInventory],
+    requests: list[SupplyRequest],
+    context: dict,
+) -> list[dict]:
+    grouped: dict[str, dict] = {}
+    for item in requests:
+        if item.status not in ("pending", "allocating"):
+            continue
+        key = f"{item.ingredient_name}::{item.unit}"
+        group = grouped.setdefault(
+            key,
+            {
+                "key": key,
+                "ingredient_name": item.ingredient_name,
+                "category": item.category,
+                "category_label": SUPPLY_CATEGORIES.get(item.category, item.category),
+                "unit": item.unit,
+                "requests": [],
+            },
+        )
+        group["requests"].append(item)
+
+    groups: list[dict] = []
+    for key, group in grouped.items():
+        ingredient = group["ingredient_name"]
+        category = group["category"]
+        unit = group["unit"]
+        pending = [item for item in group["requests"] if item.status == "pending"]
+        pending_quantity = sum(item.quantity for item in pending)
+        total_open = sum(item.quantity for item in group["requests"])
+        urgent_pending = any(item.urgency == "urgent" for item in pending)
+        stock_rows = [
+            item
+            for item in inventory
+            if item.ingredient_name == ingredient and item.unit == unit
+        ]
+        stock = round(sum(item.available_quantity for item in stock_rows), 1)
+        near_batches = _near_expiry_batches(stock_rows)
+        near_quantity = round(sum(item["quantity"] for item in near_batches), 1)
+        history_daily = HISTORY_DAILY.get(ingredient)
+        if not history_daily:
+            history_total = sum(
+                item.quantity
+                for item in requests
+                if item.ingredient_name == ingredient and item.status in ("allocating", "shipped", "received")
+            )
+            history_daily = round(max(1, history_total / 14), 1)
+
+        coverage = int(context["coverage_days"])
+        weather_factor = 1.03 if context["cold_weather"] else 1.0
+        urgency_factor = 1.1 if urgent_pending else 1.0
+        target = history_daily * coverage * weather_factor * urgency_factor
+        # 避免过量：建议要货量不超过当前待确认需求，且库存已覆盖目标时不建议追加。
+        recommended_order = min(pending_quantity, max(0, round(target - stock, 1)))
+        suggested_allocate = min(pending_quantity, stock)
+        gap = max(0, round(pending_quantity - stock, 1))
+        substitute = _substitute_for(ingredient, category, inventory)
+
+        factors = [
+            {"label": "历史日均", "value": f"{history_daily:g}{unit}/日", "impact": "基准"},
+            {"label": "当前库存", "value": f"{stock:g}{unit}", "impact": "已覆盖" if stock >= target else "需补充"},
+            {
+                "label": "临期批次",
+                "value": f"{near_quantity:g}{unit}" if near_quantity else "无",
+                "impact": "优先分配" if near_quantity else "无临期",
+            },
+            {
+                "label": "天气/节日",
+                "value": f"{context['weather']} · {context['festival']}",
+                "impact": f"覆盖 {coverage} 天",
+            },
+            {
+                "label": "紧急程度",
+                "value": "加急" if urgent_pending else "普通",
+                "impact": "+10%" if urgent_pending else "常规",
+            },
+        ]
+
+        if gap > 0 and substitute:
+            explanation = (
+                f"当前可供 {stock:g}{unit}，缺口 {gap:g}{unit}；"
+                f"建议优先锁定临期批次，并用「{substitute['name']}」"
+                f"（可补 {substitute['available']:g}{substitute['unit']}）同规格替代。"
+            )
+        elif gap > 0:
+            explanation = (
+                f"当前可供 {stock:g}{unit}，缺口 {gap:g}{unit}；"
+                "暂无可替代库存，建议跨仓调拨并优先保障加急单。"
+            )
+        elif pending_quantity:
+            explanation = (
+                f"库存可覆盖本组 {pending_quantity:g}{unit} 需求，"
+                f"建议配货 {suggested_allocate:g}{unit}，无需过量追加。"
+            )
+        else:
+            explanation = "本组已进入配货/发货阶段，建议关注临期批次优先出库。"
+
+        groups.append(
+            {
+                **{key: value for key, value in group.items() if key != "requests"},
+                "total_open": round(total_open, 1),
+                "pending_quantity": round(pending_quantity, 1),
+                "pending_count": len(pending),
+                "urgent": urgent_pending,
+                "stock": stock,
+                "gap": gap,
+                "suggested_allocate": round(suggested_allocate, 1),
+                "recommended_order": recommended_order,
+                "history_daily": round(history_daily, 1),
+                "target": round(target, 1),
+                "coverage_days": coverage,
+                "near_expiry_quantity": near_quantity,
+                "near_expiry_batches": near_batches,
+                "substitute": substitute,
+                "factors": factors,
+                "explanation": explanation,
+                "knowledge_refs": _knowledge_refs_for(
+                    ingredient,
+                    category,
+                    near_expiry=bool(near_batches),
+                ),
+            }
+        )
+
+    groups.sort(key=lambda item: (0 if item["urgent"] else 1, 0 if item["gap"] > 0 else 1, item["key"]))
+    return groups
+
+
+def build_ai_insights(
+    stores: list[Store],
+    inventory: list[SupplyInventory],
+    requests: list[SupplyRequest],
+) -> dict:
+    context = _ai_context()
+    groups = _build_ai_groups(inventory, requests, context)
+    gap_groups = [item for item in groups if item["gap"] > 0]
+    urgent_requests = [
+        item for item in requests if item.status == "pending" and item.urgency == "urgent"
+    ]
+    near_batches = _near_expiry_batches(inventory)
+
+    gap_text = (
+        f"{len(gap_groups)} 个食材组存在缺口，合计 {round(sum(item['gap'] for item in gap_groups), 1)} 单位；"
+        "建议先锁定现有库存，再使用同分类替代或跨仓调拨。"
+        if gap_groups
+        else "今日没有食材组缺口，库存可覆盖当前待确认需求。"
+    )
+    urgent_text = (
+        f"{len(urgent_requests)} 张加急单待确认；最早一单来自"
+        f"「{urgent_requests[0].store.name if urgent_requests[0].store else ''} · {urgent_requests[0].ingredient_name}」，"
+        "建议优先配货并预留冷链运力。"
+        if urgent_requests
+        else "当前没有待确认加急单，按普通需求节奏处理即可。"
+    )
+    near_text = (
+        f"{len(near_batches)} 个批次将在 {NEAR_EXPIRY_DAYS} 天内到期，合计 "
+        f"{round(sum(item['quantity'] for item in near_batches), 1)} 单位；"
+        "建议按先进先出优先分配，减少损耗。"
+        if near_batches
+        else "当前没有 3 天内到期批次，按正常效期顺序出库。"
+    )
+
+    knowledge_sources: list[dict] = []
+    seen_sources: set[str] = set()
+    for group in groups:
+        for ref in group["knowledge_refs"]:
+            if ref["slug"] in seen_sources:
+                continue
+            seen_sources.add(ref["slug"])
+            knowledge_sources.append(ref)
+            if len(knowledge_sources) >= 5:
+                break
+        if len(knowledge_sources) >= 5:
+            break
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "context": context,
+        "groups": groups,
+        "insights": [
+            {
+                "key": "gap",
+                "title": "今日缺口预警",
+                "value": f"{len(gap_groups)} 组",
+                "text": gap_text,
+                "tone": "danger",
+                "group_keys": [item["key"] for item in gap_groups],
+            },
+            {
+                "key": "urgent",
+                "title": "紧急单建议",
+                "value": f"{len(urgent_requests)} 单",
+                "text": urgent_text,
+                "tone": "amber",
+                "group_keys": [
+                    f"{item.ingredient_name}::{item.unit}" for item in urgent_requests
+                ],
+            },
+            {
+                "key": "near_expiry",
+                "title": "临期优先消耗建议",
+                "value": f"{len(near_batches)} 批",
+                "text": near_text,
+                "tone": "teal",
+                "group_keys": [],
+            },
+        ],
+        "knowledge_sources": knowledge_sources,
+        "store_count": len(stores),
+    }
+
+
+def get_ai_insights() -> dict:
+    stores = Store.query.order_by(Store.id.asc()).all()
+    inventory = SupplyInventory.query.order_by(SupplyInventory.id.asc()).all()
+    requests = SupplyRequest.query.order_by(SupplyRequest.created_at.desc()).all()
+    return build_ai_insights(stores, inventory, requests)
+
+
+def get_dashboard() -> dict:
+    stores = Store.query.order_by(Store.id.asc()).all()
+    inventory = SupplyInventory.query.order_by(SupplyInventory.store_id.asc(), SupplyInventory.id.asc()).all()
+    requests = SupplyRequest.query.order_by(SupplyRequest.created_at.desc(), SupplyRequest.id.desc()).all()
+    store_stats = _store_stats(stores, requests)
+    status_order = {"pending": 0, "allocating": 1, "shipped": 2, "received": 3}
+    requests.sort(
+        key=lambda item: (
+            0 if item.urgency == "urgent" and item.status in OPEN_STATUSES else 1,
+            status_order.get(item.status, 9),
+            item.expected_at or datetime.max,
+            item.id,
+        )
+    )
+    inventory_public: list[dict] = []
+    for item in inventory:
+        public = item.to_public()
+        public["knowledge_refs"] = _knowledge_refs_for(
+            item.ingredient_name,
+            item.category,
+            near_expiry=item.freshness_status == "near_expiry",
+        )
+        inventory_public.append(public)
+
+    requests_public: list[dict] = []
+    for item in requests:
+        public = item.to_public()
+        if not public.get("knowledge_refs"):
+            public["knowledge_refs"] = _knowledge_refs_for(
+                item.ingredient_name,
+                item.category,
+                near_expiry=bool(public.get("near_expiry")),
+            )
+        requests_public.append(public)
+
+    return {
+        "stores": [store.to_public(**store_stats.get(store.id, {})) for store in stores],
+        "inventory": inventory_public,
+        "requests": requests_public,
+        "metrics": _metrics(stores, inventory, requests),
+        "ai": build_ai_insights(stores, inventory, requests),
+        "meta": {
+            "categories": SUPPLY_CATEGORIES,
+            "statuses": REQUEST_STATUS,
+            "urgencies": URGENCY_LABELS,
+            "substitutes": SUBSTITUTE_RULES,
+            "near_expiry_days": NEAR_EXPIRY_DAYS,
+            "knowledge_note": "来源引用复用智膳智库，标准原文与检测结论以官方文本/实验室结果为准。",
+        },
+    }
+
+
+def list_requests(*, status: str = "", query: str = "") -> list[dict]:
+    sql = SupplyRequest.query
+    if status:
+        if status not in REQUEST_STATUS:
+            raise ValidationError("未知的要货状态")
+        sql = sql.filter(SupplyRequest.status == status)
+    if query:
+        keyword = f"%{query.strip()}%"
+        sql = sql.filter(
+            SupplyRequest.ingredient_name.like(keyword)
+            | SupplyRequest.request_no.like(keyword)
+            | SupplyRequest.store.has(Store.name.like(keyword))
+        )
+    results = []
+    for item in sql.order_by(SupplyRequest.created_at.desc()).all():
+        public = item.to_public()
+        if not public.get("knowledge_refs"):
+            public["knowledge_refs"] = _knowledge_refs_for(
+                item.ingredient_name,
+                item.category,
+                near_expiry=bool(public.get("near_expiry")),
+            )
+        results.append(public)
+    return results
+
+
+def list_inventory(*, store_id: int | None = None) -> list[dict]:
+    sql = SupplyInventory.query
+    if store_id:
+        sql = sql.filter(SupplyInventory.store_id == store_id)
+    results = []
+    for item in sql.order_by(SupplyInventory.id.asc()).all():
+        public = item.to_public()
+        public["knowledge_refs"] = _knowledge_refs_for(
+            item.ingredient_name,
+            item.category,
+            near_expiry=item.freshness_status == "near_expiry",
+        )
+        results.append(public)
+    return results
+
+
+def list_stores() -> list[dict]:
+    stores = Store.query.order_by(Store.id.asc()).all()
+    requests = SupplyRequest.query.all()
+    stats = _store_stats(stores, requests)
+    return [store.to_public(**stats.get(store.id, {})) for store in stores]
+
+
+def update_inventory_expiry(inventory_id: int, payload: dict) -> dict:
+    """供货商标记批次到期日；系统据此计算临期优先级。"""
+    item = db.session.get(SupplyInventory, inventory_id)
+    if not item:
+        raise NotFoundError("库存批次不存在", details={"inventory_id": inventory_id})
+    raw_expiry = payload.get("expiry_at")
+    if raw_expiry:
+        item.expiry_at = _parse_datetime(raw_expiry, "批次到期时间")
+    else:
+        item.expiry_at = None
+    item.updated_at = utcnow()
+    db.session.commit()
+    return item.to_public()
+
+
+def create_request(payload: dict) -> dict:
+    store_id = _as_int(payload.get("store_id"), "门店")
+    _store_or_404(store_id)
+    ingredient_name = str(payload.get("ingredient_name") or "").strip()
+    if not ingredient_name:
+        raise ValidationError("请填写食材名称")
+    if len(ingredient_name) > 100:
+        raise ValidationError("食材名称过长")
+    quantity = _as_float(payload.get("quantity"), "要货数量")
+    unit = str(payload.get("unit") or "kg").strip()[:20] or "kg"
+    category = str(payload.get("category") or "other").strip()
+    if category not in SUPPLY_CATEGORIES:
+        category = "other"
+    urgency = str(payload.get("urgency") or "normal").strip()
+    if urgency not in URGENCY_LABELS:
+        urgency = "normal"
+    expected_at = _parse_datetime(payload.get("expected_at"), "期望到货时间")
+    note = str(payload.get("note") or "").strip()[:500]
+    stock_status, shortage_reason, inventory = _stock_for(store_id, ingredient_name, quantity)
+
+    item = SupplyRequest(
+        request_no=_next_request_no(),
+        store_id=store_id,
+        inventory_id=inventory.id if inventory else None,
+        ingredient_name=ingredient_name,
+        category=category,
+        quantity=quantity,
+        unit=unit,
+        expected_at=expected_at,
+        expected_ship_at=None,
+        urgency=urgency,
+        note=note,
+        status="pending",
+        supplier_name=inventory.supplier_name if inventory else "华北优鲜供应链",
+        stock_status=stock_status,
+        shortage_reason=shortage_reason,
+        batch_no="",
+        trace_origin="",
+        trace_code="",
+        created_at=utcnow(),
+        updated_at=utcnow(),
+    )
+    db.session.add(item)
+    db.session.commit()
+    return item.to_public()
+
+
+def update_request(request_id: int, payload: dict) -> dict:
+    """门店只能在「待确认」阶段修改要货内容。"""
+    item = _request_or_404(request_id)
+    if item.status != "pending":
+        raise ConflictError("只有待确认的要货单可以修改")
+    store_id = _as_int(payload.get("store_id", item.store_id), "门店")
+    _store_or_404(store_id)
+    ingredient_name = str(payload.get("ingredient_name", item.ingredient_name) or "").strip()
+    if not ingredient_name:
+        raise ValidationError("请填写食材名称")
+    if len(ingredient_name) > 100:
+        raise ValidationError("食材名称过长")
+    quantity = _as_float(payload.get("quantity", item.quantity), "要货数量")
+    unit = str(payload.get("unit", item.unit) or "kg").strip()[:20] or "kg"
+    category = str(payload.get("category", item.category) or "other").strip()
+    if category not in SUPPLY_CATEGORIES:
+        category = "other"
+    urgency = str(payload.get("urgency", item.urgency) or "normal").strip()
+    if urgency not in URGENCY_LABELS:
+        urgency = "normal"
+    expected_at = _parse_datetime(payload.get("expected_at", item.expected_at), "期望到货时间")
+    note = str(payload.get("note", item.note) or "").strip()[:500]
+    stock_status, shortage_reason, inventory = _stock_for(store_id, ingredient_name, quantity)
+
+    item.store_id = store_id
+    item.inventory_id = inventory.id if inventory else None
+    item.ingredient_name = ingredient_name
+    item.category = category
+    item.quantity = quantity
+    item.unit = unit
+    item.expected_at = expected_at
+    item.expected_ship_at = None
+    item.urgency = urgency
+    item.note = note
+    item.supplier_name = inventory.supplier_name if inventory else "华北优鲜供应链"
+    item.stock_status = stock_status
+    item.shortage_reason = shortage_reason
+    item.batch_no = ""
+    item.trace_origin = ""
+    item.trace_code = ""
+    item.batch_expiry_at = None
+    item.knowledge_refs = "[]"
+    item.updated_at = utcnow()
+    db.session.commit()
+    return item.to_public()
+
+
+def withdraw_request(request_id: int) -> dict:
+    """门店撤回尚未确认的要货单。"""
+    item = _request_or_404(request_id)
+    if item.status != "pending":
+        raise ConflictError("只有待确认的要货单可以撤回")
+    request_no = item.request_no
+    db.session.delete(item)
+    db.session.commit()
+    return {"deleted_id": request_id, "request_no": request_no}
+
+
+def allocate_request(request_id: int, payload: dict) -> dict:
+    item = _request_or_404(request_id)
+    if item.status != "pending":
+        raise ConflictError("只有待确认的要货单可以配货")
+    quantity = _as_float(payload.get("supplier_quantity") or item.quantity, "配货数量")
+    if quantity > item.quantity:
+        raise ValidationError("配货数量不能大于要货数量")
+    substitute_name = str(payload.get("substitute_name") or item.substitute_name or "").strip()[:100]
+    batch_no = str(payload.get("batch_no") or "").strip()[:80]
+    if not batch_no:
+        batch_no = f"B{datetime.now():%Y%m%d}-{item.id:03d}"
+    trace_origin = str(payload.get("trace_origin") or "").strip()[:120]
+    trace_code = str(payload.get("trace_code") or "").strip()[:100]
+    expected_ship_at = _parse_datetime(
+        payload.get("expected_ship_at"),
+        "预计发货时间",
+    ) if payload.get("expected_ship_at") else utcnow() + timedelta(hours=12)
+    if not trace_code:
+        trace_code = f"TRACE-{batch_no}"
+
+    inventory = None
+    inventory_id = payload.get("inventory_id")
+    if inventory_id:
+        inventory = db.session.get(SupplyInventory, _as_int(inventory_id, "库存记录"))
+    if inventory is None:
+        inventory = _find_inventory(item.store_id, substitute_name or item.ingredient_name)
+    if inventory is None or (substitute_name and inventory.available_quantity <= 0):
+        if substitute_name:
+            inventory = _find_inventory_any_store(substitute_name)
+    if inventory is None:
+        inventory = item.inventory
+
+    if inventory is not None:
+        deduct = min(max(inventory.available_quantity, 0), quantity)
+        inventory.available_quantity = round(max(0, inventory.available_quantity - deduct), 2)
+        inventory.reserved_quantity = round(inventory.reserved_quantity + deduct, 2)
+        inventory.updated_at = utcnow()
+        item.inventory_id = inventory.id
+        item.supplier_name = inventory.supplier_name
+        if not trace_origin:
+            trace_origin = inventory.trace_origin
+        if not trace_code or trace_code == f"TRACE-{batch_no}":
+            trace_code = inventory.trace_code or trace_code
+        if substitute_name:
+            item.stock_status = "sufficient" if deduct >= quantity else "shortage"
+            item.shortage_reason = f"原品缺货，使用「{substitute_name}」替代配货"
+            if deduct < quantity:
+                item.shortage_reason += f"；当前仅可锁定 {deduct:g}{inventory.unit}"
+        elif deduct < quantity:
+            item.stock_status = "shortage"
+            gap = round(quantity - deduct, 2)
+            item.shortage_reason = (
+                f"当前仅可锁定 {deduct:g}{inventory.unit}，缺口 {gap:g}{inventory.unit}，"
+                "建议跨仓调拨或替代配货"
+            )
+        else:
+            item.stock_status = "sufficient"
+    elif substitute_name:
+        item.stock_status = "sufficient"
+        item.shortage_reason = f"原品缺货，使用「{substitute_name}」替代配货"
+    else:
+        item.stock_status = "shortage"
+        item.shortage_reason = item.shortage_reason or "未匹配到可用库存，按跨仓调拨处理"
+
+    item.supplier_quantity = quantity
+    item.batch_no = batch_no
+    item.trace_origin = trace_origin or "华北中心仓"
+    item.trace_code = trace_code
+    item.expected_ship_at = expected_ship_at
+    item.substitute_name = substitute_name
+    item.batch_expiry_at = inventory.expiry_at if inventory is not None else None
+    item.knowledge_refs = json.dumps(
+        _knowledge_refs_for(
+            substitute_name or item.ingredient_name,
+            item.category,
+            near_expiry=bool(
+                item.batch_expiry_at
+                and 0
+                <= (item.batch_expiry_at - utcnow().replace(tzinfo=None)).days
+                <= NEAR_EXPIRY_DAYS
+            ),
+        ),
+        ensure_ascii=False,
+    )
+    item.status = "allocating"
+    item.updated_at = utcnow()
+    db.session.commit()
+    return item.to_public()
+
+
+def ship_request(request_id: int) -> dict:
+    item = _request_or_404(request_id)
+    if item.status != "allocating":
+        raise ConflictError("只有配货中的要货单可以发货")
+    item.status = "shipped"
+    item.shipped_at = utcnow()
+    item.updated_at = utcnow()
+    db.session.commit()
+    return item.to_public()
+
+
+def receive_request(request_id: int) -> dict:
+    item = _request_or_404(request_id)
+    if item.status != "shipped":
+        raise ConflictError("只有已发货的要货单可以签收")
+    quantity = item.supplier_quantity if item.supplier_quantity is not None else item.quantity
+    inventory = item.inventory
+    if inventory is not None:
+        inventory.reserved_quantity = round(max(0, inventory.reserved_quantity - quantity), 2)
+        inventory.quantity = round(max(0, inventory.quantity - quantity), 2)
+        inventory.updated_at = utcnow()
+    item.status = "received"
+    item.received_at = utcnow()
+    item.updated_at = utcnow()
+    db.session.commit()
+    return item.to_public()
+
+
+def batch_allocate(request_ids: list[int], payload: dict) -> dict:
+    """批量确认普通需求；库存不足的单据跳过并返回原因，交由人工替代配货。"""
+    if not request_ids:
+        raise ValidationError("请选择要配货的需求")
+    ids = list(dict.fromkeys(request_ids))
+    items = SupplyRequest.query.filter(SupplyRequest.id.in_(ids)).all()
+    by_id = {item.id: item for item in items}
+    allocated: list[dict] = []
+    failed: list[dict] = []
+
+    for request_id in ids:
+        item = by_id.get(request_id)
+        if item is None:
+            failed.append({"id": request_id, "reason": "需求不存在"})
+            continue
+        if item.status != "pending":
+            failed.append({"id": item.id, "request_no": item.request_no, "reason": "只有待确认需求可以配货"})
+            continue
+        if item.urgency != "normal":
+            failed.append({"id": item.id, "request_no": item.request_no, "reason": "加急单请单条确认配货"})
+            continue
+        check_name = item.substitute_name or item.ingredient_name
+        inventory = _find_inventory(item.store_id, check_name)
+        if inventory is None or inventory.available_quantity <= 0:
+            if item.substitute_name:
+                inventory = _find_inventory_any_store(check_name)
+        if inventory is None or inventory.available_quantity + 0.0001 < item.quantity:
+            failed.append(
+                {
+                    "id": item.id,
+                    "request_no": item.request_no,
+                    "reason": "可供库存不足，建议使用替代食材或单条配货",
+                }
+            )
+            continue
+        try:
+            result = allocate_request(
+                item.id,
+                {
+                    **payload,
+                    "supplier_quantity": item.quantity,
+                },
+            )
+            allocated.append(result)
+        except Exception as exc:  # noqa: BLE001 - 批量操作需要逐单返回失败原因
+            db.session.rollback()
+            failed.append({"id": item.id, "request_no": item.request_no, "reason": str(exc)})
+
+    return {"allocated": allocated, "failed": failed, "count": len(allocated)}
+
+
+def batch_ship(request_ids: list[int]) -> dict:
+    """一键发货：只处理配货中的单据，其他状态返回失败原因。"""
+    if not request_ids:
+        raise ValidationError("请选择要发货的需求")
+    ids = list(dict.fromkeys(request_ids))
+    items = SupplyRequest.query.filter(SupplyRequest.id.in_(ids)).all()
+    by_id = {item.id: item for item in items}
+    shipped: list[dict] = []
+    failed: list[dict] = []
+    for request_id in ids:
+        item = by_id.get(request_id)
+        if item is None:
+            failed.append({"id": request_id, "reason": "需求不存在"})
+            continue
+        try:
+            shipped.append(ship_request(item.id))
+        except Exception as exc:  # noqa: BLE001
+            db.session.rollback()
+            failed.append({"id": item.id, "request_no": item.request_no, "reason": str(exc)})
+    return {"shipped": shipped, "failed": failed, "count": len(shipped)}
+
+
+def reset_demo() -> dict:
+    SupplyRequest.query.delete(synchronize_session=False)
+    SupplyInventory.query.delete(synchronize_session=False)
+    Store.query.delete(synchronize_session=False)
+    db.session.commit()
+    from ..seed.supply_seed import seed_supply_demo
+
+    result = seed_supply_demo(force=True)
+    result["dashboard"] = get_dashboard()
+    return result
+
+
+def supply_summary() -> dict:
+    """给系统后台/演示重置提供轻量统计。"""
+    return {
+        "stores": Store.query.count(),
+        "inventory": SupplyInventory.query.count(),
+        "requests": SupplyRequest.query.count(),
+    }

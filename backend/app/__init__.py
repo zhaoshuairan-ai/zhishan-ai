@@ -157,4 +157,18 @@ def create_app(config_object=None) -> Flask:
         except Exception:
             app.logger.exception("反馈回复字段迁移失败，请执行 flask init-db")
 
+        # 企业版「智膳云供」：确保三张轻量表存在，并在首次启动时写入演示协同数据。
+        try:
+            from .seed.supply_seed import ensure_supply_schema
+
+            supply_state = ensure_supply_schema()
+            app.logger.info(
+                "企业版供应链就绪：%s 家门店 / %s 条库存 / %s 条要货",
+                supply_state.get("stores", 0),
+                supply_state.get("inventory", 0),
+                supply_state.get("requests", 0),
+            )
+        except Exception:
+            app.logger.exception("企业版供应链表初始化失败，请执行 flask init-db")
+
     return app
