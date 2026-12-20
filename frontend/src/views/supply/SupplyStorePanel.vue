@@ -1,0 +1,1516 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { supplyApi } from '@/api'
+import type {
+  SupplyAiGroup,
+  SupplyCreateRequestPayload,
+  SupplyDashboard,
+  SupplyKnowledgeRef,
+  SupplyRequest,
+  SupplyRequestStatus,
+  SupplyUrgency,
+} from '@/api/types'
+import {
+  buildSupplyIngredients,
+  findSupplyIngredient,
+  groupSupplyIngredients,
+} from '@/data/supplyIngredients'
+import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
+
+const props = defineProps<{
+  dashboard: SupplyDashboard | null
+  loading: boolean
+  storeId?: number | null
+  prefillItems?: string[]
+}>()
+
+const emit = defineEmits<{
+  refresh: []
+  'store-change': [id: number]
+}>()
+
+const STORE_KEY = 'fsai_supply_current_store'
+const savedStore = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(STORE_KEY)) : 0
+const currentStoreId = ref<number>(Number.isFinite(savedStore) && savedStore > 0 ? savedStore : 0)
+const statusFilter = ref<'all' | SupplyRequestStatus>('all')
+const query = ref('')
+const submitting = ref(false)
+const withdrawingId = ref<number | null>(null)
+const receivingId = ref<number | null>(null)
+const editingId = ref<number | null>(null)
+const traceOpen = ref(false)
+const traceTitle = ref('')
+const traceSubtitle = ref('')
+const traceRefs = ref<SupplyKnowledgeRef[]>([])
+const traceBatchNo = ref('')
+const traceBatchExpiry = ref<string | null>(null)
+const traceOrigin = ref('')
+const traceCode = ref('')
+
+const UNIT_OPTIONS = ['kg', '箱', '袋', '桶', '份', '盒', '瓶', '个', '把', '斤']
+
+function pad(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+function toInputValue(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value.slice(0, 19)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00`
+}
+
+function defaultExpectedAt(): string {
+  const date = new Date()
+  date.setDate(date.getDate() + 1)
+  date.setHours(9, 0, 0, 0)
+  return toInputValue(date.toISOString())
+}
+
+function blankForm(): SupplyCreateRequestPayload {
+  return {
+    store_id: currentStoreId.value || 0,
+    ingredient_name: '',
+    category: 'vegetable',
+    quantity: 1,
+    unit: 'kg',
+    expected_at: defaultExpectedAt(),
+    urgency: 'normal',
+    note: '',
+  }
+}
+
+const form = reactive<SupplyCreateRequestPayload>(blankForm())
+const stores = computed(() => props.dashboard?.stores || [])
+const currentStore = computed(() => stores.value.find((store) => store.id === currentStoreId.value) || null)
+const storeRequests = computed(() =>
+  (props.dashboard?.requests || []).filter((item) => item.store_id === currentStoreId.value),
+)
+const ingredientOptions = computed(() => buildSupplyIngredients(props.dashboard?.inventory || []))
+const ingredientGroups = computed(() => groupSupplyIngredients(ingredientOptions.value))
+const selectedIngredient = computed(() =>
+  findSupplyIngredient(ingredientOptions.value, form.ingredient_name),
+)
+const storeStock = computed(() =>
+  (props.dashboard?.inventory || []).find(
+    (row) => row.store_id === currentStoreId.value && row.ingredient_name === form.ingredient_name,
+  ),
+)
+const aiInsights = computed(() => props.dashboard?.ai)
+const aiFormGroup = computed<SupplyAiGroup | null>(() => {
+  if (!form.ingredient_name) return null
+  return (
+    aiInsights.value?.groups.find(
+      (group) => group.ingredient_name === form.ingredient_name && group.unit === form.unit,
+    ) || null
+  )
+})
+const aiFormHint = computed(() => {
+  const group = aiFormGroup.value
+  if (!group) return ''
+  const context = aiInsights.value?.context
+  const suggestion =
+    group.recommended_order > 0
+      ? `建议补货 ${formatQty(group.recommended_order, group.unit)}`
+      : group.suggested_allocate > 0
+        ? `现有库存可覆盖，建议配货 ${formatQty(group.suggested_allocate, group.unit)}，无需追加`
+        : '库存可覆盖，暂不建议追加'
+  return `${suggestion}；历史日均 ${formatQty(group.history_daily, group.unit)}，按 ${group.coverage_days} 天覆盖并结合${context?.weather || '天气'}、${context?.festival || '节日'}场景因子评估。`
+})
+
+const storeCounts = computed(() => {
+  const counts: Record<SupplyRequestStatus, number> = {
+    pending: 0,
+    allocating: 0,
+    shipped: 0,
+    received: 0,
+  }
+  for (const item of storeRequests.value) counts[item.status] += 1
+  return counts
+})
+
+const statusTabs = computed(() => [
+  { key: 'all' as const, label: '全部需求', count: storeRequests.value.length },
+  { key: 'pending' as const, label: '待确认', count: storeCounts.value.pending },
+  { key: 'allocating' as const, label: '配货中', count: storeCounts.value.allocating },
+  { key: 'shipped' as const, label: '已发货', count: storeCounts.value.shipped },
+  { key: 'received' as const, label: '已签收', count: storeCounts.value.received },
+])
+
+const kpis = computed(() => [
+  {
+    key: 'pending' as const,
+    label: '待确认需求',
+    value: storeCounts.value.pending,
+    hint: '等待供货商确认',
+    tone: 'amber',
+  },
+  {
+    key: 'allocating' as const,
+    label: '配货中',
+    value: storeCounts.value.allocating,
+    hint: '供方已锁定库存',
+    tone: 'blue',
+  },
+  {
+    key: 'shipped' as const,
+    label: '已发货',
+    value: storeCounts.value.shipped,
+    hint: '在途批次待签收',
+    tone: 'indigo',
+  },
+  {
+    key: 'received' as const,
+    label: '已签收',
+    value: storeCounts.value.received,
+    hint: '本店累计完成',
+    tone: 'green',
+  },
+])
+
+const filteredRequests = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  return storeRequests.value.filter((item) => {
+    if (statusFilter.value !== 'all' && item.status !== statusFilter.value) return false
+    if (!keyword) return true
+    return [item.request_no, item.ingredient_name, item.category_label, item.note]
+      .join(' ')
+      .toLowerCase()
+      .includes(keyword)
+  })
+})
+
+const syncLabel = computed(() => {
+  const value = props.dashboard?.metrics.updated_at
+  if (!value) return '等待同步'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '刚刚同步'
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+})
+
+watch(
+  stores,
+  (list) => {
+    if (!list.length) return
+    if (!list.some((store) => store.id === currentStoreId.value)) {
+      currentStoreId.value = list[0].id
+    }
+    if (!form.store_id) form.store_id = currentStoreId.value
+  },
+  { immediate: true },
+)
+
+watch(currentStoreId, (id) => {
+  form.store_id = id
+  if (typeof localStorage !== 'undefined') localStorage.setItem(STORE_KEY, String(id))
+  emit('store-change', id)
+})
+
+watch(
+  () => props.storeId,
+  (id) => {
+    if (typeof id === 'number' && id > 0 && id !== currentStoreId.value) selectStore(id)
+  },
+  { immediate: true },
+)
+
+let appliedPrefillKey = ''
+function applyPantryPrefill() {
+  const items = props.prefillItems || []
+  const key = items.join('|')
+  if (!key || key === appliedPrefillKey || form.ingredient_name) return
+  // 等库存/菜谱食材目录同步完成后再匹配，避免把名称写进一个尚未加载的下拉框。
+  if (!ingredientOptions.value.length) return
+  const normalized = (name: string) => name.replace(/[（(].*?[）)]/g, '').replace(/\s+/g, '').trim()
+  const option =
+    items
+      .map((name) => {
+        const exact = findSupplyIngredient(ingredientOptions.value, name)
+        if (exact) return exact
+        const base = normalized(name)
+        return ingredientOptions.value.find(
+          (item) => item.name.includes(base) || base.includes(item.name),
+        )
+      })
+      .find(Boolean) || null
+  if (!option) return
+  appliedPrefillKey = key
+  form.ingredient_name = option.name
+  form.category = option.category
+  form.unit = option.unit
+}
+
+watch(
+  () => [props.prefillItems, ingredientOptions.value],
+  () => applyPantryPrefill(),
+  { immediate: true },
+)
+
+function selectStore(id: number) {
+  currentStoreId.value = id
+  if (editingId.value) cancelEdit()
+}
+
+function handleIngredientChange(name: string) {
+  const option = findSupplyIngredient(ingredientOptions.value, name)
+  if (!option) return
+  form.category = option.category
+  form.unit = option.unit
+}
+
+function formatDateTime(value?: string | null): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function formatQty(value: number, unit: string): string {
+  return `${Number(value.toFixed(1))}${unit}`
+}
+
+function stockHint(): string {
+  if (!form.ingredient_name) return '选择食材后，系统会带出本店可配库存供参考。'
+  if (!storeStock.value) return '本店暂无该品库存，提交后由供货商确认配货或安排替代。'
+  if (storeStock.value.available_quantity <= 0) return '本店该品暂时缺货，提交后供方会优先安排替代或调拨。'
+  return `本店可配 ${formatQty(storeStock.value.available_quantity, storeStock.value.unit)}，库存状态：${storeStock.value.stock_status_label}。`
+}
+
+function resetForm() {
+  editingId.value = null
+  Object.assign(form, blankForm(), { store_id: currentStoreId.value })
+}
+
+function cancelEdit() {
+  resetForm()
+}
+
+function startEdit(item: SupplyRequest) {
+  editingId.value = item.id
+  if (item.store_id !== currentStoreId.value) currentStoreId.value = item.store_id
+  Object.assign(form, {
+    store_id: item.store_id,
+    ingredient_name: item.ingredient_name,
+    category: item.category,
+    quantity: item.quantity,
+    unit: item.unit,
+    expected_at: toInputValue(item.expected_at),
+    urgency: item.urgency,
+    note: item.note || '',
+  })
+  document.getElementById('request-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function normalizeExpectedAt(): string {
+  if (!form.expected_at) return ''
+  // date-picker 返回本地时间字符串；接口统一按 UTC 存储，提交前显式转成带 Z 的 ISO。
+  const localValue = form.expected_at.length === 16 ? `${form.expected_at}:00` : form.expected_at
+  const date = new Date(localValue)
+  return Number.isNaN(date.getTime()) ? localValue : date.toISOString()
+}
+
+async function submitForm() {
+  if (!currentStoreId.value) {
+    ElMessage.warning('请先选择要货门店')
+    return
+  }
+  if (!form.ingredient_name.trim()) {
+    ElMessage.warning('请选择要货食材')
+    return
+  }
+  if (!form.quantity || form.quantity <= 0) {
+    ElMessage.warning('请填写正确的要货数量')
+    return
+  }
+  if (!form.expected_at) {
+    ElMessage.warning('请选择期望到货时间')
+    return
+  }
+
+  submitting.value = true
+  try {
+    const payload: SupplyCreateRequestPayload = {
+      store_id: currentStoreId.value,
+      ingredient_name: form.ingredient_name.trim(),
+      category: form.category || selectedIngredient.value?.category || 'other',
+      quantity: Number(form.quantity),
+      unit: form.unit,
+      expected_at: normalizeExpectedAt(),
+      urgency: form.urgency as SupplyUrgency,
+      note: form.note.trim(),
+    }
+    if (editingId.value) {
+      await supplyApi.updateRequest(editingId.value, payload)
+      ElMessage.success('要货需求已更新')
+    } else {
+      const result = await supplyApi.createRequest(payload)
+      ElMessage.success(
+        result.request.stock_status === 'shortage'
+          ? '要货需求已提交，供货商将优先确认替代方案'
+          : '要货需求已提交，等待供货商确认',
+      )
+    }
+    resetForm()
+    statusFilter.value = 'all'
+    query.value = ''
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '提交要货失败，请稍后重试')
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function receive(item: SupplyRequest) {
+  try {
+    await ElMessageBox.confirm(
+      `确认「${item.ingredient_name} · ${item.request_no}」已经到店并完成验收？签收后将扣减对应供货批次库存。`,
+      '确认签收',
+      { confirmButtonText: '确认签收', cancelButtonText: '暂不签收', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  receivingId.value = item.id
+  try {
+    await supplyApi.receive(item.id)
+    ElMessage.success('已签收，批次库存与协同状态已更新')
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '签收失败，请稍后重试')
+  } finally {
+    receivingId.value = null
+  }
+}
+
+async function withdraw(item: SupplyRequest) {
+  try {
+    await ElMessageBox.confirm(
+      `撤回后「${item.ingredient_name} · ${item.request_no}」将从需求列表移除，是否继续？`,
+      '撤回要货需求',
+      { confirmButtonText: '确认撤回', cancelButtonText: '保留需求', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  withdrawingId.value = item.id
+  try {
+    await supplyApi.withdrawRequest(item.id)
+    if (editingId.value === item.id) resetForm()
+    ElMessage.success('要货需求已撤回')
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '撤回失败，请稍后重试')
+  } finally {
+    withdrawingId.value = null
+  }
+}
+
+function toneClass(status: SupplyRequestStatus): string {
+  return `tone-${status}`
+}
+
+function expiryText(days?: number | null): string {
+  if (days === null || days === undefined) return '效期未登记'
+  if (days < 0) return '已过期'
+  if (days === 0) return '今日到期'
+  return `${days} 天到期`
+}
+
+function openSuggestionTrace() {
+  const group = aiFormGroup.value
+  if (!group) return
+  traceRefs.value = group.knowledge_refs
+  traceTitle.value = `${group.ingredient_name} · AI 补货依据`
+  traceSubtitle.value = group.explanation
+  traceBatchNo.value = ''
+  traceBatchExpiry.value = null
+  traceOrigin.value = ''
+  traceCode.value = ''
+  traceOpen.value = true
+}
+
+function openTrace(item: SupplyRequest) {
+  traceRefs.value = item.knowledge_refs || []
+  traceTitle.value = `${item.ingredient_name} · 批次溯源`
+  traceSubtitle.value = `${item.store_name} · ${item.request_no}${item.substitute_name ? ` · 替代 ${item.substitute_name}` : ''}`
+  traceBatchNo.value = item.batch_no
+  traceBatchExpiry.value = item.batch_expiry_at || null
+  traceOrigin.value = item.trace_origin
+  traceCode.value = item.trace_code
+  traceOpen.value = true
+}
+</script>
+
+<template>
+  <div class="store-panel">
+    <header class="panel-intro">
+      <div>
+        <span class="section-kicker">STORE WORKSPACE · 01</span>
+        <h2>门店要货协同</h2>
+        <p>选择常见食材提报要货，待供方确认后实时查看配货量与预计发货时间。</p>
+      </div>
+      <div class="sync-line">
+        <span class="sync-dot" />
+        <span>自动同步 · {{ syncLabel }}</span>
+        <button type="button" class="sync-btn" :disabled="props.loading" @click="emit('refresh')">
+          <el-icon><Refresh /></el-icon>
+          刷新
+        </button>
+      </div>
+    </header>
+
+    <div v-if="!props.dashboard" class="panel-skeleton">
+      <el-skeleton :rows="6" animated />
+    </div>
+
+    <template v-else>
+      <section class="store-kpis" aria-label="本店要货指标">
+        <article class="store-kpi current-store">
+          <span class="kpi-label">当前门店</span>
+          <div class="store-current-row">
+            <strong>{{ currentStore?.name || '未选择门店' }}</strong>
+            <span v-if="currentStore" class="store-code">{{ currentStore.code }}</span>
+          </div>
+          <small v-if="currentStore">
+            {{ currentStore.manager }} · 今日已签收 {{ currentStore.received_today }} 单
+          </small>
+          <el-select
+            :model-value="currentStoreId"
+            class="store-switch"
+            size="small"
+            placeholder="切换门店"
+            @change="selectStore"
+          >
+            <el-option
+              v-for="store in stores"
+              :key="store.id"
+              :label="`${store.name} · ${store.code}`"
+              :value="store.id"
+            />
+          </el-select>
+        </article>
+
+        <button
+          v-for="kpi in kpis"
+          :key="kpi.key"
+          type="button"
+          class="store-kpi status-kpi"
+          :class="[`tone-${kpi.tone}`, { active: statusFilter === kpi.key }]"
+          @click="statusFilter = kpi.key"
+        >
+          <span class="kpi-label">{{ kpi.label }}</span>
+          <strong>{{ kpi.value }}</strong>
+          <small>{{ kpi.hint }}</small>
+          <span class="kpi-arrow"><el-icon><ArrowRight /></el-icon></span>
+        </button>
+      </section>
+
+      <section id="request-form" class="request-form-card">
+        <header class="form-head">
+          <div>
+            <span class="section-kicker">{{ editingId ? 'EDIT REQUEST' : 'NEW REQUEST' }}</span>
+            <h2>{{ editingId ? '修改要货需求' : '新增要货' }}</h2>
+            <p>
+              {{
+                editingId
+                  ? '仅待确认需求可修改；保存后重新进入需求列表并同步供货商端。'
+                  : '提交后进入本店需求列表，供货商端同步可见并确认配货。'
+              }}
+            </p>
+          </div>
+          <span class="form-store-chip">
+            <el-icon><OfficeBuilding /></el-icon>
+            {{ currentStore?.name || '选择门店' }}
+          </span>
+        </header>
+
+        <el-form label-position="top" class="store-form" @submit.prevent="submitForm">
+          <div class="store-form-grid">
+            <el-form-item label="食材" class="field-ingredient">
+              <el-select
+                v-model="form.ingredient_name"
+                filterable
+                placeholder="搜索常见食材，如西红柿、鲜鸡蛋"
+                class="full-width"
+                @change="handleIngredientChange"
+              >
+                <el-option-group
+                  v-for="group in ingredientGroups"
+                  :key="group.label"
+                  :label="group.label"
+                >
+                  <el-option
+                    v-for="item in group.options"
+                    :key="`${item.category}-${item.name}`"
+                    :label="item.name"
+                    :value="item.name"
+                  >
+                    <span>{{ item.name }}</span>
+                    <span class="option-unit">{{ item.unit }}</span>
+                  </el-option>
+                </el-option-group>
+              </el-select>
+              <span class="field-hint ingredient-hint">
+                {{ selectedIngredient ? `${selectedIngredient.categoryLabel} · 常见菜品食材` : '复用常见配料与菜品食材分类' }}
+              </span>
+            </el-form-item>
+
+            <el-form-item label="数量" class="field-quantity">
+              <el-input-number
+                v-model="form.quantity"
+                :min="0.5"
+                :step="0.5"
+                :precision="1"
+                controls-position="right"
+                class="full-width"
+              />
+            </el-form-item>
+
+            <el-form-item label="单位" class="field-unit">
+              <el-select v-model="form.unit" filterable allow-create default-first-option>
+                <el-option v-for="unit in UNIT_OPTIONS" :key="unit" :label="unit" :value="unit" />
+              </el-select>
+            </el-form-item>
+
+            <el-form-item label="期望到货时间" class="field-expected">
+              <el-date-picker
+                v-model="form.expected_at"
+                type="datetime"
+                format="YYYY-MM-DD HH:mm"
+                value-format="YYYY-MM-DDTHH:mm:ss"
+                placeholder="选择日期与时间"
+                class="full-width"
+              />
+            </el-form-item>
+
+            <el-form-item label="紧急程度" class="field-urgency">
+              <el-radio-group v-model="form.urgency">
+                <el-radio-button label="normal">普通</el-radio-button>
+                <el-radio-button label="urgent">加急</el-radio-button>
+              </el-radio-group>
+              <span class="field-hint">加急需求会在看板置顶并提醒供货商优先处理。</span>
+            </el-form-item>
+
+            <el-form-item label="备注" class="field-note">
+              <el-input
+                v-model="form.note"
+                type="textarea"
+                :rows="2"
+                maxlength="500"
+                show-word-limit
+                placeholder="如：晚市高峰前到店，优先安排冷链车"
+              />
+            </el-form-item>
+          </div>
+
+          <footer class="form-footer">
+            <div class="form-hints">
+              <span class="stock-hint" :class="{ warning: storeStock && storeStock.available_quantity <= 0 }">
+                <el-icon><InfoFilled /></el-icon>
+                {{ stockHint() }}
+              </span>
+              <span v-if="aiFormHint" class="ai-stock-hint">
+                <el-icon><MagicStick /></el-icon>
+                AI 补货建议：{{ aiFormHint }}
+                <button
+                  v-if="aiFormGroup?.knowledge_refs.length"
+                  type="button"
+                  class="inline-link"
+                  @click="openSuggestionTrace"
+                >
+                  查看引用
+                </button>
+              </span>
+            </div>
+            <div class="form-actions">
+              <el-button v-if="editingId" @click="cancelEdit">取消修改</el-button>
+              <el-button type="primary" native-type="submit" :loading="submitting">
+                {{ editingId ? '保存修改' : '提交要货' }}
+              </el-button>
+            </div>
+          </footer>
+        </el-form>
+      </section>
+
+      <section class="request-board">
+        <header class="board-head">
+          <div>
+            <span class="section-kicker">PURCHASE REQUESTS</span>
+            <h2>本店需求列表</h2>
+            <p>待确认需求可修改或撤回；已发货可确认签收，其余状态只读。</p>
+          </div>
+          <div class="board-tools">
+            <el-input v-model="query" class="search-input" placeholder="搜索单号 / 食材" clearable>
+              <template #prefix><el-icon><Search /></el-icon></template>
+            </el-input>
+          </div>
+        </header>
+
+        <div class="status-tabs" role="tablist" aria-label="按状态筛选需求">
+          <button
+            v-for="tab in statusTabs"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            class="status-tab"
+            :class="{ active: statusFilter === tab.key }"
+            :aria-selected="statusFilter === tab.key"
+            @click="statusFilter = tab.key"
+          >
+            {{ tab.label }}
+            <em>{{ tab.count }}</em>
+          </button>
+        </div>
+
+        <div class="request-table-wrap">
+          <div class="request-table">
+            <div class="request-thead">
+              <span>编号</span>
+              <span>食材</span>
+              <span>数量</span>
+              <span>期望到货</span>
+              <span>紧急程度</span>
+              <span>状态</span>
+              <span>供方配货 / 预计发货</span>
+              <span>操作</span>
+            </div>
+
+            <article
+              v-for="item in filteredRequests"
+              :key="item.id"
+              class="request-row"
+              :class="{ urgent: item.urgency === 'urgent', editing: editingId === item.id }"
+            >
+              <div class="cell cell-no" data-label="编号">
+                <b class="mono">{{ item.request_no }}</b>
+                <small>{{ item.store_name }}</small>
+              </div>
+              <div class="cell cell-ingredient" data-label="食材">
+                <div class="ingredient-name">
+                  <b>{{ item.ingredient_name }}</b>
+                  <span v-if="item.substitute_name" class="substitute-dot">替代</span>
+                </div>
+                <small>{{ item.category_label }}<template v-if="item.note"> · {{ item.note }}</template></small>
+              </div>
+              <div class="cell cell-qty" data-label="数量">
+                <b>{{ formatQty(item.quantity, item.unit) }}</b>
+              </div>
+              <div class="cell cell-expected" data-label="期望到货">
+                <b>{{ formatDateTime(item.expected_at) }}</b>
+                <small>期望送达</small>
+              </div>
+              <div class="cell cell-urgency" data-label="紧急程度">
+                <span class="urgency-pill" :class="item.urgency">
+                  {{ item.urgency === 'urgent' ? '加急' : '普通' }}
+                </span>
+              </div>
+              <div class="cell cell-status" data-label="状态">
+                <span class="supply-status-pill" :class="toneClass(item.status)">
+                  <i />{{ item.status_label }}
+                </span>
+              </div>
+              <div class="cell cell-supplier" data-label="供方配货 / 预计发货">
+                <template v-if="item.status === 'pending'">
+                  <span class="supplier-wait">待供方确认</span>
+                </template>
+                <template v-else-if="item.supplier_quantity !== null">
+                  <b>{{ formatQty(item.supplier_quantity, item.unit) }}</b>
+                  <small>预计发货 {{ formatDateTime(item.expected_ship_at) }}</small>
+                  <span v-if="item.near_expiry" class="row-expiry-badge">
+                    {{ expiryText(item.days_to_expiry) }} · 临期优先
+                  </span>
+                  <button
+                    v-if="item.batch_no"
+                    type="button"
+                    class="trace-link"
+                    @click="openTrace(item)"
+                  >
+                    批次 {{ item.batch_no }} · 溯源引用
+                  </button>
+                </template>
+                <span v-else class="supplier-wait">—</span>
+              </div>
+              <div class="cell cell-actions" data-label="操作">
+                <template v-if="item.status === 'pending'">
+                  <button type="button" class="row-btn edit" @click="startEdit(item)">修改</button>
+                  <button
+                    type="button"
+                    class="row-btn withdraw"
+                    :disabled="withdrawingId === item.id"
+                    @click="withdraw(item)"
+                  >
+                    撤回
+                  </button>
+                </template>
+                <button
+                  v-else-if="item.status === 'shipped'"
+                  type="button"
+                  class="row-btn receive"
+                  :disabled="receivingId === item.id"
+                  @click="receive(item)"
+                >
+                  {{ receivingId === item.id ? '签收中…' : '确认签收' }}
+                </button>
+                <span v-else class="readonly-label">
+                  <el-icon><Lock /></el-icon>
+                  只读
+                </span>
+              </div>
+            </article>
+          </div>
+
+          <div v-if="!filteredRequests.length" class="request-empty">
+            <el-icon><DocumentRemove /></el-icon>
+            <b>没有匹配的要货需求</b>
+            <span>{{ query ? '换个关键词试试，或清空搜索条件。' : '当前筛选状态下暂无需求，可直接在上方提交新要货。' }}</span>
+          </div>
+        </div>
+
+        <footer class="board-footer">
+          <span>共 {{ filteredRequests.length }} 条 · 当前门店 {{ currentStore?.name || '—' }}</span>
+          <span>
+            <i class="live-dot" />
+            每 12 秒自动刷新，也可手动同步
+          </span>
+        </footer>
+      </section>
+    </template>
+
+    <SupplyTraceDrawer
+      v-model="traceOpen"
+      :title="traceTitle"
+      :subtitle="traceSubtitle"
+      :refs="traceRefs"
+      :batch-no="traceBatchNo"
+      :batch-expiry="traceBatchExpiry"
+      :trace-origin="traceOrigin"
+      :trace-code="traceCode"
+    />
+  </div>
+</template>
+
+<style scoped>
+.store-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+  color: var(--supply-ink, #142b25);
+}
+
+.panel-intro {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 2px 2px 0;
+}
+
+.panel-intro h2,
+.form-head h2,
+.request-board h2 {
+  margin: 4px 0 5px;
+  color: var(--supply-ink, #142b25);
+  font-size: 23px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.panel-intro p,
+.form-head p,
+.request-board p {
+  margin: 0;
+  color: var(--supply-muted, #71827b);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.sync-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  color: var(--supply-muted, #71827b);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.sync-dot,
+.live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #19a974;
+  box-shadow: 0 0 0 4px rgba(25, 169, 116, 0.12);
+}
+
+.sync-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  padding: 5px 9px;
+  border: 1px solid var(--supply-line, #e4ebe7);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--supply-mint, #0f7b6c);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sync-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.store-kpis {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.3fr) repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.store-kpi {
+  position: relative;
+  min-height: 124px;
+  padding: 17px 18px;
+  overflow: hidden;
+  border: 1px solid var(--supply-line, #e4ebe7);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 10px 28px rgba(20, 43, 37, 0.04);
+}
+
+.store-kpi.current-store {
+  background: linear-gradient(140deg, #123d32 0%, #0e5b4c 100%);
+  color: #f3fbf7;
+  border-color: transparent;
+}
+
+.store-kpi.current-store::after {
+  position: absolute;
+  right: -30px;
+  bottom: -48px;
+  width: 145px;
+  height: 145px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 50%;
+  box-shadow: 0 0 0 22px rgba(255, 255, 255, 0.04);
+  content: '';
+  pointer-events: none;
+}
+
+.kpi-label {
+  display: block;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  opacity: 0.72;
+}
+
+.store-current-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 7px 0 4px;
+}
+
+.store-current-row strong {
+  color: #f7fffb;
+  font-size: 24px;
+  line-height: 1.15;
+}
+
+.store-code {
+  padding: 2px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 5px;
+  color: rgba(245, 255, 251, 0.8);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.current-store small {
+  display: block;
+  min-height: 17px;
+  color: rgba(235, 255, 247, 0.68);
+  font-size: 11px;
+}
+
+.store-switch {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.store-switch :deep(.el-select__wrapper) {
+  min-height: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
+}
+
+.store-switch :deep(.el-select__placeholder),
+.store-switch :deep(.el-select__selected-item) {
+  color: #f5fbf8;
+  font-size: 12px;
+}
+
+.store-switch :deep(.el-select__caret) {
+  color: #c9ebdf;
+}
+
+.status-kpi {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.status-kpi:hover,
+.status-kpi.active {
+  border-color: rgba(15, 123, 108, 0.42);
+  transform: translateY(-1px);
+  box-shadow: 0 14px 30px rgba(20, 43, 37, 0.08);
+}
+
+.status-kpi strong {
+  margin: 9px 0 3px;
+  color: var(--supply-ink, #142b25);
+  font-size: 28px;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+
+.status-kpi small {
+  color: var(--supply-muted, #71827b);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.kpi-arrow {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--supply-canvas, #f6faf8);
+  color: var(--supply-muted, #71827b);
+  font-size: 11px;
+}
+
+.status-kpi.tone-amber::before,
+.status-kpi.tone-blue::before,
+.status-kpi.tone-indigo::before,
+.status-kpi.tone-green::before {
+  position: absolute;
+  top: 0;
+  left: 18px;
+  width: 34px;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  content: '';
+}
+
+.status-kpi.tone-amber::before { background: #d49318; }
+.status-kpi.tone-blue::before { background: #3d7fc4; }
+.status-kpi.tone-indigo::before { background: #5b6fc9; }
+.status-kpi.tone-green::before { background: #1c9b6d; }
+
+.request-form-card,
+.request-board {
+  border: 1px solid var(--supply-line, #e4ebe7);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(20, 43, 37, 0.045);
+}
+
+.request-form-card {
+  padding: 20px 22px 16px;
+  border-top: 3px solid var(--supply-mint, #0f7b6c);
+}
+
+.form-head,
+.board-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.form-head {
+  margin-bottom: 16px;
+}
+
+.form-store-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border: 1px solid #d7ece3;
+  border-radius: 999px;
+  background: #f3fbf7;
+  color: #0f7b6c;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.store-form :deep(.el-form-item) {
+  margin-bottom: 13px;
+}
+
+.store-form :deep(.el-form-item__label) {
+  padding-bottom: 4px;
+  color: #586a63;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.store-form-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0 14px;
+}
+
+.field-ingredient { grid-column: span 2; }
+.field-quantity { grid-column: span 1; }
+.field-unit { grid-column: span 1; }
+.field-expected { grid-column: span 2; }
+.field-urgency { grid-column: span 2; }
+.field-note { grid-column: span 4; }
+
+.field-hint {
+  display: block;
+  margin-top: 3px;
+  color: #899891;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.ingredient-hint {
+  min-height: 15px;
+}
+
+.option-unit {
+  float: right;
+  margin-left: 16px;
+  color: #9daaa4;
+  font-size: 11px;
+}
+
+.form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding-top: 10px;
+  border-top: 1px dashed #e7eeea;
+}
+
+.stock-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #73827b;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.stock-hint.warning {
+  color: #b0643d;
+}
+
+.form-hints {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+.ai-stock-hint {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: #48796a;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.ai-stock-hint .el-icon { color: #0f7b6c; }
+.inline-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0f7b6c;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.inline-link:hover { text-decoration: underline; }
+
+.form-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.request-board {
+  overflow: hidden;
+}
+
+.board-head {
+  padding: 18px 22px 12px;
+}
+
+.board-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-input {
+  width: 220px;
+}
+
+.status-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 20px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.status-tabs::-webkit-scrollbar { display: none; }
+
+.status-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #72817a;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.status-tab:hover { background: #f2f8f5; color: #0f7b6c; }
+.status-tab.active { background: #e7f5f0; color: #0f7b6c; font-weight: 700; }
+.status-tab em {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(15, 123, 108, 0.08);
+  font-size: 10px;
+  font-style: normal;
+}
+
+.request-table-wrap {
+  overflow-x: auto;
+  border-top: 1px solid #edf2ef;
+}
+
+.request-table {
+  min-width: 980px;
+}
+
+.request-thead,
+.request-row {
+  display: grid;
+  grid-template-columns: 128px minmax(150px, 1.35fr) 72px 112px 82px 96px minmax(170px, 1.15fr) 106px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 20px;
+}
+
+.request-thead {
+  min-height: 36px;
+  background: #f8fbf9;
+  color: #899790;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.request-row {
+  min-height: 68px;
+  border-top: 1px solid #eff4f1;
+  transition: background 0.16s ease;
+}
+
+.request-row:hover { background: #fbfdfc; }
+.request-row.urgent { background: #fffdf8; }
+.request-row.urgent:hover { background: #fffaf0; }
+.request-row.editing { background: #f4fbf7; box-shadow: inset 3px 0 0 #0f7b6c; }
+
+.cell {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.cell b {
+  display: block;
+  overflow: hidden;
+  color: #243b33;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cell small {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  color: #8b9992;
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono {
+  color: #0f7b6c !important;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 11px !important;
+  letter-spacing: -0.02em;
+}
+
+.ingredient-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ingredient-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.substitute-dot {
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #fff1df;
+  color: #b46a1f;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.urgency-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: #f2f6f3;
+  color: #6e7e76;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.urgency-pill.urgent {
+  background: #fff0e0;
+  color: #b45f1f;
+}
+
+.supply-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.supply-status-pill i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.supply-status-pill.tone-pending { background: #fff6e6; color: #a56c18; }
+.supply-status-pill.tone-allocating { background: #edf5ff; color: #2f6ca8; }
+.supply-status-pill.tone-shipped { background: #eef1ff; color: #4b5caf; }
+.supply-status-pill.tone-received { background: #eaf8f0; color: #19845c; }
+
+.supplier-wait { color: #a2aea8; font-size: 11.5px; }
+
+.row-expiry-badge {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #e8f7f3;
+  color: #157963;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.trace-link {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0f7b6c;
+  font: inherit;
+  font-size: 9.5px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.trace-link:hover { text-decoration: underline; }
+
+.row-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.row-btn + .row-btn { margin-left: 8px; }
+.row-btn.edit { color: #0f7b6c; }
+.row-btn.withdraw { color: #af5d3e; }
+.row-btn.receive { color: #2f6ca8; }
+.row-btn:hover { text-decoration: underline; }
+.row-btn:disabled { opacity: 0.5; cursor: wait; }
+
+.readonly-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #9ba8a2;
+  font-size: 10.5px;
+}
+
+.request-empty {
+  display: flex;
+  min-height: 190px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #94a19b;
+  text-align: center;
+}
+
+.request-empty .el-icon { color: #b4c2bb; font-size: 25px; }
+.request-empty b { color: #53645c; font-size: 13px; }
+.request-empty span { font-size: 11.5px; }
+
+.board-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 22px;
+  border-top: 1px solid #eff4f1;
+  color: #8a9891;
+  font-size: 10.5px;
+}
+
+.board-footer span:last-child { display: inline-flex; align-items: center; gap: 6px; }
+
+.panel-skeleton {
+  padding: 24px;
+  border: 1px solid var(--supply-line, #e4ebe7);
+  border-radius: 18px;
+  background: #fff;
+}
+
+@media (max-width: 1180px) {
+  .store-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .store-kpi.current-store { grid-column: span 2; }
+  .request-thead,
+  .request-row { grid-template-columns: 118px minmax(130px, 1.2fr) 64px 102px 74px 88px minmax(145px, 1fr) 100px; }
+}
+
+@media (max-width: 900px) {
+  .panel-intro { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .store-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .store-kpi.current-store { grid-column: span 2; }
+  .store-form-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .field-ingredient { grid-column: span 2; }
+  .field-quantity { grid-column: span 1; }
+  .field-unit { grid-column: span 1; }
+  .field-expected { grid-column: span 2; }
+  .field-urgency { grid-column: span 2; }
+  .field-note { grid-column: span 4; }
+  .form-footer { align-items: flex-start; flex-direction: column; }
+  .form-actions { width: 100%; justify-content: flex-end; }
+  .board-head { align-items: stretch; flex-direction: column; gap: 10px; }
+  .search-input { width: 100%; }
+}
+
+@media (max-width: 640px) {
+  .store-panel { gap: 12px; }
+  .panel-intro h2,
+  .form-head h2,
+  .request-board h2 { font-size: 20px; }
+  .sync-line { white-space: normal; }
+  .store-kpis { gap: 9px; }
+  .store-kpi { min-height: 112px; padding: 14px; }
+  .store-kpi.current-store { min-height: 132px; }
+  .store-current-row strong { font-size: 21px; }
+  .request-form-card { padding: 16px 14px 14px; }
+  .store-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .field-ingredient,
+  .field-expected,
+  .field-urgency,
+  .field-note { grid-column: span 2; }
+  .field-quantity,
+  .field-unit { grid-column: span 1; }
+  .form-head { flex-direction: column; gap: 8px; }
+  .board-head { padding: 16px 14px 10px; }
+  .status-tabs { padding: 0 12px 10px; }
+  .request-table { min-width: 0; }
+  .request-thead { display: none; }
+  .request-row {
+    display: grid;
+    min-height: 0;
+    grid-template-columns: 1fr 1fr;
+    gap: 11px 12px;
+    margin: 0 12px;
+    padding: 14px 2px;
+  }
+  .request-row.urgent { background: transparent; }
+  .cell { position: relative; padding-top: 13px; }
+  .cell::before {
+    position: absolute;
+    top: 0;
+    left: 0;
+    color: #a0ada7;
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+  .cell-ingredient,
+  .cell-actions { grid-column: span 2; }
+  .cell-no b { font-size: 10.5px; }
+  .cell-actions { padding-top: 11px; border-top: 1px dashed #edf2ef; }
+  .request-empty { min-height: 160px; padding: 16px; }
+  .board-footer { align-items: flex-start; flex-direction: column; gap: 5px; padding: 11px 14px; }
+}
+</style>

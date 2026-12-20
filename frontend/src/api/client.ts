@@ -218,6 +218,9 @@ export const api = {
   put<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
     return request<T>({ ...config, url, method: 'PUT', data })
   },
+  patch<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
+    return request<T>({ ...config, url, method: 'PATCH', data })
+  },
   delete<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
     return request<T>({ ...config, url, method: 'DELETE' })
   },
