@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from flask import current_app
 
+from ..utils.allergen import normalize_allergy_list
+
 CONDITION_LABELS = {
     "hypertension": "高血压",
     "diabetes": "糖尿病",
@@ -22,7 +24,7 @@ GOAL_LABELS = {
 def _fallback(payload: dict) -> str:
     conditions = payload.get("conditions") or []
     goals = payload.get("goals") or []
-    allergies = [str(item).strip() for item in payload.get("allergies") or [] if str(item).strip()]
+    allergies = normalize_allergy_list(payload.get("allergies") or [])
     notes = str(payload.get("notes") or "").strip()
     points = []
     if "hypertension" in conditions:
@@ -55,7 +57,7 @@ def _fallback(payload: dict) -> str:
 def _prompt(payload: dict) -> str:
     conditions = payload.get("conditions") or []
     goals = payload.get("goals") or []
-    allergies = [str(item).strip() for item in payload.get("allergies") or [] if str(item).strip()]
+    allergies = normalize_allergy_list(payload.get("allergies") or [])
     notes = str(payload.get("notes") or "").strip()
     condition_text = "、".join(CONDITION_LABELS.get(item, item) for item in conditions) or "无"
     goal_text = "、".join(GOAL_LABELS.get(item, item) for item in goals) or "无"

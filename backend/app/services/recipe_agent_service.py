@@ -22,7 +22,9 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from ..extensions import db
 from ..models import ChatMessage, ChatSession, CookLog, HealthProfile, PantryItem, RecipePlan
+from ..utils.allergen import normalize_allergen_name, normalize_allergy_list
 from ..utils.errors import NotFoundError, ValidationError
+from ..utils.weather import sanitize_summary, sanitize_trace
 from . import household_service, ingredient_rules, pantry_service
 
 MODEL_VERSION = "recipe-agent-1.0"
@@ -254,7 +256,7 @@ def _allergen_terms(allergies: list[str]) -> list[tuple[str, str]]:
     """把用户填写的大类忌口展开为容易漏掉的隐性食材。"""
     terms: list[tuple[str, str]] = []
     for allergy in allergies:
-        clean = str(allergy or "").strip()
+        clean = normalize_allergen_name(allergy)
         if not clean:
             continue
         for term in ALLERGEN_INGREDIENT_TERMS.get(clean, ()):
@@ -977,46 +979,10 @@ def plan_recipes(
                 f"预算控制：按单餐 ¥{budget} 内的目标，优先选择当季蔬菜、鸡蛋、豆腐等性价比高的食材。"
             )
     if weather:
-        trace_lines = plan.setdefault("agent_trace", [])
-        city = str(weather.get("city") or "").strip()
-        temp = weather.get("temperature")
-        status = str(weather.get("description") or weather.get("condition") or "").strip()
-        if temp is not None:
-            weather_step = f"天气与环境感知：检测到今日{city}{temp}℃"
-            if status:
-                weather_step += f"，当前天气{status}"
-            weather_step += "，偏好安排温热菜谱以御寒。"
-        else:
-            weather_step = f"天气与环境感知：检测到今日{city}天气变化"
-            if status:
-                weather_step += f"（{status}）"
-            weather_step += "，偏好安排温热菜谱以御寒。"
-
         # 天气步骤必须以本次前端传来的实时天气为准，移除模型自行编造的天气步骤
-        trace_lines = [
-            line for line in trace_lines
-            if not str(line).startswith("天气与环境感知")
-            and not str(line).startswith("天气联动")
-        ]
-        trace_lines.insert(0, weather_step)
-        plan["agent_trace"] = trace_lines
+        plan["agent_trace"] = sanitize_trace(plan.get("agent_trace") or [], weather)
     plan["budget"] = budget
     plan["weather"] = weather or None
-    if weather:
-        city = str(weather.get("city") or "").strip()
-        temp = weather.get("temperature")
-        description = str(weather.get("description") or "").strip()
-        summary_text = str(plan.get("summary") or "").strip()
-        if city and temp is not None and (
-            city not in summary_text
-            or str(temp) not in summary_text
-            or (description and description not in summary_text)
-        ):
-            weather_summary = f"今日{city}{temp}℃"
-            if description:
-                weather_summary += f"（{description}）"
-            weather_summary += "，已开启天气联动，优先安排暖胃热汤/炖菜。"
-            plan["summary"] = f"{weather_summary} {summary_text}".strip()
 
     focus_name = focus.name if focus else ""
     plan["focus_in_final"] = _meal_contains_focus(plan.get("meals") or [], focus_name)
@@ -1073,6 +1039,9 @@ def plan_recipes(
     if not items:
         preference_text = f"：{preference[:50]}" if preference else ""
         plan["summary"] = f"检测到当前库存为空，已根据用户口味偏好生成标准食谱{preference_text}。已为您自动生成全套采购清单。"
+    if weather:
+        # 统一以本次实时天气重写摘要中的天气描述，避免旧方案 / 模型输出与新天气互相矛盾
+        plan["summary"] = sanitize_summary(plan.get("summary"), weather)
     plan["warnings"] = _dedupe_warnings(plan.get("warnings") or [DISCLAIMER])
     plan.update(
         {
@@ -1257,6 +1226,280 @@ def _split_recipe_ingredient(line: str) -> tuple[str, str]:
     else:
         name, amount = text, "1份"
     return (name[:60] or "食材", amount[:80] or "1份")
+
+
+ALLERGEN_FAMILIES = {
+    "小麦": ("小麦", "麸质", "面粉", "面条", "面包", "饼"),
+    "麸质": ("麸质", "小麦", "面粉", "面条", "面包", "饼"),
+    "海鲜": ("海鲜", "鱼", "虾", "蟹", "贝类", "贝", "牡蛎", "螺蛳", "鱿鱼", "章鱼", "海参"),
+    "鱼": ("鱼", "海鲜"),
+    "虾": ("虾", "海鲜"),
+    "蟹": ("蟹", "海鲜"),
+    "贝类": ("贝类", "贝", "海鲜", "牡蛎", "螺蛳"),
+    "牛奶": ("牛奶", "奶酪", "黄油", "酸奶", "乳制品"),
+    "乳制品": ("乳制品", "牛奶", "奶酪", "黄油", "酸奶"),
+    "鸡蛋": ("鸡蛋", "蛋"),
+    "大豆": ("大豆", "豆腐", "豆皮", "豆浆", "酱油", "生抽", "老抽", "豆瓣酱", "豆豉"),
+    "花生": ("花生",),
+    "芝麻": ("芝麻",),
+    "坚果": ("坚果", "杏仁", "腰果", "核桃", "开心果", "松子"),
+}
+
+
+def _allergy_conflict(allergies: list[str], allergens: list[str], ingredient_names: list[str]) -> tuple[str, str] | None:
+    """返回 (用户过敏原, 命中的食材/过敏原标签)，用于服务端二次拦截。"""
+    allergen_text = "、".join(str(item) for item in allergens)
+    names_text = "、".join(str(item) for item in ingredient_names)
+    for allergy in allergies:
+        for label in ALLERGEN_FAMILIES.get(allergy, (allergy,)):
+            if label and (label in allergen_text or label in names_text):
+                return allergy, label
+        for _, term in _allergen_terms([allergy]):
+            if term and (term in allergen_text or term in names_text):
+                return allergy, term
+    return None
+
+
+def add_dish_to_plan(user_id: int, payload: dict) -> dict:
+    """把家庭菜谱书的一道菜加入（或替换）今日方案的一餐。
+
+    前端已经做了一轮过敏原拦截；服务端再用健康画像复核，并重新按库存计算
+    missing / shopping_list / nutrition_totals，避免只更新界面而不落盘。
+    """
+    if not isinstance(payload, dict):
+        raise ValidationError("请求内容格式不正确")
+    name = str(payload.get("name") or "").strip()[:80]
+    if not name:
+        raise ValidationError("缺少菜名")
+    meal_type = str(payload.get("meal_type") or "午餐").strip()[:20]
+    if meal_type not in MEAL_ORDER:
+        meal_type = "午餐"
+
+    raw_ingredients = payload.get("ingredients")
+    if not isinstance(raw_ingredients, list) or not raw_ingredients:
+        raise ValidationError("这道菜还没有食材清单")
+    pantry_items = PantryItem.query.filter_by(user_id=user_id).all()
+    ingredients: list[dict] = []
+    missing: list[dict] = []
+    seen_names: set[str] = set()
+    for raw in raw_ingredients[:30]:
+        amount = ""
+        if isinstance(raw, dict):
+            ingredient_name = str(raw.get("name") or "").strip()[:60]
+            amount = str(raw.get("amount") or "").strip()[:80]
+        elif isinstance(raw, (list, tuple)) and len(raw) >= 2:
+            ingredient_name = str(raw[0] or "").strip()[:60]
+            amount = str(raw[1] or "").strip()[:80]
+        else:
+            ingredient_name, amount = _split_recipe_ingredient(str(raw))
+        if not ingredient_name or ingredient_name in seen_names:
+            continue
+        seen_names.add(ingredient_name)
+        matched = _match_pantry(pantry_items, ingredient_name)
+        staple = (
+            ingredient_rules.is_staple(ingredient_name)
+            or ingredient_rules.is_aromatic(ingredient_name)
+            or ingredient_rules.is_non_purchase(ingredient_name)
+        )
+        from_pantry = bool(matched) or staple
+        role = ingredient_rules.classify_role(ingredient_name)
+        record = {
+            "name": ingredient_name,
+            "amount": amount or "适量",
+            "from_pantry": from_pantry,
+            "expiring": bool(matched and matched.status()[0] == "expiring"),
+            "role": role,
+            "staple": staple,
+        }
+        ingredients.append(record)
+        if not from_pantry:
+            missing.append({"name": ingredient_name, "amount": record["amount"], "reason": "库存没有该食材"})
+
+    profile_obj = HealthProfile.query.filter_by(user_id=user_id).first()
+    profile = (
+        profile_obj.to_public()
+        if profile_obj
+        else {"conditions": [], "condition_labels": [], "goals": [], "goal_labels": [], "allergies": [], "notes": ""}
+    )
+    profile_allergies = normalize_allergy_list(profile_obj.allergies if profile_obj else [])
+    allergens = [str(item).strip() for item in (payload.get("allergens") or []) if str(item).strip()]
+    conflict = _allergy_conflict(profile_allergies, allergens, [item["name"] for item in ingredients])
+    if conflict:
+        raise ValidationError(
+            f"已按健康画像拦截：本菜含「{conflict[1]}」，与过敏原「{conflict[0]}」冲突，不能加入今日排餐。"
+        )
+
+    raw_nutrition = payload.get("nutrition") if isinstance(payload.get("nutrition"), dict) else {}
+    nutrition = {
+        key: round(float(raw_nutrition.get(key) or 0), 1)
+        for key in ("energy_kcal", "protein_g", "fat_g", "carbs_g", "sodium_mg", "sugar_g")
+    }
+    raw_steps = payload.get("steps") if isinstance(payload.get("steps"), list) else []
+    steps = [str(step).strip()[:500] for step in raw_steps if str(step).strip()][:20]
+    if not steps:
+        steps = ["洗净切配，按食材易熟程度依次下锅，充分加热后调味。"]
+    suitability = {
+        str(key)[:60]: str(value)[:200]
+        for key, value in (payload.get("suitability") or {}).items()
+        if str(key).strip() and str(value).strip()
+    } if isinstance(payload.get("suitability"), dict) else {}
+    tips = str(payload.get("tips") or payload.get("healthTip") or "").strip()[:400]
+
+    meal = {
+        "meal_type": meal_type,
+        "name": name,
+        "ingredients": ingredients,
+        "main_ingredients": [item for item in ingredients if item.get("role") != "auxiliary"],
+        "auxiliary_ingredients": [item for item in ingredients if item.get("role") == "auxiliary"],
+        "steps": steps,
+        "tips": tips,
+        "nutrition": nutrition,
+        "suitability": suitability,
+        "missing": missing,
+        "icon": str(payload.get("icon") or "")[:8],
+        "allergens": allergens,
+        "source": "recipe_book",
+        "purine": str(payload.get("purine") or "")[:10],
+    }
+    version = str(payload.get("version") or "").strip()
+    if version in {"novice", "chef"}:
+        meal["version"] = version
+
+    plan_id = 0
+    try:
+        plan_id = int(payload.get("plan_id") or 0)
+    except (TypeError, ValueError):
+        plan_id = 0
+    plan: RecipePlan | None = None
+    if plan_id:
+        plan = RecipePlan.query.filter_by(id=plan_id, user_id=user_id).first()
+        if plan is None:
+            raise NotFoundError("当前食谱方案不存在")
+
+    replaced = False
+    replaced_meal: dict | None = None
+    target_index: int | None = None
+    if plan is not None:
+        result = dict(plan.result or {})
+        meals = [dict(item) for item in (result.get("meals") or [])]
+        raw_index = payload.get("replace_index")
+        if raw_index is not None and str(raw_index).strip() != "":
+            try:
+                candidate = int(raw_index)
+            except (TypeError, ValueError):
+                candidate = -1
+            if 0 <= candidate < len(meals):
+                target_index = candidate
+        if target_index is None and meal_type in {"早餐", "午餐", "晚餐"}:
+            target_index = next(
+                (index for index, item in enumerate(meals) if str(item.get("meal_type") or "") == meal_type),
+                None,
+            )
+        if target_index is not None:
+            replaced_meal = dict(meals[target_index])
+            meals[target_index] = meal
+            replaced = True
+            # 替换的是旧菜，不能继承旧菜的“已完成”扣库存记录。
+            CookLog.query.filter_by(plan_id=plan.id, meal_index=target_index).delete(synchronize_session=False)
+        else:
+            meals.append(meal)
+            target_index = len(meals) - 1
+        request = dict(plan.request or {})
+    else:
+        result = {
+            "mode": "manual_dish",
+            "mode_label": "家庭菜谱书排餐",
+            "model": None,
+            "summary": f"从家庭菜谱书挑选了「{name}」，已加入今日{meal_type}。",
+            "servings": 2,
+            "profile": profile,
+            "warnings": [DISCLAIMER],
+            "disclaimer": DISCLAIMER,
+            "agent_trace": [],
+            "pantry_count": len(pantry_items),
+            "ai_error": None,
+        }
+        meals = [meal]
+        target_index = 0
+        request = {"meals": 1, "servings": 2, "source": "recipe_book", "dish": name, "meal_type": meal_type}
+
+    shopping: list[str] = []
+    seen_shopping: set[str] = set()
+    old_missing_names = {
+        str(item.get("name") or "").strip()
+        for item in (replaced_meal or {}).get("missing") or []
+    }
+    for label in result.get("shopping_list") or []:
+        label = str(label)
+        if not label:
+            continue
+        shopping_name, _ = _split_recipe_ingredient(label)
+        # 被替换那道菜贡献的旧缺料先全部撤下，随后按新菜品重新汇总，避免旧用量残留。
+        if replaced and shopping_name in old_missing_names:
+            continue
+        if label not in seen_shopping:
+            seen_shopping.add(label)
+            shopping.append(label)
+    for item in meals:
+        for line in item.get("missing") or []:
+            label = f"{line.get('name')} {line.get('amount') or ''}".strip()
+            if label and label not in seen_shopping:
+                seen_shopping.add(label)
+                shopping.append(label)
+
+    totals = {
+        "energy_kcal": round(sum(float((item.get("nutrition") or {}).get("energy_kcal") or 0) for item in meals), 1),
+        "protein_g": round(sum(float((item.get("nutrition") or {}).get("protein_g") or 0) for item in meals), 1),
+        "sodium_mg": round(sum(float((item.get("nutrition") or {}).get("sodium_mg") or 0) for item in meals), 1),
+        "sugar_g": round(sum(float((item.get("nutrition") or {}).get("sugar_g") or 0) for item in meals), 1),
+    }
+    trace = list(result.get("agent_trace") or [])
+    trace.append(f"从家庭菜谱书{'替换' if replaced else '加入'}「{name}」到{meal_type}。")
+    trace.append("已按当前库存重新计算缺料、购物清单和营养合计。")
+    result["meals"] = meals
+    result["shopping_list"] = shopping
+    result["nutrition_totals"] = totals
+    result["agent_trace"] = trace[-14:]
+    result["pantry_count"] = len(pantry_items)
+    result["servings"] = int(result.get("servings") or request.get("servings") or 2)
+    result["profile"] = result.get("profile") or profile
+    result["warnings"] = result.get("warnings") or [DISCLAIMER]
+    result["disclaimer"] = result.get("disclaimer") or DISCLAIMER
+    result["model_version"] = MODEL_VERSION
+    result["generated_at"] = _now()
+    result["actual_meals"] = len(meals)
+    result["request"] = request
+    result["meal_index"] = target_index
+    result["replaced"] = replaced
+    result["message"] = f"已{'替换' if replaced else '加入'}今日{meal_type}：{name}"
+    if plan is not None:
+        result["plan_id"] = plan.id
+        result["mode"] = result.get("mode") or plan.mode or "manual_dish"
+        result["mode_label"] = result.get("mode_label") or "家庭菜谱书排餐"
+        request["last_manual_dish"] = name
+        plan.request = request
+        plan.result = result
+        flag_modified(plan, "request")
+        flag_modified(plan, "result")
+        db.session.commit()
+        return result
+
+    plan = RecipePlan(
+        user_id=user_id,
+        mode="manual_dish",
+        model=None,
+        request=request,
+        result=result,
+    )
+    db.session.add(plan)
+    db.session.flush()
+    result["plan_id"] = plan.id
+    result["mode"] = "manual_dish"
+    result["mode_label"] = "家庭菜谱书排餐"
+    plan.result = dict(result)
+    flag_modified(plan, "result")
+    db.session.commit()
+    return result
 
 
 def save_assistant_recipe(user_id: int, message_id: int, version: str = "novice") -> dict:

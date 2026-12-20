@@ -168,6 +168,14 @@ def recipe_from_assistant():
     return ok(plan, "已加入食谱规划", 201)
 
 
+@bp.post("/recipes/add-dish")
+@login_required
+def recipe_add_dish():
+    payload = json_body()
+    plan = recipe_agent_service.add_dish_to_plan(g.current_user.id, payload)
+    return ok(plan, plan.get("message") or "已加入今日排餐", 201)
+
+
 @bp.post("/recipes/complete")
 @login_required
 def complete_recipe():
