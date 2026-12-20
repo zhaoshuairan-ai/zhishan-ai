@@ -155,17 +155,28 @@ def capture_user(browser) -> None:
     if not service_shot:
         shutil.copyfile(OUT / "settings.jpg", OUT / "settings-service.jpg")
 
-    # 企业版独立门户
-    open_page(page, "/supply?view=overview", 2400)
+    # 企业版独立门户：固定供货商演示身份，确保概览展示协同邀请码与绑定门店口径。
+    page.evaluate(
+        "localStorage.setItem('fsai_supply_role', 'supplier');"
+        "localStorage.setItem('fsai_supply_current_store', 'all');"
+    )
+    open_page(page, "/supply?view=overview", 2600)
     shot(page, "supply-overview-desktop.jpg")
     open_page(page, "/supply?view=store&store=1", 2400)
     shot(page, "supply-store-desktop.jpg")
+    open_page(page, "/supply?view=receipt&store=1", 2200)
+    shot(page, "supply-receipt-desktop.jpg")
     open_page(page, "/supply?view=supplier", 2600)
     shot(page, "supply-supplier-desktop.jpg")
-    # 批次与溯源现在是独立全局只读视图，不再从供货商配货行打开抽屉。
+    open_page(page, "/supply?view=binding", 2400)
+    shot(page, "supply-binding-desktop.jpg")
+    # 供货商视角只展示绑定门店批次；超市端只展示本店在途/已签收批次。
     open_page(page, "/supply?view=trace", 2400)
     page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
     shot(page, "supply-trace-desktop.jpg")
+    open_page(page, "/supply?view=trace&store=1", 2200)
+    page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
+    shot(page, "supply-store-trace-desktop.jpg")
 
     state = desktop.storage_state()
     desktop.close()
