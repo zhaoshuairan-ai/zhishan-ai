@@ -136,6 +136,15 @@ def login():
     )
     user.last_login_at = datetime.now(timezone.utc)
     token, session = issue_session(user)
+    try:
+        from ..services.supply_service import record_login
+
+        record_login(
+            user,
+            ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不阻断登录
+        db.session.rollback()
     return ok(
         {
             "token": token,

@@ -28,7 +28,11 @@ async function join() {
   }
   const code = inviteCode.value.trim().toUpperCase()
   if (!code) {
-    ElMessage.warning('请输入供货商邀请码，例如 SUP-8K2M')
+    ElMessage.warning('请输入门店邀请码，例如 ST-2F7K')
+    return
+  }
+  if (!/^ST-[A-Z0-9]{4}$/.test(code)) {
+    ElMessage.warning('门店邀请码格式应为 ST-XXXX（4 位字母或数字）')
     return
   }
   submitting.value = true
@@ -62,14 +66,14 @@ async function join() {
           v-model="inviteCode"
           class="join-input"
           maxlength="20"
-          placeholder="输入邀请码，如 SUP-8K2M"
+          placeholder="输入门店邀请码，如 ST-2F7K"
           @keyup.enter="join"
         />
         <el-button type="primary" class="join-btn" :loading="submitting" @click="join">
           加入企业协同
         </el-button>
       </div>
-      <span class="join-hint">邀请码由供货商在「门店绑定管理」中生成，刷新后旧码立即失效。</span>
+      <span class="join-hint">门店邀请码 ST-XXXX 由指挥台生成；供货商邀请码 SUP-XXXX 不能用于门店绑定。</span>
     </div>
   </section>
 

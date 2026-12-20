@@ -135,6 +135,7 @@ const aiFormHint = computed(() => {
 const storeCounts = computed(() => {
   const counts: Record<SupplyRequestStatus, number> = {
     pending: 0,
+    accepted: 0,
     allocating: 0,
     shipped: 0,
     received: 0,

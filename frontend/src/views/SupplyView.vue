@@ -9,6 +9,7 @@ import type {
   SupplyCreateRequestPayload,
   SupplyDashboard,
   SupplyInventory,
+  SupplyJoinResult,
   SupplyMetrics,
   SupplyRequest,
   SupplyRequestStatus,
@@ -16,11 +17,17 @@ import type {
 } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
-import SupplyBindingPanel from './supply/SupplyBindingPanel.vue'
-import SupplyOverviewPanel from './supply/SupplyOverviewPanel.vue'
+import SupplyAuditPanel from './supply/SupplyAuditPanel.vue'
+import SupplyCommandOverviewPanel from './supply/SupplyCommandOverviewPanel.vue'
+import SupplyInviteManagerPanel from './supply/SupplyInviteManagerPanel.vue'
+import SupplyNetworkPanel from './supply/SupplyNetworkPanel.vue'
 import SupplyReceiptPanel from './supply/SupplyReceiptPanel.vue'
 import SupplyStoreOverviewPanel from './supply/SupplyStoreOverviewPanel.vue'
 import SupplyStorePanel from './supply/SupplyStorePanel.vue'
+import SupplySupplierBindPanel from './supply/SupplySupplierBindPanel.vue'
+import SupplySupplierLogisticsPanel from './supply/SupplySupplierLogisticsPanel.vue'
+import SupplySupplierOrdersPanel from './supply/SupplySupplierOrdersPanel.vue'
+import SupplySupplierOverviewPanel from './supply/SupplySupplierOverviewPanel.vue'
 import SupplySupplierPanel from './supply/SupplySupplierPanel.vue'
 import SupplyTracePanel from './supply/SupplyTracePanel.vue'
 
@@ -31,18 +38,25 @@ const portal = useSupplyPortalStore()
 const { role } = storeToRefs(portal)
 const storePanelKey = ref(0)
 
+const VIEWS: SupplyPortalView[] = [
+  'overview',
+  'store',
+  'supplier',
+  'supplier-orders',
+  'supplier-fulfillment',
+  'supplier-logistics',
+  'supplier-bind',
+  'command-invites',
+  'command-network',
+  'audit',
+  'trace',
+  'receipt',
+  'binding',
+]
+
 const activeView = computed<SupplyPortalView>(() => {
   const raw = String(route.query.view || '')
-  if (
-    raw === 'store' ||
-    raw === 'supplier' ||
-    raw === 'trace' ||
-    raw === 'receipt' ||
-    raw === 'binding'
-  ) {
-    return raw
-  }
-  return 'overview'
+  return VIEWS.includes(raw as SupplyPortalView) ? (raw as SupplyPortalView) : 'overview'
 })
 
 const storeFilter = computed<'all' | number>({
@@ -84,22 +98,42 @@ const EMPTY_METRICS: SupplyMetrics = {
   stores: 0,
   requests: 0,
   today_requests: 0,
+  yesterday_requests: 0,
   today_received: 0,
+  yesterday_received: 0,
   pending: 0,
+  accepted: 0,
   allocating: 0,
   shipped: 0,
   received: 0,
   open_requests: 0,
   urgent_open: 0,
   shortage_open: 0,
+  today_shortage: 0,
+  yesterday_shortage: 0,
   inventory_alerts: 0,
   fulfillment_rate: 0,
+  yesterday_fulfillment_rate: 0,
+  status_distribution: [
+    { key: 'pending', label: '待接单', count: 0 },
+    { key: 'accepted', label: '已接单', count: 0 },
+    { key: 'allocating', label: '备货中', count: 0 },
+    { key: 'shipped', label: '已发货', count: 0 },
+    { key: 'received', label: '已签收', count: 0 },
+  ],
+  trends: {
+    requests: { current: 0, previous: 0, value: 0, display: '0', direction: 'flat', label: '较昨日' },
+    shortage: { current: 0, previous: 0, value: 0, display: '0', direction: 'flat', label: '较昨日' },
+    fulfillment: { current: 0, previous: 0, value: 0, display: '0', direction: 'flat', label: '较昨日' },
+    received: { current: 0, previous: 0, value: 0, display: '0', direction: 'flat', label: '较昨日' },
+  },
   inventory_value: 0,
   updated_at: '',
 }
 
 const STATUS_TONE: Record<SupplyRequestStatus, string> = {
   pending: 'amber',
+  accepted: 'teal',
   allocating: 'blue',
   shipped: 'indigo',
   received: 'green',
@@ -179,8 +213,9 @@ const categoryOptions = computed(() => {
 
 const statusTabs = computed(() => [
   { key: 'all' as const, label: '全部', count: metrics.value.requests },
-  { key: 'pending' as const, label: '待确认', count: metrics.value.pending },
-  { key: 'allocating' as const, label: '配货中', count: metrics.value.allocating },
+  { key: 'pending' as const, label: '待接单', count: metrics.value.pending },
+  { key: 'accepted' as const, label: '已接单', count: metrics.value.accepted },
+  { key: 'allocating' as const, label: '备货中', count: metrics.value.allocating },
   { key: 'shipped' as const, label: '已发货', count: metrics.value.shipped },
   { key: 'received' as const, label: '已签收', count: metrics.value.received },
 ])
@@ -250,10 +285,22 @@ const detailTimeline = computed(() => {
       tone: 'green',
     },
     {
-      label: '供货确认',
-      desc: item.supplier_quantity ? `配货 ${formatQty(item.supplier_quantity, item.unit)} · ${item.supplier_name}` : '等待供货商确认配货量',
-      time: item.status === 'pending' ? null : item.updated_at,
+      label: '供货接单',
+      desc:
+        item.status === 'pending'
+          ? '等待供货商确认接单'
+          : `${item.supplier_name || '供货商'} 已接单，进入备货队列`,
+      time: item.accepted_at,
       done: item.status !== 'pending',
+      tone: 'teal',
+    },
+    {
+      label: '备货配货',
+      desc: item.supplier_quantity
+        ? `配货 ${formatQty(item.supplier_quantity, item.unit)} · ${item.supplier_name}`
+        : '等待供货商锁定库存与批次',
+      time: item.packed_at,
+      done: ['allocating', 'shipped', 'received'].includes(item.status),
       tone: 'blue',
     },
     {
@@ -279,8 +326,20 @@ function ensureRoleForView(view: SupplyPortalView) {
   const storeTrace = view === 'trace' && Boolean(route.query.store)
   if ((view === 'store' || view === 'receipt' || storeTrace) && role.value !== 'store') {
     portal.setRole('store')
-  } else if ((view === 'supplier' || view === 'binding') && role.value !== 'supplier') {
+  } else if (
+    (view === 'supplier' ||
+      view === 'supplier-orders' ||
+      view === 'supplier-fulfillment' ||
+      view === 'supplier-logistics' ||
+      view === 'supplier-bind') &&
+    role.value !== 'supplier'
+  ) {
     portal.setRole('supplier')
+  } else if (
+    (view === 'command-invites' || view === 'command-network' || view === 'audit' || view === 'binding') &&
+    role.value !== 'admin'
+  ) {
+    portal.setRole('admin')
   }
 }
 
@@ -297,8 +356,16 @@ function openView(view: SupplyPortalView) {
       const firstStore = portal.storeOptions[0]?.id ?? dashboard.value?.scope?.store_id
       if (firstStore) portal.setStore(firstStore)
     }
-  } else if (view === 'supplier' || view === 'binding') {
+  } else if (
+    view === 'supplier' ||
+    view === 'supplier-orders' ||
+    view === 'supplier-fulfillment' ||
+    view === 'supplier-logistics' ||
+    view === 'supplier-bind'
+  ) {
     portal.setRole('supplier')
+  } else if (view === 'binding' || view === 'command-invites' || view === 'command-network' || view === 'audit') {
+    portal.setRole('admin')
   }
   portal.setView(view)
 
@@ -318,13 +385,27 @@ function openView(view: SupplyPortalView) {
     }
     const selectors: Record<string, string> = {
       store: '#supply-store-workspace',
-      supplier: '#supply-supplier-workspace',
+      supplier: '#supply-supplier-overview',
+      'supplier-orders': '#supply-supplier-orders',
+      'supplier-fulfillment': '#supply-supplier-fulfillment',
+      'supplier-logistics': '#supply-supplier-logistics',
+      'supplier-bind': '#supply-supplier-bind',
+      'command-invites': '#supply-command-invites',
+      'command-network': '#supply-command-network',
+      audit: '#supply-audit',
       trace: '#supply-trace-workspace',
       receipt: '#supply-receipt-workspace',
       binding: '#supply-binding-workspace',
     }
     document.querySelector(selectors[view])?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, 180)
+}
+
+function onSupplierBound(result: SupplyJoinResult): void {
+  const supplierId = result.supplier_id || result.collaboration?.supplier?.id || null
+  if (supplierId) portal.supplierId = supplierId
+  portal.setRole('supplier')
+  void load()
 }
 
 let loadSequence = 0
@@ -338,7 +419,8 @@ async function load(options: { silent?: boolean } = {}) {
     const data = await supplyApi.dashboard({
       role: role.value,
       store_id: portal.storeId === 'all' ? undefined : portal.storeId,
-      supplier_id: role.value === 'supplier' ? portal.supplierId : undefined,
+      supplier_id:
+        role.value === 'supplier' || role.value === 'admin' ? portal.supplierId : undefined,
     })
     // 身份/门店切换很快时，旧请求可能后返回；只接受最新一次请求的数据。
     if (sequence !== loadSequence) return
@@ -376,9 +458,28 @@ function errorMessage(error: unknown): string {
   return '操作未完成，请稍后重试'
 }
 
+function auditView(
+  objectType: 'order' | 'store' | 'batch',
+  payload: { object_id?: number; object_no?: string },
+) {
+  void supplyApi
+    .recordView(
+      { object_type: objectType, ...payload },
+      {
+        role: role.value,
+        store_id: role.value === 'store' && portal.storeId !== 'all' ? portal.storeId : undefined,
+        supplier_id: role.value === 'supplier' ? portal.supplierId : undefined,
+      },
+    )
+    .catch(() => {
+      /* 查看审计失败不打断业务 */
+    })
+}
+
 function openDetail(item: SupplyRequest) {
   selected.value = item
   detailOpen.value = true
+  auditView('order', { object_id: item.id, object_no: item.request_no })
 }
 
 function filterByStore(storeId: number | 'all') {
@@ -528,7 +629,20 @@ async function ship(item: SupplyRequest) {
       { confirmButtonText: '确认发货', cancelButtonText: '再检查一下', type: 'warning' },
     )
     actionLoading.value = true
-    await supplyApi.ship(item.id)
+    const eta = new Date(Date.now() + 12 * 60 * 60 * 1000)
+    await supplyApi.ship(
+      item.id,
+      {
+        carrier: '顺丰冷链',
+        tracking_no: `SF${Date.now().toString().slice(-12)}`,
+        estimated_arrival_at: eta.toISOString().slice(0, 19),
+        batch_no: item.batch_no || '',
+        note: '全程 0-4℃ 冷链，到店核对批次与温度记录',
+      },
+      role.value === 'supplier'
+        ? { role: 'supplier', supplier_id: portal.supplierId }
+        : { role: 'admin', supplier_id: portal.supplierId },
+    )
     await load({ silent: true })
     ElMessage.success('批次已发货，门店端将收到到货提醒')
   } catch (error) {
@@ -568,7 +682,11 @@ async function resetDemo() {
       { confirmButtonText: '一键重置', cancelButtonText: '取消', type: 'warning' },
     )
     actionLoading.value = true
-    const result = await supplyApi.resetDemo()
+    const result = await supplyApi.resetDemo({
+      role: role.value,
+      store_id: role.value === 'store' && portal.storeId !== 'all' ? portal.storeId : undefined,
+      supplier_id: portal.supplierId,
+    })
     dashboard.value = result.dashboard
     selected.value = null
     detailOpen.value = false
@@ -699,8 +817,11 @@ watch(role, () => {
 
 watch(
   () => portal.storeId,
-  () => {
+  (storeId) => {
     void load()
+    if (role.value === 'store' && storeId !== 'all') {
+      auditView('store', { object_id: storeId })
+    }
   },
 )
 
@@ -745,7 +866,15 @@ onUnmounted(() => {
       @refresh="load({ silent: true })"
     />
 
-    <SupplyOverviewPanel
+    <SupplySupplierOverviewPanel
+      v-else-if="activeView === 'overview' && role === 'supplier'"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @navigate="openView"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplyCommandOverviewPanel
       v-else-if="activeView === 'overview'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
@@ -783,16 +912,60 @@ onUnmounted(() => {
       @refresh="load({ silent: true })"
     />
 
-    <SupplySupplierPanel
+    <SupplySupplierOverviewPanel
       v-else-if="activeView === 'supplier'"
-      id="supply-supplier-workspace"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @navigate="openView"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplySupplierOrdersPanel
+      v-else-if="activeView === 'supplier-orders'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
     />
 
-    <SupplyBindingPanel
-      v-else-if="activeView === 'binding'"
+    <SupplySupplierPanel
+      v-else-if="activeView === 'supplier-fulfillment'"
+      id="supply-supplier-fulfillment"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplySupplierLogisticsPanel
+      v-else-if="activeView === 'supplier-logistics'"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplySupplierBindPanel
+      v-else-if="activeView === 'supplier-bind'"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+      @bound="onSupplierBound"
+    />
+
+    <SupplyInviteManagerPanel
+      v-else-if="activeView === 'command-invites'"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplyNetworkPanel
+      v-else-if="activeView === 'command-network' || activeView === 'binding'"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+    />
+
+    <SupplyAuditPanel
+      v-else-if="activeView === 'audit'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
@@ -811,7 +984,9 @@ onUnmounted(() => {
         {{
           role === 'store'
             ? `本店口径：${dashboard?.scope?.store_name || '当前门店'} / ${inventory.length} 条本店库存 / ${metrics.requests} 条本店要货`
-            : `企业口径：${metrics.stores} 家绑定门店 / ${inventory.length} 条库存 / ${metrics.requests} 条要货（含 ${metrics.urgent_open} 条紧急、${metrics.shortage_open} 条缺口 / 替代）`
+            : role === 'supplier'
+              ? `供货网络口径：${dashboard?.scope?.supplier_name || dashboard?.collaboration?.supplier?.name || '绑定网络'} / ${inventory.length} 条网络库存 / ${metrics.requests} 条网络要货`
+              : `指挥台全局口径：${metrics.stores} 家绑定门店 / ${inventory.length} 条库存 / ${metrics.requests} 条要货（含 ${metrics.urgent_open} 条紧急、${metrics.shortage_open} 条缺口 / 替代）`
         }}
       </span>
       <span>角色与门店范围变化后自动重载 · 正式版按账号与邀请码隔离</span>

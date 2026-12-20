@@ -24,34 +24,79 @@ const storeMenuOpen = ref(false)
 const storePickerRef = ref<HTMLElement | null>(null)
 const refreshing = ref(false)
 
-const SUPPLIER_NAV: PortalNavItem[] = [
+const ADMIN_NAV: PortalNavItem[] = [
   {
     key: 'overview',
-    label: '企业概览',
-    short: '概览',
+    label: '指挥台总览',
+    short: '总览',
     icon: 'DataAnalysis',
-    description: '绑定门店 KPI、洞察与协同状态',
+    description: '全局 KPI、趋势、状态分布与加急预警',
   },
   {
+    key: 'command-invites',
+    label: '双邀请码管理',
+    short: '邀请码',
+    icon: 'Ticket',
+    description: '门店 ST / 供货商 SUP 独立生成与作废',
+  },
+  {
+    key: 'command-network',
+    label: '供货网络绑定',
+    short: '网络',
+    icon: 'Connection',
+    description: '查看网络、绑定门店与解除关系',
+  },
+  {
+    key: 'audit',
+    label: '审计日志',
+    short: '审计',
+    icon: 'Document',
+    description: '登录、查看、绑定、接单、发货、签收全链路',
+  },
+]
+
+const SUPPLIER_NAV: PortalNavItem[] = [
+  {
     key: 'supplier',
-    label: '供货商配货',
-    short: '配货',
+    label: '供货商概览',
+    short: '概览',
+    icon: 'DataAnalysis',
+    description: '绑定网络 KPI、加急与缺口摘要',
+  },
+  {
+    key: 'supplier-orders',
+    label: '待接单需求',
+    short: '接单',
+    icon: 'Bell',
+    description: '只看绑定网络门店的待接单需求',
+  },
+  {
+    key: 'supplier-fulfillment',
+    label: '备货 / 发货',
+    short: '发货',
     icon: 'Van',
-    description: '汇总需求、缺口与一键发货',
+    description: '接单后配货、替代与批量发货',
+  },
+  {
+    key: 'supplier-logistics',
+    label: '物流与批次',
+    short: '物流',
+    icon: 'Location',
+    description: '物流公司、单号、预计到达与批次追踪',
   },
   {
     key: 'trace',
-    label: '批次溯源',
+    label: '供货商溯源',
     short: '溯源',
     icon: 'Box',
-    description: '全部绑定门店的批次与食安链路',
+    description: '绑定门店批次与食安链路',
   },
   {
-    key: 'binding',
-    label: '门店绑定管理',
+    key: 'supplier-bind',
+    label: '绑定供货网络',
     short: '绑定',
-    icon: 'Connection',
-    description: '邀请码、有效期与已绑定门店',
+    icon: 'Key',
+    description: '输入 SUP 邀请码进入独立工作台',
   },
 ]
 
@@ -86,22 +131,33 @@ const STORE_NAV: PortalNavItem[] = [
   },
 ]
 
-const navItems = computed<PortalNavItem[]>(() =>
-  portal.role === 'supplier' ? SUPPLIER_NAV : STORE_NAV,
-)
+const navItems = computed<PortalNavItem[]>(() => {
+  if (portal.role === 'admin') return ADMIN_NAV
+  if (portal.role === 'supplier') return SUPPLIER_NAV
+  return STORE_NAV
+})
+
+const ACTIVE_VIEWS: SupplyPortalView[] = [
+  'overview',
+  'store',
+  'supplier',
+  'supplier-orders',
+  'supplier-fulfillment',
+  'supplier-logistics',
+  'supplier-bind',
+  'command-invites',
+  'command-network',
+  'audit',
+  'trace',
+  'receipt',
+  'binding',
+]
 
 const activeView = computed<SupplyPortalView>(() => {
   const raw = String(route.query.view || '')
-  if (
-    raw === 'store' ||
-    raw === 'supplier' ||
-    raw === 'trace' ||
-    raw === 'receipt' ||
-    raw === 'binding'
-  ) {
-    return raw
-  }
-  return 'overview'
+  return ACTIVE_VIEWS.includes(raw as SupplyPortalView)
+    ? (raw as SupplyPortalView)
+    : 'overview'
 })
 
 const canReset = computed(() => auth.isDemoAccount || auth.user?.role === 'admin')
@@ -120,20 +176,30 @@ const boundStoresLabel = computed(() => {
     : portal.storeOptions.map((store) => store.name)
   return names.length ? names.join(' / ') : '暂无绑定门店'
 })
-const storeCountLabel = computed(() =>
-  portal.role === 'supplier' ? `${portal.scope?.bound_store_count ?? 0} 家绑定门店` : '本店数据',
-)
+const storeCountLabel = computed(() => {
+  if (portal.role === 'admin') return `${portal.scope?.bound_store_count ?? 0} 家网络门店`
+  if (portal.role === 'supplier') return `${portal.scope?.bound_store_count ?? 0} 家绑定门店`
+  return '本店数据'
+})
 const scopeLabel = computed(() => {
+  if (portal.role === 'admin') {
+    if (activeView.value === 'audit') return '审计日志 · 全量角色与对象'
+    if (activeView.value === 'command-invites') return '双邀请码 · 门店 ST / 供货商 SUP'
+    if (activeView.value === 'command-network') return `供货网络 · ${boundStoresLabel.value}`
+    return `指挥台总览 · ${boundStoresLabel.value}`
+  }
   if (portal.role === 'store') {
     if (activeView.value === 'trace') return `本店溯源 · ${currentStoreLabel.value}`
     if (activeView.value === 'receipt') return `本店签收 · ${currentStoreLabel.value}`
     if (activeView.value === 'store') return `本店口径 · ${currentStoreLabel.value}`
     return `本店概览 · ${currentStoreLabel.value}`
   }
-  if (activeView.value === 'trace') return `绑定门店批次 · ${boundStoresLabel.value}`
-  if (activeView.value === 'binding') return `企业协同 · ${boundStoresLabel.value}`
-  if (activeView.value === 'supplier') return `供货商口径 · ${boundStoresLabel.value}`
-  return `企业概览 · ${boundStoresLabel.value}`
+  if (activeView.value === 'trace') return `供货商溯源 · ${boundStoresLabel.value}`
+  if (activeView.value === 'supplier-bind') return '绑定供货网络 · SUP 邀请码'
+  if (activeView.value === 'supplier-orders') return `待接单需求 · ${boundStoresLabel.value}`
+  if (activeView.value === 'supplier-fulfillment') return `备货/发货 · ${boundStoresLabel.value}`
+  if (activeView.value === 'supplier-logistics') return `物流与批次 · ${boundStoresLabel.value}`
+  return `供货商概览 · ${boundStoresLabel.value}`
 })
 
 const returnTarget = computed(() => {
@@ -186,8 +252,26 @@ function goView(view: SupplyPortalView) {
     portalTip('请先切换到超市端演示身份', 'warning')
     return
   }
-  if ((view === 'supplier' || view === 'binding') && portal.role !== 'supplier') {
+  if (
+    (view === 'supplier' ||
+      view === 'supplier-orders' ||
+      view === 'supplier-fulfillment' ||
+      view === 'supplier-logistics' ||
+      view === 'supplier-bind') &&
+    portal.role !== 'supplier'
+  ) {
     portalTip('请先切换到供货商端演示身份', 'warning')
+    return
+  }
+  if (
+    (view === 'command-invites' || view === 'command-network' || view === 'audit') &&
+    portal.role !== 'admin'
+  ) {
+    portalTip('请先切换到指挥台演示身份', 'warning')
+    return
+  }
+  if (view === 'binding' && portal.role !== 'admin') {
+    portalTip('门店绑定管理已迁移至指挥台', 'warning')
     return
   }
   if (portal.role === 'store' && portal.storeId === 'all') {
@@ -208,7 +292,14 @@ function goView(view: SupplyPortalView) {
     }
     const selectors: Record<string, string> = {
       store: '#supply-store-workspace',
-      supplier: '#supply-supplier-workspace',
+      supplier: '#supply-supplier-overview',
+      'supplier-orders': '#supply-supplier-orders',
+      'supplier-fulfillment': '#supply-supplier-fulfillment',
+      'supplier-logistics': '#supply-supplier-logistics',
+      'supplier-bind': '#supply-supplier-bind',
+      'command-invites': '#supply-command-invites',
+      'command-network': '#supply-command-network',
+      audit: '#supply-audit',
       trace: '#supply-trace-workspace',
       receipt: '#supply-receipt-workspace',
       binding: '#supply-binding-workspace',
@@ -218,17 +309,36 @@ function goView(view: SupplyPortalView) {
   }, 220)
 }
 
-function switchRole(next: 'store' | 'supplier') {
+function switchRole(next: 'store' | 'supplier' | 'admin') {
   if (portal.role === next) return
   portal.setRole(next)
-  portalTip(next === 'store' ? '演示身份：超市端 · 数据仅限本店' : '演示身份：供货商端 · 仅限绑定门店')
+  portalTip(
+    next === 'store'
+      ? '演示身份：超市端 · 数据仅限本店'
+      : next === 'supplier'
+        ? '演示身份：供货商端 · 仅限绑定网络门店'
+        : '演示身份：指挥台 · 全局协同与审计',
+  )
   const current = activeView.value
-  const target: SupplyPortalView =
-    current === 'overview' || current === 'trace'
-      ? current
-      : next === 'store'
-        ? 'store'
-        : 'supplier'
+  let target: SupplyPortalView = 'overview'
+  if (next === 'supplier') {
+    target =
+      current === 'trace' || current === 'supplier'
+        ? 'supplier'
+        : current === 'supplier-orders' ||
+            current === 'supplier-fulfillment' ||
+            current === 'supplier-logistics' ||
+            current === 'supplier-bind'
+          ? current
+          : 'supplier'
+  } else if (next === 'store') {
+    target = current === 'trace' || current === 'receipt' || current === 'store' ? current : 'overview'
+  } else {
+    target =
+      current === 'audit' || current === 'command-invites' || current === 'command-network'
+        ? current
+        : 'overview'
+  }
   if (next === 'store' && portal.storeId === 'all') {
     const firstStore = portal.storeOptions[0]?.id
     if (firstStore) portal.setStore(firstStore)
@@ -327,7 +437,13 @@ onUnmounted(() => {
 
       <div class="portal-caption">
         <span>企业版独立门户</span>
-        <small>{{ portal.role === 'supplier' ? '供货商协同 · 仅绑定门店' : '超市端 · 仅本店数据' }}</small>
+        <small>{{
+          portal.role === 'admin'
+            ? '指挥台 · 全局网络与审计'
+            : portal.role === 'supplier'
+              ? '供货商协同 · 仅绑定网络门店'
+              : '超市端 · 仅本店数据'
+        }}</small>
       </div>
 
       <nav class="supply-menu" aria-label="企业版菜单">
@@ -392,12 +508,23 @@ onUnmounted(() => {
                 type="button"
                 class="role-option"
                 :class="{ active: portal.role === 'supplier' }"
-                title="切换到供货商端：仅看绑定门店"
+                title="切换到供货商端：仅看绑定网络门店"
                 @click="switchRole('supplier')"
               >
                 <span class="role-dot supplier-dot" />
                 供货商端
-                <small>绑定门店</small>
+                <small>绑定网络</small>
+              </button>
+              <button
+                type="button"
+                class="role-option"
+                :class="{ active: portal.role === 'admin' }"
+                title="切换到指挥台：全局网络、双邀请码与审计日志"
+                @click="switchRole('admin')"
+              >
+                <span class="role-dot admin-dot" />
+                指挥台
+                <small>全局协同</small>
               </button>
             </div>
             <small class="demo-mode-note">国赛演示模式，可切换身份；正式版按账号与邀请码隔离</small>
@@ -446,10 +573,27 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-else class="bound-stores-chip" title="供货商只能查看已绑定门店">
-            <span class="bound-chip-label"><el-icon><Connection /></el-icon> 已绑定门店</span>
-            <strong>{{ boundStoresLabel }}</strong>
-            <small>{{ portal.scope?.bound_store_count ?? 0 }} 家 · 仅本企业协同范围</small>
+          <div
+            v-else
+            class="bound-stores-chip"
+            :title="portal.role === 'admin' ? '指挥台可见全局网络' : '供货商只能查看已绑定网络门店'"
+          >
+            <span class="bound-chip-label">
+              <el-icon><Connection /></el-icon>
+              {{ portal.role === 'admin' ? '指挥台 · 全局供货网络' : '供货商工作台 · 绑定网络' }}
+            </span>
+            <strong>{{
+              portal.role === 'admin'
+                ? portal.scope?.supplier_name || '华北优鲜供应链'
+                : portal.scope?.supplier_name || '待绑定供货网络'
+            }}</strong>
+            <small>
+              {{
+                portal.role === 'admin'
+                  ? `${portal.scope?.bound_store_count ?? 0} 家门店 · 指挥台全量口径`
+                  : `${portal.scope?.bound_store_count ?? 0} 家绑定门店 · ${boundStoresLabel}`
+              }}
+            </small>
           </div>
 
           <div class="topbar-utility">
@@ -900,6 +1044,10 @@ onUnmounted(() => {
 
 .supplier-dot {
   background: #67d7a3;
+}
+
+.admin-dot {
+  background: #9fd8ff;
 }
 
 .store-switcher {

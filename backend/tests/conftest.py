@@ -42,7 +42,10 @@ from app.models import (  # noqa: E402
     RecipePlan,
     ReportMeta,
     Store,
+    SupplyAuditLog,
     SupplyInventory,
+    SupplyInvite,
+    SupplyInviteUse,
     SupplyRequest,
     SupplySupplier,
     UploadedImage,
@@ -52,6 +55,9 @@ from app.seed.knowledge_seed import KNOWLEDGE_ENTRIES  # noqa: E402
 from app.services import assistant_service, knowledge_service  # noqa: E402
 
 USER_TABLES = [
+    SupplyInviteUse,
+    SupplyInvite,
+    SupplyAuditLog,
     SupplyRequest,
     SupplyInventory,
     Store,

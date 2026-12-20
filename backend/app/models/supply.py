@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime
 
 from sqlalchemy import DateTime, Float, ForeignKey, String, Text
@@ -23,10 +24,39 @@ SUPPLY_CATEGORIES = {
 }
 
 REQUEST_STATUS = {
-    "pending": "待确认",
+    "pending": "待接单",
+    "accepted": "已接单",
     "allocating": "配货中",
     "shipped": "已发货",
     "received": "已签收",
+}
+
+INVITE_TYPES = {
+    "store": "门店邀请码",
+    "supplier": "供货商邀请码",
+}
+
+AUDIT_ACTIONS = {
+    "login": "登录",
+    "view_dashboard": "查看看板",
+    "view_order": "查看要货单",
+    "view_store": "查看门店",
+    "view_batch": "查看批次",
+    "create_invite": "生成邀请码",
+    "refresh_invite": "刷新邀请码",
+    "revoke_invite": "作废邀请码",
+    "join_store": "绑定门店",
+    "join_supplier": "绑定供货网络",
+    "unbind_store": "移除门店绑定",
+    "create_request": "提交要货",
+    "update_request": "修改要货",
+    "withdraw_request": "撤回要货",
+    "accept_request": "确认接单",
+    "allocate_request": "确认配货",
+    "ship_request": "发货",
+    "receive_request": "门店签收",
+    "update_inventory": "修改库存效期",
+    "reset_demo": "重置演示数据",
 }
 
 URGENCY_LABELS = {
@@ -98,6 +128,7 @@ class SupplySupplier(db.Model):
         return {
             "id": self.id,
             "name": self.name,
+            "network_name": self.name,
             "invite_code": self.invite_code,
             "invite_expires_at": _iso(self.invite_expires_at),
             "invite_valid": self.invite_valid,
@@ -109,8 +140,179 @@ class SupplySupplier(db.Model):
             "status": self.status,
             "bound_store_count": len(bound),
             "bound_stores": [store.to_public() for store in bound],
+            "bound_store_names": [store.name for store in bound],
             "created_at": _iso(self.created_at),
             "updated_at": _iso(self.updated_at),
+        }
+
+
+class SupplyInvite(db.Model):
+    """门店 / 供货商双邀请码，支持有效期、次数与一次性开关。"""
+
+    __tablename__ = "supply_invites"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(24), nullable=False, unique=True, index=True)
+    code_type: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    supplier_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supply_suppliers.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    label: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    max_uses: Mapped[int] = mapped_column(nullable=False, default=0)
+    single_use: Mapped[bool] = mapped_column(nullable=False, default=False)
+    used_count: Mapped[int] = mapped_column(nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    supplier = relationship("SupplySupplier", lazy="joined")
+
+    @property
+    def is_expired(self) -> bool:
+        return bool(
+            self.expires_at and self.expires_at <= utcnow().replace(tzinfo=None)
+        )
+
+    @property
+    def remaining_uses(self) -> int | None:
+        if self.max_uses <= 0:
+            return None
+        return max(0, self.max_uses - self.used_count)
+
+    @property
+    def usage_label(self) -> str:
+        return "不限次数" if self.max_uses <= 0 else f"{self.used_count}/{self.max_uses}"
+
+    @property
+    def is_valid(self) -> bool:
+        return bool(
+            self.status == "active"
+            and not self.is_expired
+            and (self.max_uses <= 0 or self.used_count < self.max_uses)
+        )
+
+    @property
+    def status_label(self) -> str:
+        if self.status == "revoked":
+            return "已作废"
+        if self.is_expired:
+            return "已过期"
+        if self.max_uses > 0 and self.used_count >= self.max_uses:
+            return "已用完"
+        return "有效"
+
+    @property
+    def remaining_time_label(self) -> str:
+        if not self.expires_at:
+            return "长期有效"
+        diff = self.expires_at - utcnow().replace(tzinfo=None)
+        if diff.total_seconds() <= 0:
+            return "已过期"
+        days = math.ceil(diff.total_seconds() / 86400)
+        if days <= 1:
+            hours = max(1, math.ceil(diff.total_seconds() / 3600))
+            return f"剩余 {hours} 小时"
+        return f"剩余 {days} 天"
+
+    def to_public(self) -> dict:
+        return {
+            "id": self.id,
+            "code": self.code,
+            "code_type": self.code_type,
+            "code_type_label": INVITE_TYPES.get(self.code_type, self.code_type),
+            "supplier_id": self.supplier_id,
+            "supplier_name": self.supplier.name if self.supplier else "",
+            "network_name": self.supplier.name if self.supplier else "",
+            "label": self.label,
+            "expires_at": _iso(self.expires_at),
+            "is_expired": self.is_expired,
+            "max_uses": self.max_uses,
+            "single_use": self.single_use,
+            "used_count": self.used_count,
+            "remaining_uses": self.remaining_uses,
+            "usage_label": "不限次数" if self.max_uses <= 0 else f"{self.used_count}/{self.max_uses}",
+            "remaining_time_label": self.remaining_time_label,
+            "status": self.status,
+            "status_label": self.status_label,
+            "is_valid": self.is_valid,
+            "last_used_at": _iso(self.last_used_at),
+            "revoked_at": _iso(self.revoked_at),
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+
+class SupplyInviteUse(db.Model):
+    """邀请码核销记录，用于审计与次数统计。"""
+
+    __tablename__ = "supply_invite_uses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    invite_id: Mapped[int] = mapped_column(
+        ForeignKey("supply_invites.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    code_type: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    store_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
+    store_name: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    supplier_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
+    supplier_name: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    user_id: Mapped[int | None] = mapped_column(nullable=True)
+    username: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    used_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    invite = relationship("SupplyInvite", lazy="joined")
+
+
+class SupplyAuditLog(db.Model):
+    """企业版操作审计：登录、查看、绑定、接单、发货、签收、邀请码与库存变更。"""
+
+    __tablename__ = "supply_audit_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="", index=True)
+    role_label: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    store_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
+    store_name: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    supplier_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
+    supplier_name: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    action: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    action_label: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    object_type: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    object_id: Mapped[int | None] = mapped_column(nullable=True)
+    object_no: Mapped[str] = mapped_column(String(100), nullable=False, default="")
+    result: Mapped[str] = mapped_column(String(20), nullable=False, default="success", index=True)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ip: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
+
+    def to_public(self) -> dict:
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "username": self.username,
+            "role": self.role,
+            "role_label": self.role_label,
+            "store_id": self.store_id,
+            "store_name": self.store_name,
+            "supplier_id": self.supplier_id,
+            "supplier_name": self.supplier_name,
+            "action": self.action,
+            "action_label": self.action_label,
+            "object_type": self.object_type,
+            "object_id": self.object_id,
+            "object_no": self.object_no,
+            "result": self.result,
+            "detail": self.detail,
+            "ip": self.ip,
+            "created_at": _iso(self.created_at),
         }
 
 
@@ -276,6 +478,9 @@ class SupplyRequest(db.Model):
     urgency: Mapped[str] = mapped_column(String(20), nullable=False, default="normal", index=True)
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    supplier_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supply_suppliers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     supplier_name: Mapped[str] = mapped_column(String(100), nullable=False, default="华北优鲜供应链")
     supplier_quantity: Mapped[float | None] = mapped_column(Float, nullable=True)
     batch_no: Mapped[str] = mapped_column(String(80), nullable=False, default="")
@@ -286,8 +491,14 @@ class SupplyRequest(db.Model):
     substitute_name: Mapped[str] = mapped_column(String(100), nullable=False, default="")
     shortage_reason: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     stock_status: Mapped[str] = mapped_column(String(20), nullable=False, default="sufficient")
+    carrier: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    tracking_no: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    estimated_arrival_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    shipping_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    packed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     received_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -314,6 +525,7 @@ class SupplyRequest(db.Model):
             "note": self.note,
             "status": self.status,
             "status_label": REQUEST_STATUS.get(self.status, self.status),
+            "supplier_id": self.supplier_id,
             "supplier_name": self.supplier_name,
             "supplier_quantity": round(self.supplier_quantity, 2) if self.supplier_quantity is not None else None,
             "batch_no": self.batch_no,
@@ -339,8 +551,17 @@ class SupplyRequest(db.Model):
             "shortage_reason": self.shortage_reason,
             "stock_status": self.stock_status,
             "stock_status_label": STOCK_STATUS.get(self.stock_status, self.stock_status),
+            "carrier": self.carrier,
+            "tracking_no": self.tracking_no,
+            "estimated_arrival_at": _iso(self.estimated_arrival_at),
+            "shipping_note": self.shipping_note,
+            "logistics_label": (
+                f"{self.carrier} · {self.tracking_no}" if self.carrier or self.tracking_no else "待填写物流"
+            ),
             "created_at": _iso(self.created_at),
             "updated_at": _iso(self.updated_at),
+            "accepted_at": _iso(self.accepted_at),
+            "packed_at": _iso(self.packed_at),
             "shipped_at": _iso(self.shipped_at),
             "received_at": _iso(self.received_at),
         }

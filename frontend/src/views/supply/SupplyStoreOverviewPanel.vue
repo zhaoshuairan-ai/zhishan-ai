@@ -25,11 +25,62 @@ const requests = computed(() =>
 )
 const recent = computed(() => requests.value.slice(0, 5))
 const statusBreakdown = computed(() => [
-  { key: 'pending', label: '待确认', value: metrics.value?.pending ?? 0, tone: 'amber' },
-  { key: 'allocating', label: '配货中', value: metrics.value?.allocating ?? 0, tone: 'indigo' },
+  { key: 'pending', label: '待接单', value: metrics.value?.pending ?? 0, tone: 'amber' },
+  { key: 'accepted', label: '已接单', value: metrics.value?.accepted ?? 0, tone: 'teal' },
+  { key: 'allocating', label: '备货中', value: metrics.value?.allocating ?? 0, tone: 'indigo' },
   { key: 'shipped', label: '已发货', value: metrics.value?.shipped ?? 0, tone: 'blue' },
   { key: 'received', label: '已签收', value: metrics.value?.received ?? 0, tone: 'green' },
 ])
+
+const flowSteps = computed(() => {
+  const pending = metrics.value?.pending ?? 0
+  const accepted = metrics.value?.accepted ?? 0
+  const allocating = metrics.value?.allocating ?? 0
+  const shipped = metrics.value?.shipped ?? 0
+  const received = metrics.value?.received ?? 0
+  const total = metrics.value?.requests ?? 0
+  return [
+    {
+      key: 'created',
+      label: '门店要货',
+      hint: `${total} 单累计`,
+      done: total > 0,
+      active: false,
+    },
+    {
+      key: 'accepted',
+      label: '供货商接单',
+      hint: accepted + allocating + shipped + received > 0
+        ? `${accepted + allocating + shipped + received} 单已接单`
+        : `${pending} 单等待接单`,
+      done: accepted + allocating + shipped + received > 0,
+      active: pending > 0,
+    },
+    {
+      key: 'allocating',
+      label: '配货备货',
+      hint: allocating + shipped + received > 0
+        ? `${allocating + shipped + received} 单进入备货`
+        : `${accepted} 单待备货`,
+      done: allocating + shipped + received > 0,
+      active: accepted > 0,
+    },
+    {
+      key: 'shipped',
+      label: '已发货',
+      hint: shipped + received > 0 ? `${shipped + received} 单已发出` : `${allocating} 单待发货`,
+      done: shipped + received > 0,
+      active: allocating > 0,
+    },
+    {
+      key: 'received',
+      label: '已签收',
+      hint: `${received} 单完成验收`,
+      done: received > 0,
+      active: shipped > 0,
+    },
+  ]
+})
 const fulfillment = computed(() => metrics.value?.fulfillment_rate ?? 0)
 const pendingReceipts = computed(
   () => requests.value.filter((item) => item.status === 'shipped').length,
@@ -38,6 +89,7 @@ const openRequests = computed(() => metrics.value?.open_requests ?? 0)
 
 const statusTone: Record<string, string> = {
   pending: 'amber',
+  accepted: 'teal',
   allocating: 'indigo',
   shipped: 'blue',
   received: 'green',
@@ -95,9 +147,9 @@ function shortDate(value: string | null): string {
             </span>
           </div>
           <p class="hero-formula">
-            累计 {{ metrics?.requests ?? 0 }} 单 = 待确认 {{ metrics?.pending ?? 0 }} + 配货中
-            {{ metrics?.allocating ?? 0 }} + 已发货 {{ metrics?.shipped ?? 0 }} + 已签收
-            {{ metrics?.received ?? 0 }}
+            累计 {{ metrics?.requests ?? 0 }} 单 = 待接单 {{ metrics?.pending ?? 0 }} + 已接单
+            {{ metrics?.accepted ?? 0 }} + 备货中 {{ metrics?.allocating ?? 0 }} + 已发货
+            {{ metrics?.shipped ?? 0 }} + 已签收 {{ metrics?.received ?? 0 }}
           </p>
         </article>
 
@@ -133,30 +185,15 @@ function shortDate(value: string | null): string {
             </button>
           </header>
           <div class="flow-steps">
-            <div class="flow-step done">
-              <span>01</span>
-              <strong>门店要货</strong>
-              <small>{{ metrics?.requests ?? 0 }} 单累计</small>
-            </div>
-            <div class="flow-step" :class="{ done: (metrics?.pending ?? 0) > 0 }">
-              <span>02</span>
-              <strong>供货商确认</strong>
-              <small>{{ metrics?.pending ?? 0 }} 单待确认</small>
-            </div>
-            <div class="flow-step" :class="{ done: (metrics?.allocating ?? 0) > 0 }">
-              <span>03</span>
-              <strong>配货中</strong>
-              <small>{{ metrics?.allocating ?? 0 }} 单</small>
-            </div>
-            <div class="flow-step" :class="{ done: (metrics?.shipped ?? 0) > 0 }">
-              <span>04</span>
-              <strong>已发货</strong>
-              <small>{{ metrics?.shipped ?? 0 }} 单待签收</small>
-            </div>
-            <div class="flow-step" :class="{ done: (metrics?.received ?? 0) > 0 }">
-              <span>05</span>
-              <strong>已签收</strong>
-              <small>{{ metrics?.received ?? 0 }} 单完成</small>
+            <div
+              v-for="(step, index) in flowSteps"
+              :key="step.key"
+              class="flow-step"
+              :class="{ done: step.done, active: step.active && !step.done }"
+            >
+              <span>{{ String(index + 1).padStart(2, '0') }}</span>
+              <strong>{{ step.label }}</strong>
+              <small>{{ step.hint }}</small>
             </div>
           </div>
           <div class="quick-actions">
@@ -349,6 +386,7 @@ function shortDate(value: string | null): string {
 }
 
 .hero-chip.tone-amber { background: #fff5e3; color: #9a6b26; }
+.hero-chip.tone-teal { background: #e4f6ef; color: #23755c; }
 .hero-chip.tone-indigo { background: #eef0fb; color: #555fa8; }
 .hero-chip.tone-blue { background: #eaf3fb; color: #396f9d; }
 .hero-chip.tone-green { background: #e8f7ee; color: #2a7c59; }
@@ -443,6 +481,12 @@ function shortDate(value: string | null): string {
 .flow-step.done {
   border-color: #cde8d8;
   background: #f4fbf7;
+}
+
+.flow-step.active {
+  border-color: #f0dfbc;
+  background: #fffdf6;
+  box-shadow: 0 0 0 1px rgba(226, 180, 95, 0.12) inset;
 }
 
 .flow-step span {
@@ -548,6 +592,7 @@ function shortDate(value: string | null): string {
 }
 
 .recent-status.tone-amber { background: #fff5e3; color: #9a6b26; }
+.recent-status.tone-teal { background: #e4f6ef; color: #23755c; }
 .recent-status.tone-indigo { background: #eef0fb; color: #555fa8; }
 .recent-status.tone-blue { background: #eaf3fb; color: #396f9d; }
 .recent-status.tone-green { background: #e8f7ee; color: #2a7c59; }

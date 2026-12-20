@@ -6,7 +6,11 @@ import type {
   SupplyRequestStatus,
 } from '@/api/types'
 import { formatDate } from '@/utils/format'
+import { supplyApi } from '@/api'
+import { useSupplyPortalStore } from '@/stores/supplyPortal'
 import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
+
+const portal = useSupplyPortalStore()
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -49,10 +53,11 @@ interface TraceBatch {
 
 const STATUS_RANK: Record<SupplyRequestStatus | 'inventory', number> = {
   pending: 0,
-  allocating: 1,
-  shipped: 2,
-  received: 3,
-  inventory: 4,
+  accepted: 1,
+  allocating: 2,
+  shipped: 3,
+  received: 4,
+  inventory: 5,
 }
 
 const STANDARD_REFS: SupplyKnowledgeRef[] = [
@@ -123,7 +128,7 @@ function mergeRefs(target: SupplyKnowledgeRef[], refs?: SupplyKnowledgeRef[]): v
 
 function statusLabelFor(status: SupplyRequestStatus | 'inventory'): string {
   if (status === 'inventory') return '在库待发'
-  return { pending: '待确认', allocating: '配货中', shipped: '已发货', received: '已签收' }[status]
+  return { pending: '待接单', accepted: '已接单', allocating: '备货中', shipped: '已发货', received: '已签收' }[status]
 }
 
 function statusFor(batch: TraceBatch): SupplyRequestStatus | 'inventory' {
@@ -333,7 +338,23 @@ function receivedCount(batch: TraceBatch): number {
   return batch.stores.filter((store) => store.status === 'received').length
 }
 
+function auditBatchView(batch: TraceBatch) {
+  void supplyApi
+    .recordView(
+      { object_type: 'batch', object_no: batch.batch_no },
+      {
+        role: portal.role,
+        store_id: portal.role === 'store' && portal.storeId !== 'all' ? portal.storeId : undefined,
+        supplier_id: portal.role === 'supplier' ? portal.supplierId : undefined,
+      },
+    )
+    .catch(() => {
+      /* 查看审计失败不打断溯源 */
+    })
+}
+
 function openTrace(batch: TraceBatch) {
+  auditBatchView(batch)
   traceMode.value = 'trace'
   traceTitle.value = `${batch.ingredient_name} · 批次溯源链`
   traceSubtitle.value = `${batch.batch_no} · ${storeNames(batch)} · ${batchStatusLabel(batch)}`
@@ -350,6 +371,7 @@ function openTrace(batch: TraceBatch) {
 }
 
 function openKnowledge(batch: TraceBatch) {
+  auditBatchView(batch)
   traceMode.value = 'knowledge'
   traceTitle.value = `${batch.ingredient_name} · 知识库引用`
   traceSubtitle.value = `批次 ${batch.batch_no} · 标准与食安依据`
