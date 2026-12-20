@@ -6,6 +6,7 @@ from datetime import date, datetime
 from ..extensions import db
 from ..models import HealthProfile, PantryItem, User
 from ..models.pantry import HEALTH_CONDITIONS, HEALTH_GOALS, PANTRY_CATEGORIES
+from ..utils.allergen import normalize_allergen_name
 from ..utils.errors import NotFoundError, ValidationError
 from ..utils.validators import clean_text
 from . import ingredient_rules
@@ -172,7 +173,7 @@ def _quick_rescue(item: dict) -> dict:
     if category == "vegetable":
         recipe, steps = f"清炒{name}", ["洗净切好，少油快炒。", "出锅前少量盐调味，尽快食用。"]
     elif category in {"meat", "seafood"}:
-        recipe, steps = f"{name}快煮", ["切薄片或小块，沸水煮熟。", "搭配现有蔬菜，少盐调味，确保熟透。"]
+        recipe, steps = f"快煮{name}", ["切薄片或小块，沸水煮熟。", "搭配现有蔬菜，少盐调味，确保熟透。"]
     elif category == "staple":
         recipe, steps = f"{name}粥/饭", ["按份量煮熟，搭配现有蔬菜或蛋白质。", "优先安排在本餐消耗。"]
     elif category == "egg_dairy":
@@ -187,6 +188,20 @@ def _quick_rescue(item: dict) -> dict:
         "source": "rule",
         "note": "这是按食材类别自动生成的快速消耗建议；点击「拯救食谱」可获得完整方案。",
     }
+
+
+def _dedupe_by_name(items: list[dict], seen: set[str] | None = None) -> list[dict]:
+    """同一食材可能被多次录入；提醒里按名称只保留最紧急的一条。"""
+    seen = seen if seen is not None else set()
+    unique: list[dict] = []
+    for item in items:
+        key = str(item.get("name") or "").strip().casefold()
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        unique.append(item)
+    return unique
 
 
 def reminder_summary(user_id: int, *, days: int = REMIND_DAYS) -> dict:
@@ -204,11 +219,14 @@ def reminder_summary(user_id: int, *, days: int = REMIND_DAYS) -> dict:
         elif status == "expiring":
             expiring.append(public)
     expiring.sort(key=lambda item: item["days_left"] if item["days_left"] is not None else 99)
+    expired.sort(key=lambda item: item["days_left"] if item["days_left"] is not None else 0)
+    seen_names: set[str] = set()
+    expired = _dedupe_by_name(expired, seen_names)
+    expiring = _dedupe_by_name(expiring, seen_names)
     urgent = [item for item in expiring if item.get("days_left") is not None and item["days_left"] <= 1]
     for item in urgent:
         item["rescue_available"] = True
         item["rescue"] = _quick_rescue(item)
-    expired.sort(key=lambda item: item["days_left"] if item["days_left"] is not None else 0)
     return {
         "expiring": expiring,
         "expired": expired,
@@ -265,6 +283,7 @@ def save_profile(user_id: int, payload: dict) -> HealthProfile:
     cleaned_allergies: list[str] = []
     for item in allergies[:MAX_ALLERGIES]:
         text = clean_text(str(item), max_len=20, field="过敏原")
+        text = normalize_allergen_name(text)
         if text and text not in cleaned_allergies:
             cleaned_allergies.append(text)
     notes = clean_text(payload.get("notes"), max_len=300, field="备注") or ""

@@ -7,6 +7,7 @@ from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, String, Text, Un
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..extensions import db
+from ..utils.allergen import normalize_allergy_list
 from .user import utcnow
 
 PANTRY_CATEGORIES = {
@@ -177,7 +178,7 @@ class HealthProfile(db.Model):
             "condition_labels": [HEALTH_CONDITIONS.get(item, item) for item in (self.conditions or [])],
             "goals": self.goals or [],
             "goal_labels": [HEALTH_GOALS.get(item, item) for item in (self.goals or [])],
-            "allergies": self.allergies or [],
+            "allergies": normalize_allergy_list(self.allergies or []),
             "notes": self.notes,
             "updated_at": self.updated_at.isoformat() + "Z" if self.updated_at else None,
         }

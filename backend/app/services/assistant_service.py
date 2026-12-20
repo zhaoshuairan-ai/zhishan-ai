@@ -33,6 +33,8 @@ from ..models.assistant import (
 from ..models.pantry import HEALTH_CONDITIONS, HEALTH_GOALS, HealthProfile, PantryItem
 from ..models.user import utcnow
 from ..seed.assistant_seed import ASSISTANT_ENTRIES
+from ..utils.allergen import normalize_allergy_list
+from ..utils.weather import weather_sentence
 from . import cooking_service, recipe_agent_service
 
 logger = logging.getLogger(__name__)
@@ -539,7 +541,7 @@ def _health_profile(
     if isinstance(provided, dict):
         raw_conditions = _string_list(provided.get("conditions"))
         raw_goals = _string_list(provided.get("goals"))
-        allergies = _string_list(provided.get("allergies"))
+        allergies = normalize_allergy_list(_string_list(provided.get("allergies")))
         notes = str(provided.get("notes") or "").strip()[:300]
 
         condition_labels = _string_list(provided.get("condition_labels"))
@@ -564,7 +566,7 @@ def _health_profile(
                 HEALTH_GOALS.get(item, item)
                 for item in (profile.goals or [])
             ]
-            allergies = [str(item) for item in (profile.allergies or [])]
+            allergies = normalize_allergy_list(profile.allergies or [])
             notes = str(profile.notes or "").strip()
 
     lines = []
@@ -732,6 +734,7 @@ def _profile_answer(
     history_text: str = "",
     profile_data: dict | None = None,
     profile_text: str = "",
+    weather_text: str = "",
 ) -> tuple[str, str | None]:
     data = profile_data
     if not profile_text:
@@ -743,6 +746,7 @@ def _profile_answer(
 
     user_content = (
         (f"对话历史（仅供理解指代，不得作为健康事实）：\n{history_text}\n\n" if history_text else "")
+        + (f"当前天气：{weather_text}\n\n" if weather_text else "")
         + f"用户健康档案：\n{profile_text}\n\n用户问题：{question}"
     )
     try:
@@ -775,6 +779,7 @@ def _ai_general_answer(
     question: str,
     history: str = "",
     profile_text: str = "",
+    weather_text: str = "",
 ) -> tuple[str | None, str | None]:
     """最后一层兜底：通用大模型回答（明确标注未引用本站资料）。"""
     system = AI_GENERAL_SYSTEM
@@ -782,6 +787,11 @@ def _ai_general_answer(
         system += (
             "\n\n以下是当前用户的健康档案，回答涉及饮食建议时必须结合，"
             "并在开头直接引用档案中的疾病、目标和过敏原：\n" + profile_text
+        )
+    if weather_text:
+        system += (
+            "\n\n当前环境天气：" + weather_text +
+            "。回答饮食、烹饪或运动建议时请结合当前天气，不要自行编造天气信息。"
         )
     try:
         text = _chat(
@@ -1226,6 +1236,8 @@ PANTRY_RECOMMEND_MARKERS = (
     "吃什么",
     "做什么菜",
     "做什么饭",
+    "能做什么",
+    "做什么好",
     "用我的食材",
     "现有食材",
     "已有的食材",
@@ -1364,7 +1376,7 @@ def _pantry_answer(question: str, user_id: int, session_id: int | None, plan: di
 
 
 INVENTORY_SAFETY_MARKERS = (
-    "冰箱", "库存", "食材管家", "我的食材", "家里有", "我家有", "快过期", "过期", "保质期",
+    "冰箱", "库存", "食材管家", "我的食材", "家里有", "我家有", "临期", "快过期", "过期", "保质期",
     "变质", "胀包", "胀袋", "还能喝", "还能吃", "安全吗", "能喝吗", "能吃吗", "坏了",
 )
 
@@ -1438,13 +1450,28 @@ def _inventory_fallback(question: str, items: list[PantryItem]) -> str:
     return "\n".join(points[:3])
 
 
-def _inventory_answer(question: str, user_id: int, session_id: int | None, items: list[PantryItem]) -> dict:
+def _inventory_answer(
+    question: str,
+    user_id: int,
+    session_id: int | None,
+    items: list[PantryItem],
+    weather_text: str = "",
+    profile_text: str = "",
+) -> dict:
     lines = _inventory_lines(items)
     inventory_text = "\n".join(lines)
     prompt = (
         "你是一个食品安全助手。请注意，该用户家里目前的食材库存有：\n"
         f"{inventory_text}\n\n"
-        "请结合用户的问题和这些库存来回答，优先提醒临期/过期食材。只返回一个 JSON 对象，不要 Markdown，不要额外解释，格式：\n"
+        + (f"当前环境天气：{weather_text}。\n" if weather_text else "")
+        + (f"当前用户健康档案：\n{profile_text}\n\n" if profile_text else "")
+        + "请结合用户的问题、这些库存"
+        + ("、当前天气" if weather_text else "")
+        + ("和健康档案" if profile_text else "")
+        + "来回答，优先提醒临期/过期食材；至少列出 1-2 个最快到期的食材和剩余天数。"
+        + ("回答中要自然说明当前天气对食材保存或今天吃法的影响，但不得编造天气。" if weather_text else "")
+        + ("回答中要引用健康档案里的疾病、目标或过敏原，并据此调整建议。" if profile_text else "")
+        + "只返回一个 JSON 对象，不要 Markdown，不要额外解释，格式：\n"
         '{"answer":"给用户的中文回答，2-3 点，200 字以内","action":"jump_to_inventory","action_label":"管理我的冰箱库存","used_items":["用到的食材名"],"safety_notes":["关键安全提醒"]}\n'
         "action 必须固定为 jump_to_inventory；如果问题与库存无关，action 设为 null。不要编造标准号、机构名和具体检测数据。"
         + MEDICAL_SAFETY
@@ -1484,6 +1511,10 @@ def _inventory_answer(question: str, user_id: int, session_id: int | None, items
     sections = [
         {"key": "inventory", "label": "已读取的食材库存", "text": inventory_text},
     ]
+    if weather_text:
+        sections.append({"key": "weather", "label": "当前天气", "text": weather_text})
+    if profile_text:
+        sections.append({"key": "profile", "label": "已结合的健康画像", "text": profile_text})
     if safety_notes:
         sections.append({"key": "safety", "label": "安全提醒", "text": "\n".join(f"· {note}" for note in safety_notes)})
 
@@ -1692,6 +1723,22 @@ def _save_profile_answer(
     }
 
 
+def _kitchen_context_parts(context: dict | None) -> tuple[dict | None, str]:
+    """从 3D 厨房传入的 context 中提取天气，兼容普通菜谱上下文。"""
+    if not isinstance(context, dict):
+        return None, ""
+    kitchen = context.get("kitchen_context")
+    if not isinstance(kitchen, dict):
+        return None, ""
+    weather = kitchen.get("weather")
+    if not isinstance(weather, dict) or not weather:
+        return None, ""
+    try:
+        return weather, weather_sentence(weather)
+    except Exception:  # noqa: BLE001
+        return weather, ""
+
+
 def ask(
     question: str,
     user_id: int,
@@ -1701,18 +1748,25 @@ def ask(
 ) -> dict:
     _throttle(user_id)
     question = question.strip()
+    kitchen_weather, kitchen_weather_text = _kitchen_context_parts(context)
     history = _recent_history(user_id, session_id)
     history_text = _history_text(history)
     profile_data, profile_text = _health_profile(user_id, health_profile)
+    knowledge_intent = _wants_knowledge(question)
+    inventory_items = _inventory_items(user_id)
+    wants_inventory = not knowledge_intent and _wants_inventory_context(question, inventory_items)
+    wants_pantry = not knowledge_intent and _wants_pantry_recommendation(question)
 
     # 健康画像/身体状况/饮食禁忌类问题：优先直接走画像回答，绝不进入 RAG 检索。
-    if _wants_health_profile(question):
+    # 但当用户明确在问当前库存/临期/今天做什么菜时，必须先读库存与天气，不能只做画像问答。
+    if _wants_health_profile(question) and not (wants_inventory or wants_pantry):
         profile_answer, profile_error = _profile_answer(
             question,
             user_id,
             history_text,
             profile_data,
             profile_text,
+            kitchen_weather_text,
         )
         if profile_error:
             logger.info("健康画像 AI 调用失败，已使用档案规则兜底：%s", profile_error)
@@ -1733,11 +1787,16 @@ def ask(
         if cooking.get("mode") == "recipe_options":
             return _recipe_options_answer(question, user_id, session_id, cooking)
         return _recipe_answer(question, user_id, session_id, cooking)
-    knowledge_intent = _wants_knowledge(question)
-    inventory_items = _inventory_items(user_id)
-    if not knowledge_intent and _wants_inventory_context(question, inventory_items):
-        return _inventory_answer(question, user_id, session_id, inventory_items)
-    if not knowledge_intent and _wants_pantry_recommendation(question):
+    if wants_inventory:
+        return _inventory_answer(
+            question,
+            user_id,
+            session_id,
+            inventory_items,
+            kitchen_weather_text,
+            profile_text,
+        )
+    if wants_pantry:
         try:
             stock = PantryItem.query.filter_by(user_id=user_id).count()
             if stock < 2:
@@ -1755,6 +1814,7 @@ def ask(
                 preference=question,
                 force_rule=True,
                 servings=_servings_from_question(question),
+                weather=kitchen_weather,
             )
             return _pantry_answer(question, user_id, session_id, plan)
         except Exception as exc:  # 库存为空/生成失败都给出可读提示
@@ -1809,7 +1869,7 @@ def ask(
         sections = [] if ai_text else _sections(entry)
         related_entries = candidates[1:3]
     else:
-        content = "未在国标库中匹配到完全一致的答案。您可以换个更具体的问法，或从下面的相关问题里选择一个；涉及健康画像的问题，请直接说“根据我的健康画像”。"
+        content = "国标库没有收录能完全回答这个问题的条目。您可以换个更具体的问法，或从下面的相关问题里选择一个；涉及健康画像的问题，请直接说“根据我的健康画像”。"
         related_entries = candidates[:3]
         picked = None
         if _allow_ai() and _allow_fallback():
@@ -1830,6 +1890,7 @@ def ask(
                 question,
                 history_text,
                 profile_text,
+                kitchen_weather_text,
             )
             if general_error:
                 ai_error = ai_error or general_error
