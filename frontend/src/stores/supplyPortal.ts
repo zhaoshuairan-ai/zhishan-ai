@@ -1,8 +1,20 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { SupplyDashboard, SupplyRole, SupplyStore } from '@/api/types'
+import type {
+  SupplyDashboard,
+  SupplyRole,
+  SupplyScope,
+  SupplyStore,
+  SupplyStoreOption,
+} from '@/api/types'
 
-export type SupplyPortalView = 'overview' | 'store' | 'supplier' | 'trace'
+export type SupplyPortalView =
+  | 'overview'
+  | 'store'
+  | 'supplier'
+  | 'trace'
+  | 'receipt'
+  | 'binding'
 
 const ROLE_KEY = 'fsai_supply_role'
 const STORE_KEY = 'fsai_supply_current_store'
@@ -29,10 +41,15 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
   const refreshNonce = ref(0)
   const resetNonce = ref(0)
   const stores = ref<SupplyStore[]>([])
+  const storeOptions = ref<SupplyStoreOption[]>([])
+  const scope = ref<SupplyScope | null>(null)
+  const supplierId = ref<number | null>(null)
   const updatedAt = ref('')
 
-  const currentStore = computed(() =>
-    storeId.value === 'all' ? null : stores.value.find((item) => item.id === storeId.value) ?? null,
+  const currentStore = computed<SupplyStoreOption | null>(() =>
+    storeId.value === 'all'
+      ? null
+      : storeOptions.value.find((item) => item.id === storeId.value) ?? null,
   )
 
   function setRole(next: SupplyRole) {
@@ -62,9 +79,12 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
 
   function syncDashboard(dashboard: SupplyDashboard | null | undefined) {
     stores.value = dashboard?.stores ?? []
+    storeOptions.value = dashboard?.store_options ?? dashboard?.stores ?? []
+    scope.value = dashboard?.scope ?? null
+    supplierId.value = dashboard?.scope?.supplier_id ?? dashboard?.collaboration?.supplier?.id ?? null
     updatedAt.value = dashboard?.metrics?.updated_at ?? ''
-    if (storeId.value !== 'all' && !stores.value.some((item) => item.id === storeId.value)) {
-      storeId.value = stores.value[0]?.id ?? 'all'
+    if (storeId.value !== 'all' && !storeOptions.value.some((item) => item.id === storeId.value)) {
+      storeId.value = storeOptions.value[0]?.id ?? 'all'
     }
   }
 
@@ -75,6 +95,9 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
     refreshNonce,
     resetNonce,
     stores,
+    storeOptions,
+    scope,
+    supplierId,
     updatedAt,
     currentStore,
     setRole,

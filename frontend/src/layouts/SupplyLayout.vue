@@ -24,20 +24,13 @@ const storeMenuOpen = ref(false)
 const storePickerRef = ref<HTMLElement | null>(null)
 const refreshing = ref(false)
 
-const navItems: PortalNavItem[] = [
+const SUPPLIER_NAV: PortalNavItem[] = [
   {
     key: 'overview',
     label: '企业概览',
     short: '概览',
     icon: 'DataAnalysis',
-    description: 'KPI、洞察与协同状态',
-  },
-  {
-    key: 'store',
-    label: '门店要货',
-    short: '要货',
-    icon: 'Shop',
-    description: '多店提报、数量与到货时间',
+    description: '绑定门店 KPI、洞察与协同状态',
   },
   {
     key: 'supplier',
@@ -48,35 +41,99 @@ const navItems: PortalNavItem[] = [
   },
   {
     key: 'trace',
-    label: '批次与溯源',
+    label: '批次溯源',
     short: '溯源',
     icon: 'Box',
-    description: '临期优先与食安批次追踪',
+    description: '全部绑定门店的批次与食安链路',
+  },
+  {
+    key: 'binding',
+    label: '门店绑定管理',
+    short: '绑定',
+    icon: 'Connection',
+    description: '邀请码、有效期与已绑定门店',
   },
 ]
 
+const STORE_NAV: PortalNavItem[] = [
+  {
+    key: 'overview',
+    label: '门店概览',
+    short: '概览',
+    icon: 'DataAnalysis',
+    description: '本店 KPI、临期与履约趋势',
+  },
+  {
+    key: 'store',
+    label: '本店要货',
+    short: '要货',
+    icon: 'Shop',
+    description: '绑定供货商后新增、修改与撤回',
+  },
+  {
+    key: 'receipt',
+    label: '配货签收',
+    short: '签收',
+    icon: 'Finished',
+    description: '在途批次、到货验收与本店进度',
+  },
+  {
+    key: 'trace',
+    label: '本店溯源',
+    short: '溯源',
+    icon: 'Box',
+    description: '只看本店签收/在途批次',
+  },
+]
+
+const navItems = computed<PortalNavItem[]>(() =>
+  portal.role === 'supplier' ? SUPPLIER_NAV : STORE_NAV,
+)
+
 const activeView = computed<SupplyPortalView>(() => {
   const raw = String(route.query.view || '')
-  if (raw === 'store' || raw === 'supplier' || raw === 'trace') return raw
+  if (
+    raw === 'store' ||
+    raw === 'supplier' ||
+    raw === 'trace' ||
+    raw === 'receipt' ||
+    raw === 'binding'
+  ) {
+    return raw
+  }
   return 'overview'
 })
 
 const canReset = computed(() => auth.isDemoAccount || auth.user?.role === 'admin')
-const roleLocked = computed(() => activeView.value === 'trace')
 const currentStoreLabel = computed(() => {
   if (portal.storeId === 'all') return '全部门店'
-  return portal.stores.find((store) => store.id === portal.storeId)?.name || '选择门店'
+  return portal.storeOptions.find((store) => store.id === portal.storeId)?.name || '选择门店'
 })
 const currentStoreCode = computed(() => {
   if (portal.storeId === 'all') return '跨门店汇总'
-  const store = portal.stores.find((item) => item.id === portal.storeId)
+  const store = portal.storeOptions.find((item) => item.id === portal.storeId)
   return store ? `${store.code} · ${store.manager}` : '企业版门店'
 })
+const boundStoresLabel = computed(() => {
+  const names = portal.scope?.bound_store_names?.length
+    ? portal.scope.bound_store_names
+    : portal.storeOptions.map((store) => store.name)
+  return names.length ? names.join(' / ') : '暂无绑定门店'
+})
+const storeCountLabel = computed(() =>
+  portal.role === 'supplier' ? `${portal.scope?.bound_store_count ?? 0} 家绑定门店` : '本店数据',
+)
 const scopeLabel = computed(() => {
-  if (activeView.value === 'store') return `本店口径 · ${currentStoreLabel.value}`
-  if (activeView.value === 'supplier') return '供货商口径 · 全平台汇总'
-  if (activeView.value === 'trace') return '批次口径 · 全局只读'
-  return '全平台口径'
+  if (portal.role === 'store') {
+    if (activeView.value === 'trace') return `本店溯源 · ${currentStoreLabel.value}`
+    if (activeView.value === 'receipt') return `本店签收 · ${currentStoreLabel.value}`
+    if (activeView.value === 'store') return `本店口径 · ${currentStoreLabel.value}`
+    return `本店概览 · ${currentStoreLabel.value}`
+  }
+  if (activeView.value === 'trace') return `绑定门店批次 · ${boundStoresLabel.value}`
+  if (activeView.value === 'binding') return `企业协同 · ${boundStoresLabel.value}`
+  if (activeView.value === 'supplier') return `供货商口径 · ${boundStoresLabel.value}`
+  return `企业概览 · ${boundStoresLabel.value}`
 })
 
 const returnTarget = computed(() => {
@@ -125,21 +182,23 @@ function viewQuery(view: SupplyPortalView, includeStore = false): Record<string,
 function goView(view: SupplyPortalView) {
   mobileMenuOpen.value = false
   storeMenuOpen.value = false
-  if (view === 'store') {
-    portal.setRole('store')
-    if (portal.storeId === 'all') {
-      const firstStore = portal.stores[0]?.id
-      if (firstStore) portal.setStore(firstStore)
-    }
-  } else if (view === 'supplier') {
-    portal.setRole('supplier')
+  if ((view === 'store' || view === 'receipt') && portal.role !== 'store') {
+    portalTip('请先切换到超市端演示身份', 'warning')
+    return
   }
-  // 企业概览保持全局；批次溯源保持全局只读，不强行切换角色。
+  if ((view === 'supplier' || view === 'binding') && portal.role !== 'supplier') {
+    portalTip('请先切换到供货商端演示身份', 'warning')
+    return
+  }
+  if (portal.role === 'store' && portal.storeId === 'all') {
+    const firstStore = portal.storeOptions[0]?.id
+    if (firstStore) portal.setStore(firstStore)
+  }
   portal.setView(view)
 
   router.replace({
     name: 'supply',
-    query: viewQuery(view, view === 'store'),
+    query: viewQuery(view, portal.role === 'store'),
   })
 
   window.setTimeout(() => {
@@ -147,51 +206,53 @@ function goView(view: SupplyPortalView) {
       window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
-    const selector =
-      view === 'store'
-        ? '#supply-store-workspace'
-        : view === 'supplier'
-          ? '#supply-supplier-workspace'
-          : '#supply-trace-workspace'
-    const element = document.querySelector(selector) as HTMLElement | null
+    const selectors: Record<string, string> = {
+      store: '#supply-store-workspace',
+      supplier: '#supply-supplier-workspace',
+      trace: '#supply-trace-workspace',
+      receipt: '#supply-receipt-workspace',
+      binding: '#supply-binding-workspace',
+    }
+    const element = document.querySelector(selectors[view]) as HTMLElement | null
     element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, 220)
 }
 
 function switchRole(next: 'store' | 'supplier') {
-  if (roleLocked.value) {
-    portalTip('批次溯源为全局只读视图，请从左侧菜单进入要货或配货工作台', 'warning')
-    return
-  }
   if (portal.role === next) return
   portal.setRole(next)
-  portalTip(next === 'store' ? '已切换至超市端 · 门店要货与签收' : '已切换至供货商端 · 汇总配货与发货')
-  const view = activeView.value
-  if (view === 'store' || view === 'supplier') {
+  portalTip(next === 'store' ? '演示身份：超市端 · 数据仅限本店' : '演示身份：供货商端 · 仅限绑定门店')
+  const current = activeView.value
+  const target: SupplyPortalView =
+    current === 'overview' || current === 'trace'
+      ? current
+      : next === 'store'
+        ? 'store'
+        : 'supplier'
+  if (next === 'store' && portal.storeId === 'all') {
+    const firstStore = portal.storeOptions[0]?.id
+    if (firstStore) portal.setStore(firstStore)
+  }
+  router.replace({
+    name: 'supply',
+    query: viewQuery(target, next === 'store'),
+  })
+}
+
+function switchStore(value: number | 'all') {
+  if (portal.role !== 'store') return
+  const next = value === 'all' ? portal.storeOptions[0]?.id ?? 'all' : value
+  portal.setStore(next)
+  storeMenuOpen.value = false
+  if (typeof next === 'number') {
     router.replace({
       name: 'supply',
-      query: viewQuery(next === 'store' ? 'store' : 'supplier', next === 'store'),
+      query: viewQuery(activeView.value, true),
     })
   }
 }
 
-function switchStore(value: number | 'all') {
-  let next = value
-  if (next === 'all' && activeView.value === 'store') {
-    next = portal.stores[0]?.id ?? 'all'
-  }
-  portal.setStore(next)
-  storeMenuOpen.value = false
-  if (activeView.value === 'store' && typeof next === 'number') {
-    router.replace({ name: 'supply', query: viewQuery('store', true) })
-  }
-}
-
 function toggleStoreMenu() {
-  if (roleLocked.value) {
-    portalTip('批次溯源为全局只读视图，门店切换不影响溯源范围', 'warning')
-    return
-  }
   storeMenuOpen.value = !storeMenuOpen.value
 }
 
@@ -229,11 +290,19 @@ onMounted(async () => {
   rememberReturnPath()
   document.addEventListener('click', handleDocumentClick)
   window.scrollTo({ top: 0, behavior: 'auto' })
-  // 直接访问 /supply 时也让顶部门店切换立即可用；已有数据时不重复请求。
-  if (portal.stores.length) return
+  // 直接访问 /supply 时也让顶部门店/绑定门店信息立即可用；已有数据时不重复请求。
+  if (portal.stores.length && portal.storeOptions.length) return
   try {
-    const data = await supplyApi.dashboard()
+    const data = await supplyApi.dashboard({
+      role: portal.role,
+      store_id: portal.storeId === 'all' ? undefined : portal.storeId,
+      supplier_id: portal.supplierId,
+    })
     portal.syncDashboard(data)
+    if (portal.role === 'store' && portal.storeId === 'all') {
+      const firstStore = portal.storeOptions[0]?.id
+      if (firstStore) portal.setStore(firstStore)
+    }
   } catch {
     /* SupplyView 会继续展示自己的加载/错误态 */
   }
@@ -258,7 +327,7 @@ onUnmounted(() => {
 
       <div class="portal-caption">
         <span>企业版独立门户</span>
-        <small>连锁门店 · 供货商 · 食安协同</small>
+        <small>{{ portal.role === 'supplier' ? '供货商协同 · 仅绑定门店' : '超市端 · 仅本店数据' }}</small>
       </div>
 
       <nav class="supply-menu" aria-label="企业版菜单">
@@ -305,37 +374,40 @@ onUnmounted(() => {
         </div>
 
         <div class="topbar-actions">
-          <div class="role-segment" role="tablist" aria-label="切换企业版角色">
-            <button
-              type="button"
-              class="role-option"
-              :class="{ active: portal.role === 'store', locked: roleLocked }"
-              :disabled="roleLocked"
-              :title="roleLocked ? '批次溯源为全局只读视图' : '切换到超市端'"
-              @click="switchRole('store')"
-            >
-              <span class="role-dot store-dot" />
-              超市端
-              <small>门店要货</small>
-            </button>
-            <button
-              type="button"
-              class="role-option"
-              :class="{ active: portal.role === 'supplier', locked: roleLocked }"
-              :disabled="roleLocked"
-              :title="roleLocked ? '批次溯源为全局只读视图' : '切换到供货商端'"
-              @click="switchRole('supplier')"
-            >
-              <span class="role-dot supplier-dot" />
-              供货商端
-              <small>汇总配货</small>
-            </button>
+          <div class="role-switch-block">
+            <span class="role-switch-label">演示身份切换</span>
+            <div class="role-segment" role="tablist" aria-label="切换企业版演示身份">
+              <button
+                type="button"
+                class="role-option"
+                :class="{ active: portal.role === 'store' }"
+                title="切换到超市端：仅看本店数据"
+                @click="switchRole('store')"
+              >
+                <span class="role-dot store-dot" />
+                超市端
+                <small>门店要货</small>
+              </button>
+              <button
+                type="button"
+                class="role-option"
+                :class="{ active: portal.role === 'supplier' }"
+                title="切换到供货商端：仅看绑定门店"
+                @click="switchRole('supplier')"
+              >
+                <span class="role-dot supplier-dot" />
+                供货商端
+                <small>绑定门店</small>
+              </button>
+            </div>
+            <small class="demo-mode-note">国赛演示模式，可切换身份；正式版按账号与邀请码隔离</small>
           </div>
 
           <div
+            v-if="portal.role === 'store'"
             ref="storePickerRef"
             class="store-switcher"
-            :class="{ open: storeMenuOpen, locked: roleLocked }"
+            :class="{ open: storeMenuOpen }"
             @click.stop
           >
             <span class="store-switcher-label">当前门店</span>
@@ -355,22 +427,7 @@ onUnmounted(() => {
 
             <div v-if="storeMenuOpen" class="store-menu" role="listbox" aria-label="切换门店">
               <button
-                v-if="activeView !== 'store'"
-                type="button"
-                class="store-menu-item"
-                :class="{ active: portal.storeId === 'all' }"
-                role="option"
-                :aria-selected="portal.storeId === 'all'"
-                @click="switchStore('all')"
-              >
-                <span class="store-menu-copy">
-                  <strong>全部门店</strong>
-                  <small>跨门店汇总视图</small>
-                </span>
-                <el-icon v-if="portal.storeId === 'all'" class="store-check"><Check /></el-icon>
-              </button>
-              <button
-                v-for="store in portal.stores"
+                v-for="store in portal.storeOptions"
                 :key="store.id"
                 type="button"
                 class="store-menu-item"
@@ -381,12 +438,18 @@ onUnmounted(() => {
               >
                 <span class="store-menu-copy">
                   <strong>{{ store.name }}</strong>
-                  <small>{{ store.code }} · {{ store.manager }}</small>
+                  <small>{{ store.code }} · {{ store.manager }}<template v-if="store.collaboration_status === 'unbound'"> · 未绑定</template></small>
                 </span>
                 <el-icon v-if="portal.storeId === store.id" class="store-check"><Check /></el-icon>
               </button>
-              <p v-if="!portal.stores.length" class="store-menu-empty">门店数据加载中…</p>
+              <p v-if="!portal.storeOptions.length" class="store-menu-empty">门店数据加载中…</p>
             </div>
+          </div>
+
+          <div v-else class="bound-stores-chip" title="供货商只能查看已绑定门店">
+            <span class="bound-chip-label"><el-icon><Connection /></el-icon> 已绑定门店</span>
+            <strong>{{ boundStoresLabel }}</strong>
+            <small>{{ portal.scope?.bound_store_count ?? 0 }} 家 · 仅本企业协同范围</small>
           </div>
 
           <div class="topbar-utility">
@@ -408,7 +471,7 @@ onUnmounted(() => {
         <div class="topbar-meta">
           <span class="live-chip"><i />企业协同在线</span>
           <span class="scope-chip-top">{{ scopeLabel }}</span>
-          <span>{{ portal.stores.length }} 家门店</span>
+          <span>{{ storeCountLabel }}</span>
           <span>{{ updatedLabel }}</span>
         </div>
       </header>
@@ -746,10 +809,32 @@ onUnmounted(() => {
 
 .topbar-actions {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 14px;
+}
+
+.role-switch-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.role-switch-label {
+  padding-left: 2px;
+  color: #789185;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.demo-mode-note {
+  max-width: 250px;
+  padding-left: 2px;
+  color: #9aac9f;
+  font-size: 8px;
+  line-height: 1.4;
 }
 
 .role-segment {
@@ -832,8 +917,40 @@ onUnmounted(() => {
   box-shadow: 0 5px 16px rgba(44, 91, 68, 0.09);
 }
 
-.store-switcher.locked {
-  opacity: 0.72;
+.bound-stores-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 196px;
+  max-width: 300px;
+  padding: 7px 11px;
+  border: 1px solid #cfe4d7;
+  border-radius: 12px;
+  background: linear-gradient(150deg, #ffffff, #eef8f1);
+  box-shadow: 0 6px 16px rgba(44, 91, 68, 0.08);
+}
+
+.bound-chip-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #7b9486;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.bound-stores-chip strong {
+  overflow: hidden;
+  color: #1e513d;
+  font-size: 10px;
+  font-weight: 750;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bound-stores-chip small {
+  color: #97a99e;
+  font-size: 8px;
 }
 
 .store-switcher-label {
@@ -1174,8 +1291,21 @@ onUnmounted(() => {
     letter-spacing: 0.08em;
   }
 
+  .role-switch-block {
+    width: 100%;
+  }
+
   .role-segment {
     width: 100%;
+  }
+
+  .demo-mode-note {
+    max-width: none;
+  }
+
+  .bound-stores-chip {
+    width: 100%;
+    max-width: none;
   }
 
   .role-option {
