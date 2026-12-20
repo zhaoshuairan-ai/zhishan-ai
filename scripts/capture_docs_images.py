@@ -162,17 +162,10 @@ def capture_user(browser) -> None:
     shot(page, "supply-store-desktop.jpg")
     open_page(page, "/supply?view=supplier", 2600)
     shot(page, "supply-supplier-desktop.jpg")
-    trace_shot = False
-    trace_link = page.locator(".trace-link").first
-    if trace_link.count():
-        # 部分批次按钮在折叠行里，直接触发点击，让抽屉打开后再截图。
-        page.evaluate("() => document.querySelector('.trace-link')?.click()")
-        page.wait_for_timeout(1000)
-        if page.locator(".supply-trace-drawer").count():
-            shot(page, "supply-trace-desktop.jpg")
-            trace_shot = True
-    if not trace_shot:
-        shutil.copyfile(OUT / "supply-supplier-desktop.jpg", OUT / "supply-trace-desktop.jpg")
+    # 批次与溯源现在是独立全局只读视图，不再从供货商配货行打开抽屉。
+    open_page(page, "/supply?view=trace", 2400)
+    page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
+    shot(page, "supply-trace-desktop.jpg")
 
     state = desktop.storage_state()
     desktop.close()
