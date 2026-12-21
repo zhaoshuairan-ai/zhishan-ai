@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
-import type { SupplyDashboard, SupplyInvite } from '@/api/types'
+import type { SupplyDashboard, SupplyInvite, SupplyUnboundAccount } from '@/api/types'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -15,6 +15,69 @@ const emit = defineEmits<{
 
 const actionId = ref<number | null>(null)
 const scope = { role: 'admin' as const }
+
+const unbound = ref<SupplyUnboundAccount[]>([])
+const unboundLoading = ref(false)
+const assigning = ref(false)
+const assignForm = ref({
+  username: '',
+  target_type: 'store' as 'store' | 'supplier',
+  target_id: null as number | null,
+})
+const targetOptions = computed(() =>
+  assignForm.value.target_type === 'store'
+    ? (props.dashboard?.stores || []).map((store) => ({
+        id: store.id,
+        label: `${store.name} · ${store.code}`,
+      }))
+    : (props.dashboard?.supplier_options || []).map((supplier) => ({
+        id: supplier.id,
+        label: supplier.name,
+      })),
+)
+
+async function loadUnbound() {
+  unboundLoading.value = true
+  try {
+    const data = await supplyApi.unboundAccounts()
+    unbound.value = data.accounts || []
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '待分配账号读取失败')
+  } finally {
+    unboundLoading.value = false
+  }
+}
+
+async function assignAccount() {
+  if (!assignForm.value.username) {
+    ElMessage.warning('请选择待分配账号')
+    return
+  }
+  if (!assignForm.value.target_id) {
+    ElMessage.warning('请选择目标门店或供货网络')
+    return
+  }
+  assigning.value = true
+  try {
+    await supplyApi.assignAccount({
+      username: assignForm.value.username,
+      target_type: assignForm.value.target_type,
+      target_id: assignForm.value.target_id,
+    })
+    ElMessage.success('账号已分配，该用户重新登录即可进入对应工作台')
+    assignForm.value = { username: '', target_type: 'store', target_id: null }
+    await loadUnbound()
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '分配账号失败')
+  } finally {
+    assigning.value = false
+  }
+}
+
+onMounted(() => {
+  void loadUnbound()
+})
 
 const networks = computed(() => props.dashboard?.supplier_options || [])
 const stores = computed(() => props.dashboard?.stores || [])
@@ -80,6 +143,52 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
       </div>
     </header>
 
+    <section class="assign-card">
+      <div class="assign-copy">
+        <strong><el-icon><UserFilled /></el-icon> 待分配账号</strong>
+        <p>普通账号可先登录企业端等待分配；指挥台在此把账号绑定到已有门店或供货网络，分配关系写入审计。</p>
+        <span>{{ unbound.length }} 个未绑定账号（最多展示最近 100 个）</span>
+      </div>
+      <div class="assign-form">
+        <el-select
+          v-model="assignForm.username"
+          filterable
+          :loading="unboundLoading"
+          placeholder="选择待分配账号"
+          class="assign-select account"
+        >
+          <el-option
+            v-for="account in unbound"
+            :key="account.id"
+            :value="account.username"
+            :label="`${account.display_name || account.username}（${account.username}）`"
+          />
+        </el-select>
+        <el-select
+          v-model="assignForm.target_type"
+          class="assign-select type"
+          @change="assignForm.target_id = null"
+        >
+          <el-option label="分配到门店" value="store" />
+          <el-option label="分配到供货网络" value="supplier" />
+        </el-select>
+        <el-select
+          v-model="assignForm.target_id"
+          filterable
+          :placeholder="assignForm.target_type === 'store' ? '选择门店' : '选择供货网络'"
+          class="assign-select target"
+        >
+          <el-option
+            v-for="target in targetOptions"
+            :key="target.id"
+            :label="target.label"
+            :value="target.id"
+          />
+        </el-select>
+        <el-button type="primary" :loading="assigning" @click="assignAccount">分配账号</el-button>
+      </div>
+    </section>
+
     <div class="network-grid">
       <article v-for="network in networks" :key="network.id" class="network-card">
         <header class="network-head">
@@ -137,6 +246,16 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
 .panel-head p { max-width: 760px; margin: 0; color: #7e9387; font-size: 11px; line-height: 1.6; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .scope-chip { padding: 5px 9px; border-radius: 999px; color: #416d58; background: #eff8f3; font-size: 9px; }
+.assign-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 13px 15px; border: 1px solid #d5eadf; border-radius: 14px; background: linear-gradient(130deg, #f6fdf9, #fffdf7); }
+.assign-copy { min-width: 210px; }
+.assign-copy strong { display: flex; align-items: center; gap: 5px; color: #245642; font-size: 12px; }
+.assign-copy p { max-width: 480px; margin: 4px 0 3px; color: #82978b; font-size: 9.5px; line-height: 1.6; }
+.assign-copy span { color: #a3b2aa; font-size: 8.5px; }
+.assign-form { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; }
+.assign-select { width: 150px; }
+.assign-select.account { width: 190px; }
+.assign-select.type { width: 126px; }
+.assign-select.target { width: 190px; }
 .network-grid { display: flex; flex-direction: column; gap: 12px; }
 .network-card { padding: 17px; border: 1px solid #dceae0; border-radius: 15px; background: #fff; box-shadow: 0 9px 20px rgba(22, 77, 57, 0.045); }
 .network-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
@@ -171,6 +290,9 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
 
 @media (max-width: 760px) {
   .panel-head { flex-direction: column; align-items: flex-start; }
+  .assign-card { flex-direction: column; align-items: stretch; }
+  .assign-form { justify-content: stretch; }
+  .assign-select, .assign-select.account, .assign-select.type, .assign-select.target { width: 100%; }
   .code-summary { grid-template-columns: 1fr; }
   .store-table-head { display: none; }
   .store-table-row { grid-template-columns: 1fr 1fr; }

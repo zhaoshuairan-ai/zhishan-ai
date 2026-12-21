@@ -132,10 +132,49 @@ export function setSupplySession(token: string, expiresAt?: string | null): void
   }
 }
 
+const SUPPLY_ARTIFACT_KEYS = [
+  SUPPLY_TOKEN_KEY,
+  SUPPLY_EXPIRES_KEY,
+  'fsai_supply_demo_role',
+  'fsai_supply_current_store',
+  'fsai_supply_role',
+  'fsai_supply_last_store',
+]
+
+const USER_SCOPED_CACHE_KEYS = [
+  'fsai_assistant_health_profile_v1',
+  'fsai_health_profile_cache',
+  'fsai_shopping_list',
+  'fsai_pantry_tab',
+  'fsai_feedback_read_ids',
+  'fsai_analyze_cache',
+]
+
 export function clearSupplySession(): void {
   try {
-    localStorage.removeItem(SUPPLY_TOKEN_KEY)
-    localStorage.removeItem(SUPPLY_EXPIRES_KEY)
+    for (const key of SUPPLY_ARTIFACT_KEYS) localStorage.removeItem(key)
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 切换 C 端账号/注册/退出时调用：清掉旧企业令牌、演示角色和旧门店/供货商 ID，
+ * 同时清掉会跨账号泄漏的本地缓存。C 端家庭令牌由 clearSession() 单独清理。
+ */
+export function clearEnterpriseSessionArtifacts(): void {
+  clearSupplySession()
+  try {
+    for (const key of USER_SCOPED_CACHE_KEYS) localStorage.removeItem(key)
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('fsai_supply_return')
+      sessionStorage.removeItem('fsai:supply-return')
+      sessionStorage.removeItem('fsai_health_ai_prompt')
+    }
   } catch {
     /* ignore */
   }

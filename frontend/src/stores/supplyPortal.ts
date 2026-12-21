@@ -45,6 +45,7 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
   const supplierId = ref<number | null>(null)
   const identity = ref<SupplySession | null>(null)
   const updatedAt = ref('')
+  const contactOpen = ref(false)
 
   const currentStore = computed<SupplyStoreOption | null>(() =>
     storeId.value === 'all'
@@ -73,6 +74,7 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
     storeOptions.value = []
     scope.value = null
     updatedAt.value = ''
+    contactOpen.value = false
     activeView.value = 'overview'
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(LEGACY_ROLE_KEY)
@@ -90,6 +92,14 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
 
   function requestRefresh() {
     refreshNonce.value += 1
+  }
+
+  function openContact() {
+    contactOpen.value = true
+  }
+
+  function closeContact() {
+    contactOpen.value = false
   }
 
   function requestReset() {
@@ -119,11 +129,14 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
     supplierId,
     identity,
     updatedAt,
+    contactOpen,
     currentStore,
     applyIdentity,
     clearSession,
     setStore,
     setView,
+    openContact,
+    closeContact,
     requestRefresh,
     requestReset,
     syncDashboard,

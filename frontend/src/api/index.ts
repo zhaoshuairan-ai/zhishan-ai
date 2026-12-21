@@ -48,16 +48,19 @@ import type {
   SupplyJoinResult,
   SupplyLoginPayload,
   SupplyLoginResult,
+  SupplyOnboardingPayload,
   SupplyRegisterPayload,
   SupplyRequest,
   SupplyStoreApplication,
   SupplySupplierSearchItem,
   SupplyScopeParams,
   SupplySession,
+  SupplyUnboundAccount,
   SupplyShipPayload,
   SupplyUpdateRequestPayload,
   UploadResult,
   User,
+  UserProfilePayload,
 } from './types'
 
 export const authApi = {
@@ -74,6 +77,10 @@ export const authApi = {
     ),
   updateProfile: (displayName: string) =>
     api.put<{ user: User }>('/auth/profile', { display_name: displayName }),
+  getProfile: () =>
+    api.get<{ user: User; profile: Record<string, unknown> }>('/auth/profile'),
+  updateFullProfile: (payload: UserProfilePayload) =>
+    api.patch<{ user: User; profile: Record<string, unknown> }>('/auth/profile', payload),
 }
 
 export const pipelineApi = {
@@ -343,6 +350,33 @@ export const supplyApi = {
   login: (payload: SupplyLoginPayload) => api.post<SupplyLoginResult>('/supply/auth/login', payload),
   registerEnterprise: (payload: SupplyRegisterPayload) =>
     api.post<SupplyLoginResult>('/supply/auth/register', payload),
+  bindEnterprise: (payload: SupplyOnboardingPayload) =>
+    api.post<{ session: SupplySession; user: User; message: string }>(
+      '/supply/onboarding/bind',
+      payload,
+    ),
+  bindingDetails: () =>
+    api.get<{
+      session: SupplySession
+      store_immutable: string[]
+      supplier_immutable: string[]
+      admin_immutable: string[]
+      unbind_supported: boolean
+    }>('/supply/binding/details'),
+  unboundAccounts: () =>
+    api.get<{ accounts: SupplyUnboundAccount[] }>('/supply/admin/unbound-accounts'),
+  assignAccount: (payload: { username: string; target_type: 'store' | 'supplier'; target_id: number }) =>
+    api.post<{ user: User; session: SupplySession }>('/supply/admin/assign-account', payload),
+  updateContact: (payload: Record<string, string>) =>
+    api.patch<{ session: SupplySession; user: User; message: string }>(
+      '/supply/profile/contact',
+      payload,
+    ),
+  requestUnbind: (reason: string) =>
+    api.post<{ message: string; session: SupplySession }>(
+      '/supply/binding/request-unbind',
+      { reason },
+    ),
   searchSuppliers: (keyword: string) =>
     api.get<{ items: SupplySupplierSearchItem[] }>('/supply/suppliers/search', {
       keyword,

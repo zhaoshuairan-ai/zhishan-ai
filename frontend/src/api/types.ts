@@ -13,14 +13,32 @@ export interface User {
   id: number
   username: string
   display_name: string
+  real_name?: string
+  avatar?: string
+  phone?: string
   email: string | null
+  default_city?: string
+  family_name?: string
+  note?: string
   is_active: boolean
   is_demo: boolean
   role: 'admin' | 'user'
   supply_role?: 'store' | 'supplier' | null
+  enterprise_portal?: 'store' | 'supplier' | null
   store_id?: number | null
   supplier_id?: number | null
   created_at: string
+}
+
+export interface UserProfilePayload {
+  display_name: string
+  real_name: string
+  avatar?: string
+  phone?: string
+  email?: string
+  default_city?: string
+  family_name?: string
+  note?: string
 }
 
 export interface AuthResult {
@@ -1079,6 +1097,11 @@ export interface SupplyStore {
   address: string
   manager: string
   phone: string
+  display_note?: string
+  business_hours?: string
+  receiving_note?: string
+  unbind_requested_at?: string | null
+  unbind_reason?: string
   status: string
   supplier_id?: number | null
   supplier_name?: string
@@ -1173,6 +1196,10 @@ export interface SupplySupplierSearchItem {
   contact_name: string
   phone: string
   address: string
+  service_hours?: string
+  supply_note?: string
+  unbind_requested_at?: string | null
+  unbind_reason?: string
   status: string
   bound_store_count: number
 }
@@ -1193,6 +1220,10 @@ export interface SupplySupplierCollaboration {
   contact_name: string
   phone: string
   address: string
+  service_hours?: string
+  supply_note?: string
+  unbind_requested_at?: string | null
+  unbind_reason?: string
   status: string
   bound_store_count: number
   bound_stores: SupplyStore[]
@@ -1271,6 +1302,20 @@ export interface SupplySession {
   network_name: string
   bound_store_count: number
   is_bound: boolean
+  binding_status?: 'bound' | 'network_unbound' | 'unbound'
+  onboarding_required?: boolean
+  binding_notice?: string
+  contact?: {
+    contact_name?: string
+    phone?: string
+    business_hours?: string
+    receiving_note?: string
+    display_note?: string
+    service_hours?: string
+    supply_note?: string
+  }
+  can_edit_contact?: boolean
+  unbind_requested_at?: string | null
   is_network_owner?: boolean
   can_demo_switch: boolean
   demo_mode: boolean
@@ -1297,6 +1342,24 @@ export interface SupplyRegisterPayload {
 
 export interface SupplyLoginResult extends AuthResult {
   session: SupplySession
+  binding_message?: string
+}
+
+export interface SupplyUnboundAccount {
+  id: number
+  username: string
+  display_name: string
+  real_name?: string
+  phone?: string
+  created_at: string
+}
+
+export interface SupplyOnboardingPayload {
+  mode: 'store' | 'supplier'
+  invite_code: string
+  store_name?: string
+  contact_name?: string
+  phone?: string
 }
 
 export interface SupplyKnowledgeRef {

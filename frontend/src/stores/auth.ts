@@ -1,9 +1,17 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { authApi } from '@/api'
-import { cacheUser, cachedUser, clearSession, getToken, setSession } from '@/api/client'
+import {
+  cacheUser,
+  cachedUser,
+  clearEnterpriseSessionArtifacts,
+  clearSession,
+  getToken,
+  setSession,
+} from '@/api/client'
 import { clearAdminSession } from '@/api/admin'
-import type { AuthResult, User } from '@/api/types'
+import { useSupplyPortalStore } from '@/stores/supplyPortal'
+import type { AuthResult, User, UserProfilePayload } from '@/api/types'
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref<string>(getToken())
@@ -16,6 +24,10 @@ export const useAuthStore = defineStore('auth', () => {
   const isDemoAccount = computed(() => Boolean(user.value?.is_demo))
 
   function applyAuth(result: AuthResult) {
+    // 登录/注册/切换账号先清掉上一账号的企业 Token、演示角色和门店/供货商缓存，
+    // 再写入新 C 端令牌；企业身份只能由新账号重新绑定产生。
+    clearEnterpriseSessionArtifacts()
+    useSupplyPortalStore().clearSession()
     token.value = result.token
     user.value = result.user
     setSession(result.token, result.expires_at)
@@ -27,6 +39,8 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     demoHint.value = null
     clearSession()
+    clearEnterpriseSessionArtifacts()
+    useSupplyPortalStore().clearSession()
     clearAdminSession()
   }
 
@@ -73,6 +87,13 @@ export const useAuthStore = defineStore('auth', () => {
     return data
   }
 
+  async function updateFullProfile(payload: UserProfilePayload) {
+    const data = await authApi.updateFullProfile(payload)
+    user.value = data.user
+    cacheUser(data.user)
+    return data
+  }
+
   async function changePassword(oldPassword: string, newPassword: string) {
     const result = await authApi.changePassword(oldPassword, newPassword)
     applyAuth(result)
@@ -101,6 +122,7 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     changePassword,
     updateProfile,
+    updateFullProfile,
     register,
     fetchMe,
     logout,

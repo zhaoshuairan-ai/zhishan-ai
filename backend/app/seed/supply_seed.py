@@ -361,6 +361,8 @@ def seed_supply_demo(*, force: bool = False) -> dict:
     supplier.contact_name = "赵经理"
     supplier.phone = "138****6688"
     supplier.address = "石家庄市裕华区华北冷链集配中心"
+    supplier.service_hours = "06:30-18:30（冷链配送）"
+    supplier.supply_note = "生鲜优先冷链直配，临期批次随车附效期单。"
     supplier.status = "active"
     supplier.updated_at = now
     db.session.flush()
@@ -432,6 +434,9 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             address=address,
             manager=manager,
             phone=phone,
+            display_note="社区生鲜示范门店",
+            business_hours="07:30-21:00",
+            receiving_note="后门收货，冷链到货请先测温并核对批次效期。",
             status="active",
             supplier_id=supplier.id,
             supplier_bound_at=now - timedelta(days=45),
@@ -900,21 +905,40 @@ def _ensure_supply_columns() -> None:
         for name, ddl in (
             ("supplier_id", "INTEGER"),
             ("supplier_bound_at", "DATETIME"),
+            ("display_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
+            ("business_hours", "VARCHAR(80) NOT NULL DEFAULT ''"),
+            ("receiving_note", "TEXT NOT NULL DEFAULT ''"),
+            ("unbind_requested_at", "DATETIME"),
+            ("unbind_reason", "VARCHAR(300) NOT NULL DEFAULT ''"),
         ):
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE stores ADD COLUMN {name} {ddl}"))
                 logger.info("企业版供应链：已补充 stores.%s 字段", name)
     if "supply_suppliers" in tables:
         columns = {column["name"] for column in inspector.get_columns("supply_suppliers")}
-        if "owner_user_id" not in columns:
-            db.session.execute(text("ALTER TABLE supply_suppliers ADD COLUMN owner_user_id INTEGER"))
-            logger.info("企业版供应链：已补充 supply_suppliers.owner_user_id 字段")
+        for name, ddl in (
+            ("owner_user_id", "INTEGER"),
+            ("service_hours", "VARCHAR(80) NOT NULL DEFAULT ''"),
+            ("supply_note", "TEXT NOT NULL DEFAULT ''"),
+            ("unbind_requested_at", "DATETIME"),
+            ("unbind_reason", "VARCHAR(300) NOT NULL DEFAULT ''"),
+        ):
+            if name not in columns:
+                db.session.execute(text(f"ALTER TABLE supply_suppliers ADD COLUMN {name} {ddl}"))
+                logger.info("企业版供应链：已补充 supply_suppliers.%s 字段", name)
     if "users" in tables:
         columns = {column["name"] for column in inspector.get_columns("users")}
         for name, ddl in (
             ("supply_role", "VARCHAR(20)"),
             ("store_id", "INTEGER"),
             ("supplier_id", "INTEGER"),
+            ("enterprise_portal", "VARCHAR(20)"),
+            ("real_name", "VARCHAR(40) NOT NULL DEFAULT ''"),
+            ("avatar", "TEXT NOT NULL DEFAULT ''"),
+            ("phone", "VARCHAR(30) NOT NULL DEFAULT ''"),
+            ("default_city", "VARCHAR(80) NOT NULL DEFAULT ''"),
+            ("family_name", "VARCHAR(80) NOT NULL DEFAULT ''"),
+            ("note", "TEXT NOT NULL DEFAULT ''"),
         ):
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
@@ -944,6 +968,18 @@ def _ensure_supply_columns() -> None:
             expiry_added = True
             logger.info("企业版供应链：已补充 supply_inventory.expiry_at 字段")
     db.session.commit()
+    if "users" in tables:
+        # 旧账号没有“真实称呼”时用昵称/用户名兜底，避免资料弹窗出现空称呼。
+        try:
+            db.session.execute(
+                text(
+                    "UPDATE users SET real_name = COALESCE(NULLIF(display_name, ''), username) "
+                    "WHERE real_name IS NULL OR real_name = ''"
+                )
+            )
+            db.session.commit()
+        except Exception:  # noqa: BLE001 - 旧库字段尚未就绪时不影响启动
+            db.session.rollback()
     if expiry_added:
         # 旧演示库升级后没有效期：补上可解释的演示效期，避免“临期优先”功能上线即空。
         for item in SupplyInventory.query.filter(SupplyInventory.expiry_at.is_(None)).all():
@@ -971,14 +1007,19 @@ def _ensure_supply_supplier() -> SupplySupplier | None:
         )
         db.session.add(supplier)
         db.session.flush()
+    # 仅迁移旧版内置演示门店；新注册门店必须保持未绑定，等待 ST 邀请码/审批，
+    # 不能在服务重启时被默认测试网络自动“认领”。
+    demo_codes = {"ST-EAST-01", "ST-WEST-02", "ST-COMM-03"}
     bound = False
-    for store in Store.query.filter(Store.supplier_id.is_(None)).all():
+    for store in Store.query.filter(
+        Store.supplier_id.is_(None), Store.code.in_(demo_codes)
+    ).all():
         store.supplier_id = supplier.id
         store.supplier_bound_at = utcnow()
         bound = True
     if bound:
         db.session.commit()
-        logger.info("企业版供应链：已将历史门店绑定到默认供货商")
+        logger.info("企业版供应链：已将历史演示门店绑定到默认供货商")
     return supplier
 
 

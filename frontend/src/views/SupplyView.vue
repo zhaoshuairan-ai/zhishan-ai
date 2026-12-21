@@ -32,6 +32,7 @@ import SupplySupplierOrdersPanel from './supply/SupplySupplierOrdersPanel.vue'
 import SupplySupplierOverviewPanel from './supply/SupplySupplierOverviewPanel.vue'
 import SupplySupplierPanel from './supply/SupplySupplierPanel.vue'
 import SupplyTracePanel from './supply/SupplyTracePanel.vue'
+import SupplyUnboundGuide from '@/components/SupplyUnboundGuide.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -83,6 +84,10 @@ const ROLE_VIEWS: Record<'store' | 'supplier' | 'admin', SupplyPortalView[]> = {
 const sessionLoading = ref(true)
 const sessionReady = ref(false)
 const sessionError = ref('')
+
+const onboardingRequired = computed(
+  () => portal.identity?.onboarding_required === true,
+)
 
 function canAccess(view: SupplyPortalView): boolean {
   return (ROLE_VIEWS[role.value] || []).includes(view)
@@ -383,6 +388,12 @@ function onSupplierBound(result: SupplyJoinResult): void {
 let loadSequence = 0
 
 async function load(options: { silent?: boolean } = {}) {
+  // 未绑定账号连看板都不请求：后端会拒绝，前端也不展示任何旧数据。
+  if (onboardingRequired.value) {
+    loading.value = false
+    refreshing.value = false
+    return
+  }
   const sequence = ++loadSequence
   if (options.silent) refreshing.value = true
   else loading.value = true
@@ -418,6 +429,13 @@ async function initSession() {
   try {
     const session = await supplyApi.session()
     portal.applyIdentity(session)
+    if (session.onboarding_required) {
+      // 保持当前账号的空白企业状态，停留在引导页；不加载任何看板/门店数据。
+      sessionReady.value = true
+      loading.value = false
+      dashboard.value = null
+      return
+    }
     if (!canAccess(activeView.value)) {
       portal.setView(defaultViewForRole())
       const nextQuery = { ...route.query, view: defaultViewForRole() } as Record<string, string | string[]>
@@ -432,6 +450,11 @@ async function initSession() {
   } finally {
     sessionLoading.value = false
   }
+}
+
+async function onEnterpriseBound() {
+  ElMessage.success('企业绑定完成，正在加载本账号的工作台')
+  await initSession()
 }
 
 function syncSelected() {
@@ -868,7 +891,13 @@ let pollTimer: number | undefined
 onMounted(() => {
   void initSession()
   pollTimer = window.setInterval(() => {
-    if (sessionReady.value && document.visibilityState === 'visible' && !loading.value && !refreshing.value) {
+    if (
+      sessionReady.value &&
+      !onboardingRequired.value &&
+      document.visibilityState === 'visible' &&
+      !loading.value &&
+      !refreshing.value
+    ) {
       void load({ silent: true })
     }
   }, 12000)
@@ -894,6 +923,25 @@ onUnmounted(() => {
     </div>
 
     <template v-else>
+    <SupplyUnboundGuide
+      v-if="onboardingRequired"
+      :identity="portal.identity"
+      @bound="onEnterpriseBound"
+    />
+
+    <div v-else class="supply-bound-content">
+      <div v-if="portal.identity?.binding_notice" class="binding-notice">
+        <span class="binding-notice-dot" aria-hidden="true" />
+        <span class="binding-notice-text">
+          <strong>{{ portal.identity.binding_notice }}</strong>
+          <small v-if="portal.identity.binding_status === 'network_unbound'">
+            当前门店尚未加入供货网络，可向供货商提交 SUP 绑定申请。
+          </small>
+          <small v-else>当前账号的数据范围已按绑定关系隔离。</small>
+        </span>
+        <button type="button" @click="portal.openContact()">查看绑定详情</button>
+      </div>
+
     <SupplyStoreOverviewPanel
       v-if="activeView === 'overview' && role === 'store'"
       :dashboard="dashboard"
@@ -1036,6 +1084,7 @@ onUnmounted(() => {
       </span>
       <span>角色与门店范围变化后自动重载 · 正式版按账号与邀请码隔离</span>
     </footer>
+    </div>
 
     <!-- 新建要货 -->
     <el-dialog
@@ -1359,6 +1408,70 @@ onUnmounted(() => {
   margin: 0 auto;
   padding: 0 2px 4px;
   color: var(--supply-ink);
+}
+
+.supply-bound-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.binding-notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border: 1px solid rgba(166, 214, 191, 0.72);
+  border-radius: 12px;
+  background:
+    linear-gradient(120deg, rgba(240, 252, 246, 0.96), rgba(250, 254, 251, 0.9));
+  box-shadow: 0 6px 16px rgba(40, 105, 81, 0.05);
+}
+
+.binding-notice-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #3fa47d;
+  box-shadow: 0 0 0 4px rgba(63, 164, 125, 0.12);
+}
+
+.binding-notice-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 9px;
+}
+
+.binding-notice-text strong {
+  color: #245c47;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.binding-notice-text small {
+  color: #81968c;
+  font-size: 10.5px;
+}
+
+.binding-notice button {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border: 1px solid rgba(154, 205, 181, 0.85);
+  border-radius: 999px;
+  color: #2b7258;
+  background: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.binding-notice button:hover {
+  border-color: #66b593;
+  background: #f1fbf6;
 }
 
 .session-gate {

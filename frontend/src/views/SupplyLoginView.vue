@@ -165,9 +165,13 @@ async function submitRegister() {
 }
 
 function finishLogin(result: Awaited<ReturnType<typeof supplyApi.login>>) {
-  // 企业账号只替换企业会话，不覆盖 C 端家庭账号。
+  // 企业账号只替换企业会话，不覆盖 C 端家庭账号；旧演示/门店缓存已由持久化函数清理。
   persistSupplySession(result)
-  ElMessage.success(`已进入${result.session.role_label}`)
+  if (result.session.onboarding_required) {
+    ElMessage.success('登录成功，请先绑定门店或供货网络')
+  } else {
+    ElMessage.success(result.binding_message || `已进入${result.session.role_label}`)
+  }
   window.location.assign('/supply')
 }
 
@@ -296,6 +300,11 @@ onMounted(async () => {
             }}
           </p>
         </div>
+
+        <p v-if="mode === 'login' && active !== 'admin'" class="unbound-login-note">
+          <el-icon><InfoFilled /></el-icon>
+          新注册的普通账号默认<strong>未绑定门店 / 未绑定供货网络</strong>，可先登录，再通过 ST / SUP 邀请码完成绑定。
+        </p>
 
         <ul v-if="mode === 'login'" class="menu-preview">
           <li v-for="menu in activeEntry.menus" :key="menu">{{ menu }}</li>
@@ -747,6 +756,29 @@ onMounted(async () => {
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.15em;
+}
+
+.unbound-login-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 2px 0 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(231, 201, 151, 0.7);
+  border-radius: 10px;
+  color: #7b6748;
+  background: rgba(255, 250, 238, 0.9);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.unbound-login-note .el-icon {
+  margin-top: 2px;
+  color: #d18e3e;
+}
+
+.unbound-login-note strong {
+  color: #a96528;
 }
 
 .menu-preview {

@@ -20,6 +20,8 @@ import PantryReminder from '@/components/PantryReminder.vue'
 import GlobalAiLauncher from '@/components/GlobalAiLauncher.vue'
 
 import SupplyAccessPanel from '@/components/SupplyAccessPanel.vue'
+import PersonalProfileDialog from '@/components/PersonalProfileDialog.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 
 
 
@@ -50,6 +52,7 @@ const { width } = useBreakpoint()
 
 const drawerOpen = ref(false)
 const supplyAccessOpen = ref(false)
+const profileOpen = ref(false)
 const demoResetting = ref(false)
 
 const canUseDemoMode = computed(
@@ -211,6 +214,11 @@ function openAccountSettings() {
   void router.replace({ name: 'settings', query: { ...route.query, account: '1' } })
 }
 
+function openProfileEditor() {
+  drawerOpen.value = false
+  profileOpen.value = true
+}
+
 
 
 async function handleLogout() {
@@ -356,7 +364,7 @@ async function handleInstall() {
 
             <div class="user-trigger">
 
-              <div class="avatar">{{ avatarText }}</div>
+              <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="36" />
 
               <div class="user-meta">
 
@@ -377,9 +385,9 @@ async function handleInstall() {
 
               <el-dropdown-menu>
 
-                <el-dropdown-item @click="openAccountSettings">
-                  {{ isNewUser ? '设置昵称' : '修改昵称' }}
-                </el-dropdown-item>
+                <el-dropdown-item @click="openProfileEditor">编辑个人资料</el-dropdown-item>
+
+                <el-dropdown-item @click="openAccountSettings">账号与安全</el-dropdown-item>
 
                 <el-dropdown-item @click="navigate('settings')">设置与帮助</el-dropdown-item>
 
@@ -433,9 +441,19 @@ async function handleInstall() {
         <span class="mobile-title">{{ pageTitle }}</span>
       </div>
 
-      <!-- 右侧固定区：只放铃铛通知 -->
+      <!-- 右侧固定区：铃铛通知 + 当前账号头像 -->
       <div class="mobile-header-right">
         <PantryReminder />
+        <button
+          v-if="auth.isAuthenticated"
+          type="button"
+          class="icon-btn mobile-profile-btn"
+          aria-label="编辑个人资料"
+          title="编辑个人资料"
+          @click="openProfileEditor"
+        >
+          <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="25" />
+        </button>
       </div>
     </header>
 
@@ -470,6 +488,17 @@ async function handleInstall() {
       <div class="header-actions">
 
         <span v-if="!app.online" class="chip chip-warn">离线模式</span>
+
+        <button
+          v-if="auth.isAuthenticated"
+          type="button"
+          class="header-profile"
+          title="编辑个人资料"
+          @click="openProfileEditor"
+        >
+          <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="26" />
+          <span>{{ auth.user?.real_name || userLabel }}</span>
+        </button>
 
         <PantryReminder />
 
@@ -628,7 +657,7 @@ async function handleInstall() {
 
           <div v-if="auth.isAuthenticated" class="drawer-user">
 
-            <div class="avatar">{{ avatarText }}</div>
+            <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="36" />
 
             <div>
 
@@ -644,6 +673,15 @@ async function handleInstall() {
           </div>
 
           <div v-else class="drawer-guest">未登录 · 登录后可跨设备查看记录</div>
+
+          <button
+            v-if="auth.isAuthenticated"
+            type="button"
+            class="drawer-profile-btn"
+            @click="openProfileEditor"
+          >
+            编辑个人资料
+          </button>
 
           <div class="drawer-actions">
 
@@ -689,6 +727,8 @@ async function handleInstall() {
     </el-drawer>
 
     <SupplyAccessPanel v-model="supplyAccessOpen" />
+
+    <PersonalProfileDialog v-model="profileOpen" />
 
     <GlobalAiLauncher v-if="showGlobalAiLauncher" />
 
@@ -991,6 +1031,24 @@ async function handleInstall() {
 
 }
 
+.drawer-profile-btn {
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(190, 222, 207, 0.85);
+  border-radius: 10px;
+  color: #2b6a53;
+  background: rgba(244, 252, 247, 0.9);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.drawer-profile-btn:hover {
+  border-color: #83c7aa;
+  background: #ecfaf2;
+}
+
 
 
 .user-trigger {
@@ -1283,6 +1341,40 @@ async function handleInstall() {
 
   gap: 6px;
 
+}
+
+.header-profile {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 150px;
+  margin-right: 2px;
+  padding: 4px 9px 4px 4px;
+  border: 1px solid rgba(191, 223, 208, 0.9);
+  border-radius: 999px;
+  color: #285d49;
+  background: rgba(247, 253, 249, 0.9);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.header-profile span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-profile:hover {
+  border-color: #83c7aa;
+  background: #eefaf3;
+}
+
+.mobile-profile-btn {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
 }
 
 

@@ -48,6 +48,11 @@ AUDIT_ACTIONS = {
     "register_enterprise": "注册企业账号",
     "join_store": "绑定门店",
     "join_supplier": "绑定供货网络",
+    "bind_enterprise": "账号绑定企业",
+    "assign_enterprise": "指挥台分配企业身份",
+    "request_unbind": "申请解绑",
+    "update_profile": "更新个人资料",
+    "update_contact": "更新联系资料",
     "apply_store_binding": "申请门店绑定",
     "approve_store_binding": "同意门店绑定",
     "reject_store_binding": "拒绝门店绑定",
@@ -116,6 +121,11 @@ class SupplySupplier(db.Model):
     contact_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
     address: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # 供货商联系资料：网络 ID、绑定门店关系由邀请码/指挥台维护。
+    service_hours: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    supply_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    unbind_requested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    unbind_reason: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
@@ -146,6 +156,10 @@ class SupplySupplier(db.Model):
             "contact_name": self.contact_name,
             "phone": self.phone,
             "address": self.address,
+            "service_hours": self.service_hours or "",
+            "supply_note": self.supply_note or "",
+            "unbind_requested_at": _iso(self.unbind_requested_at),
+            "unbind_reason": self.unbind_reason or "",
             "status": self.status,
             "bound_store_count": len(bound),
             "bound_stores": [store.to_public() for store in bound],
@@ -337,6 +351,12 @@ class Store(db.Model):
     manager: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    # 门店联系资料：名称、编码和绑定网络由邀请码/指挥台维护，不允许前端直接改。
+    display_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    business_hours: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    receiving_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    unbind_requested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    unbind_reason: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     supplier_id: Mapped[int | None] = mapped_column(
         ForeignKey("supply_suppliers.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -361,6 +381,11 @@ class Store(db.Model):
             "address": self.address,
             "manager": self.manager,
             "phone": self.phone,
+            "display_note": self.display_note or "",
+            "business_hours": self.business_hours or "",
+            "receiving_note": self.receiving_note or "",
+            "unbind_requested_at": _iso(self.unbind_requested_at),
+            "unbind_reason": self.unbind_reason or "",
             "status": self.status,
             "supplier_id": self.supplier_id,
             "supplier_name": supplier.name if supplier else "",

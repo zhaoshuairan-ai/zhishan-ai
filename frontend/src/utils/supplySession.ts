@@ -1,5 +1,5 @@
 import type { SupplyLoginResult, SupplyRole } from '@/api/types'
-import { setSupplySession } from '@/api/client'
+import { clearSupplySession, setSupplySession } from '@/api/client'
 import { supplyApi } from '@/api'
 import { useSupplyPortalStore } from '@/stores/supplyPortal'
 
@@ -8,6 +8,8 @@ import { useSupplyPortalStore } from '@/stores/supplyPortal'
  * C 端家庭账号（张三家庭）始终保持自己的会话与数据。
  */
 export function persistSupplySession(result: SupplyLoginResult): void {
+  // 企业登录也属于“切换账号”：先清旧企业 Token/演示角色/门店缓存，再写新身份。
+  clearSupplySession()
   setSupplySession(result.token, result.expires_at)
   const portal = useSupplyPortalStore()
   portal.clearSession()
