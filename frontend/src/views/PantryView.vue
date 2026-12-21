@@ -2393,7 +2393,11 @@ async function askAssistant(meal: RecipeMeal) {
   aiChefRef.value.startContext(context as unknown as Record<string, unknown>)
 }
 
-function fillShoppingRows(labels: string[], source: { id: number; name: string } | null = null) {
+function fillShoppingRows(
+  labels: string[],
+  source: { id: number; name: string } | null = null,
+  openDialog = true,
+) {
   const seen = new Set<string>()
   shoppingFreshRows.value = []
   shoppingStaples.value = []
@@ -2425,7 +2429,18 @@ function fillShoppingRows(labels: string[], source: { id: number; name: string }
       })
     }
   }
-  shoppingOpen.value = true
+  if (openDialog) shoppingOpen.value = true
+}
+
+/** 汇总当前方案、菜谱库加入项与每餐 missing，生成采购清单数据。 */
+function collectShoppingLabels(): string[] {
+  const labels = [...(plan.value?.shopping_list || []), ...shoppingExtras.value]
+  for (const meal of plan.value?.meals || []) {
+    for (const item of meal.missing || []) {
+      labels.push(`${item.name} ${item.amount}（${meal.name}）`)
+    }
+  }
+  return labels
 }
 
 /** 底部「一键生成购物清单」：有方案/收藏缺料时汇总全部缺料，否则提示先配餐。 */
@@ -2441,13 +2456,7 @@ function oneClickShopping() {
 }
 
 function openShoppingList() {
-  const labels = [...(plan.value?.shopping_list || []), ...shoppingExtras.value]
-  for (const meal of plan.value?.meals || []) {
-    for (const item of meal.missing || []) {
-      labels.push(`${item.name} ${item.amount}（${meal.name}）`)
-    }
-  }
-  fillShoppingRows(labels)
+  fillShoppingRows(collectShoppingLabels(), null, true)
 }
 
 async function openFavoriteShopping(favoriteId: number, fallbackName = '') {
@@ -2459,36 +2468,6 @@ async function openFavoriteShopping(favoriteId: number, fallbackName = '') {
   } catch (error) {
     ElMessage.error((error as ApiError).message || '读取收藏缺料失败')
   }
-}
-
-function currentEnterpriseItems(): string[] {
-  const names = [
-    ...shoppingFreshRows.value.map((item) => item.name),
-    ...shoppingStaples.value.map((item) => item.name),
-    ...planShoppingGroups.value.fresh.map((item) => item.name),
-    ...planShoppingGroups.value.staples,
-  ]
-    .map((name) => baseShoppingName(String(name || '').trim()) || String(name || '').trim())
-    .filter((name) => name && !isWaterName(name))
-  return [...new Set(names)].slice(0, 12)
-}
-
-/** 购物清单 / 缺料提醒 → 企业版门店要货，带入当前缺料与默认门店。 */
-function goEnterpriseSupply() {
-  const items = currentEnterpriseItems()
-  const from = route.fullPath || '/'
-  try {
-    sessionStorage.setItem('fsai_supply_return', from)
-  } catch {
-    /* ignore */
-  }
-  const query: Record<string, string> = {
-    view: 'store',
-    store: '1',
-    from,
-  }
-  if (items.length) query.items = items.join(',')
-  void router.push({ name: 'supply', query })
 }
 
 function addStaplesToCart() {
@@ -2519,6 +2498,135 @@ function shoppingShareText(): string {
   const fresh = selectedFresh.value.map((item) => `${item.sku}（菜谱用量：${item.recipeAmount}）`)
   const staples = selectedStaples.value.map((item) => `${item.name} ${currentSpec(item).label}`)
   return `【生鲜】${fresh.join('、') || '暂无'}\n【调料】${staples.join('、') || '暂无'}`
+}
+
+/** 抽屉里的家庭采购清单纯文本：不依赖采购弹窗的选中状态，随时可复制/导出/打印。 */
+function shoppingListPlainText(): string {
+  const groups = planShoppingGroups.value
+  const lines = [
+    '【智膳AI · 家庭采购清单】',
+    `生成时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
+    '',
+    `一、生鲜补购（${groups.fresh.length} 项）`,
+  ]
+  if (groups.fresh.length) {
+    groups.fresh.forEach((item, index) => {
+      lines.push(`${index + 1}. ${item.name}${item.amount ? `  ${item.amount}` : ''}`)
+    })
+  } else {
+    lines.push('✅ 生鲜已备齐')
+  }
+  lines.push('', `二、常备调料（${groups.staples.length} 项）`)
+  if (groups.staples.length) {
+    groups.staples.forEach((item, index) => lines.push(`${index + 1}. ${item}`))
+  } else {
+    lines.push('暂无调料缺口')
+  }
+  lines.push('', '说明：清单来自当前食谱的缺料汇总，采购后可在「选规格采购」里勾选结算。')
+  return lines.join('\n')
+}
+
+function shoppingListFileName(): string {
+  const now = new Date()
+  const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+  return `智膳家庭采购清单_${date}.txt`
+}
+
+function escapeShoppingHtml(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+async function generateShoppingList() {
+  const groups = planShoppingGroups.value
+  if (!groups.fresh.length && !groups.staples.length) {
+    ElMessage.info('当前没有需要补购的食材，生鲜已备齐')
+    return
+  }
+  // 生成规格明细，后续「选规格采购」可直接复用，不会丢失当前方案。
+  fillShoppingRows(collectShoppingLabels(), null, false)
+  ElMessage.success(`采购清单已生成：生鲜 ${groups.fresh.length} 项 · 调料 ${groups.staples.length} 项`)
+}
+
+async function copyShoppingList() {
+  try {
+    await writeClipboard(shoppingListPlainText())
+    ElMessage.success('采购清单已复制，可发给家人')
+  } catch {
+    ElMessage.error('复制失败，请稍后重试')
+  }
+}
+
+function exportShoppingList() {
+  const groups = planShoppingGroups.value
+  if (!groups.fresh.length && !groups.staples.length) {
+    ElMessage.info('当前没有需要补购的食材')
+    return
+  }
+  const blob = new Blob([`\ufeff${shoppingListPlainText()}`], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = shoppingListFileName()
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+  ElMessage.success('采购清单已导出为 TXT')
+}
+
+function printShoppingList() {
+  const groups = planShoppingGroups.value
+  if (!groups.fresh.length && !groups.staples.length) {
+    ElMessage.info('当前没有需要补购的食材')
+    return
+  }
+  const freshRows = groups.fresh.length
+    ? groups.fresh.map((item) => `<li><span>${escapeShoppingHtml(item.name)}</span><b>${escapeShoppingHtml(item.amount || '')}</b></li>`).join('')
+    : '<li class="ready">✅ 生鲜已备齐</li>'
+  const stapleRows = groups.staples.length
+    ? groups.staples.map((item) => `<li><span>${escapeShoppingHtml(item)}</span><b>常备</b></li>`).join('')
+    : '<li class="ready">暂无调料缺口</li>'
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />
+  <title>智膳家庭采购清单</title>
+  <style>
+    @page { margin: 16mm; }
+    body { margin: 0; color: #304b3d; font-family: "Microsoft YaHei", "PingFang SC", sans-serif; background: #fffdf7; }
+    h1 { margin: 0 0 6px; font-size: 24px; color: #1d5a44; }
+    .meta { margin: 0 0 20px; color: #8a7a60; font-size: 12px; }
+    section { margin-bottom: 18px; padding: 16px 18px; border: 1px solid #e6dcc8; border-radius: 14px; background: #fffaf0; }
+    h2 { margin: 0 0 10px; font-size: 15px; color: #2a6b50; }
+    ul { margin: 0; padding: 0; list-style: none; }
+    li { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px dashed #eee3d2; font-size: 13px; }
+    li:last-child { border-bottom: 0; }
+    b { color: #8a6a3d; font-weight: 600; }
+    li.ready { justify-content: flex-start; color: #2d8460; font-weight: 700; }
+    .tip { margin-top: 18px; color: #9a8b74; font-size: 11px; line-height: 1.7; }
+  </style></head><body>
+  <h1>智膳AI · 家庭采购清单</h1>
+  <p class="meta">${escapeShoppingHtml(new Date().toLocaleString('zh-CN', { hour12: false }))}</p>
+  <section><h2>生鲜补购（${groups.fresh.length} 项）</h2><ul>${freshRows}</ul></section>
+  <section><h2>常备调料（${groups.staples.length} 项）</h2><ul>${stapleRows}</ul></section>
+  <p class="tip">清单来自当前食谱的缺料汇总。采购完成后可在 3D 厨房「选规格采购」中勾选结算。</p>
+  </body></html>`
+  const win = window.open('', '_blank', 'width=820,height=900')
+  if (!win) {
+    ElMessage.warning('浏览器拦截了打印窗口，请允许弹窗后再试')
+    return
+  }
+  try {
+    win.opener = null
+  } catch {
+    /* ignore */
+  }
+  win.document.open()
+  win.document.write(html)
+  win.document.close()
+  win.focus()
+  window.setTimeout(() => win.print(), 350)
 }
 
 function saveShoppingList() {
@@ -4536,11 +4644,7 @@ onUnmounted(() => {
                   <p class="shopping-sub">按类别汇总，一眼看清还差什么。</p>
                 </div>
                 <div class="shopping-head-actions">
-                  <el-button class="enterprise-supply-entry" type="primary" plain size="small" @click="goEnterpriseSupply">
-                    <el-icon><OfficeBuilding /></el-icon>
-                    去企业版协同要货
-                  </el-button>
-                  <el-button type="success" size="small" @click="openShoppingList">🛒 一键生成购物清单</el-button>
+                  <el-button type="success" size="small" @click="oneClickShopping">🛒 生成采购清单</el-button>
                 </div>
               </div>
               <el-collapse v-model="shoppingCollapse" class="shopping-collapse">
@@ -4593,53 +4697,117 @@ onUnmounted(() => {
           </div>
 
           <div v-else-if="activeTab === 'shopping'" class="drawer-pane pane-shopping">
-            <div class="pane-heading">
-              <div>
-                <strong>购物清单</strong>
-                <span>自动汇总当前食谱与菜谱库加入的缺料</span>
-              </div>
-              <button type="button" class="pane-action primary" :disabled="!plan && !shoppingExtras.length" @click="openShoppingList">🛒 完整清单</button>
-            </div>
-            <template v-if="plan || shoppingExtras.length">
-              <div class="shopping-tab-card">
-                <div class="shopping-tab-head">
-                  <strong>生鲜补购</strong>
-                  <span>{{ planShoppingGroups.fresh.length }} 项</span>
+            <div class="shop-pane-scroll">
+              <div class="pane-heading shop-pane-heading">
+                <div>
+                  <strong>家庭采购清单</strong>
+                  <span>当前食谱缺料 · 生鲜与常备调料分开整理</span>
                 </div>
-                <div v-if="planShoppingGroups.fresh.length" class="shopping-pill-list">
-                  <span v-for="item in planShoppingGroups.fresh" :key="item.name" class="shopping-pill">
-                    {{ item.name }} <small>{{ item.amount }}</small>
-                  </span>
-                </div>
-                <p v-else class="hint">生鲜已经备齐，无需额外补购。</p>
-              </div>
-              <div class="shopping-tab-card">
-                <div class="shopping-tab-head">
-                  <strong>常备调料</strong>
-                  <span>{{ planShoppingGroups.staples.length }} 项</span>
-                </div>
-                <div v-if="planShoppingGroups.staples.length" class="shopping-pill-list">
-                  <span v-for="item in planShoppingGroups.staples" :key="item" class="shopping-pill">
-                    {{ item }}
-                  </span>
-                </div>
-                <p v-else class="hint">暂无调料缺口。</p>
-              </div>
-              <div class="shopping-tab-actions">
-                <button type="button" class="primary" @click="openShoppingList">打开采购清单并选规格 →</button>
-                <button type="button" class="enterprise-action" @click="goEnterpriseSupply">
-                  <el-icon><OfficeBuilding /></el-icon>
-                  去企业版协同要货
+                <button
+                  type="button"
+                  class="pane-action"
+                  :disabled="!plan && !shoppingExtras.length"
+                  @click="openShoppingList"
+                >
+                  选规格采购
                 </button>
-                <button type="button" @click="openDrawer('plan')">返回食谱规划</button>
               </div>
-              <p class="shop-hint">清单会随食谱替换实时更新；支持生鲜规格、调料加购与分享采购清单。</p>
-            </template>
-            <div v-else class="pane-empty">
-              <span>🛒</span>
-              <p>还没有食谱方案，先去「食谱规划」生成一份，再回来查看自动汇总的购物清单。</p>
-              <button type="button" class="pane-action primary" @click="openDrawer('plan')">去生成食谱</button>
+
+              <template v-if="plan || shoppingExtras.length">
+                <section class="shopping-tab-card shop-fresh-card">
+                  <div class="shopping-tab-head">
+                    <div>
+                      <strong>🥬 生鲜补购</strong>
+                      <small>缺料清单 · 按电商售卖单位展示</small>
+                    </div>
+                    <span class="shop-count">{{ planShoppingGroups.fresh.length }} 项</span>
+                  </div>
+                  <ul v-if="planShoppingGroups.fresh.length" class="shop-item-list">
+                    <li v-for="item in planShoppingGroups.fresh" :key="item.name">
+                      <span class="shop-item-name">{{ item.name }}</span>
+                      <span class="shop-item-amount">{{ item.amount || '适量' }}</span>
+                    </li>
+                  </ul>
+                  <div v-else class="shop-empty-state is-ready">
+                    <span class="shop-empty-icon" aria-hidden="true">✅</span>
+                    <strong>生鲜已备齐</strong>
+                    <small>今天不用再买生鲜，直接开火即可。</small>
+                  </div>
+                </section>
+
+                <section class="shopping-tab-card shop-staples-card">
+                  <div class="shopping-tab-head">
+                    <div>
+                      <strong>🧂 常备调料</strong>
+                      <small>家里有的可跳过，缺什么补什么</small>
+                    </div>
+                    <span class="shop-count">{{ planShoppingGroups.staples.length }} 项</span>
+                  </div>
+                  <ul v-if="planShoppingGroups.staples.length" class="shop-item-list is-staples">
+                    <li v-for="item in planShoppingGroups.staples" :key="item">
+                      <span class="shop-item-name">{{ item }}</span>
+                      <span class="shop-item-amount">常备</span>
+                    </li>
+                  </ul>
+                  <div v-else class="shop-empty-state">
+                    <span class="shop-empty-icon" aria-hidden="true">🧂</span>
+                    <strong>暂无常备调料缺口</strong>
+                    <small>家里的调料够用，无需补货。</small>
+                  </div>
+                </section>
+
+                <p class="shop-hint">
+                  清单会随食谱替换实时更新；复制、导出或打印后可交给家人按单采购。
+                </p>
+              </template>
+
+              <div v-else class="pane-empty shop-empty-plan">
+                <span>🛒</span>
+                <p>还没有食谱方案，先去「食谱规划」生成一份，再回来查看自动汇总的采购清单。</p>
+                <button type="button" class="pane-action primary" @click="openDrawer('plan')">去生成食谱</button>
+              </div>
             </div>
+
+            <footer class="shop-pane-footer">
+              <div class="shop-footer-main">
+                <button
+                  type="button"
+                  class="shop-footer-btn primary"
+                  :disabled="!plan && !shoppingExtras.length"
+                  @click="generateShoppingList"
+                >
+                  生成采购清单
+                </button>
+                <button
+                  type="button"
+                  class="shop-footer-btn"
+                  :disabled="!plan && !shoppingExtras.length"
+                  @click="copyShoppingList"
+                >
+                  复制
+                </button>
+                <button
+                  type="button"
+                  class="shop-footer-btn"
+                  :disabled="!plan && !shoppingExtras.length"
+                  @click="exportShoppingList"
+                >
+                  导出
+                </button>
+                <button
+                  type="button"
+                  class="shop-footer-btn"
+                  :disabled="!plan && !shoppingExtras.length"
+                  @click="printShoppingList"
+                >
+                  打印
+                </button>
+              </div>
+              <div class="shop-footer-links">
+                <button type="button" class="shop-text-btn" @click="openDrawer('plan')">← 返回食谱规划</button>
+                <button type="button" class="shop-text-btn" @click="openRecipeBook()">📖 3D菜谱</button>
+              </div>
+            </footer>
           </div>
 
           <div v-else-if="activeTab === 'favorites'" class="drawer-pane pane-favorites">
@@ -4844,7 +5012,7 @@ onUnmounted(() => {
 
     <PantrySmartImport ref="smartImport" @imported="load" />
 
-    <el-dialog v-model="shoppingOpen" width="min(96vw, 920px)">
+    <el-dialog v-model="shoppingOpen" class="shopping-dialog" width="min(96vw, 920px)">
       <template #header>
         <div class="shopping-dialog-title">
           购物清单
@@ -4856,10 +5024,7 @@ onUnmounted(() => {
       <div class="shopping-toolbar">
         <p class="hint">生鲜按电商实际售卖单位展示，括号内保留菜谱用量；调料请按家里实际情况勾选补货。</p>
         <div class="shopping-toolbar-actions">
-          <el-button class="enterprise-supply-btn" type="success" plain size="small" @click="goEnterpriseSupply">
-            <el-icon><OfficeBuilding /></el-icon>
-            去企业版协同要货
-          </el-button>
+          <el-button text size="small" @click="copyShoppingList">复制清单</el-button>
           <el-button text size="small" @click="saveShoppingList">💾 保存清单</el-button>
           <el-button text size="small" @click="shareShoppingList">分享给家人</el-button>
         </div>
@@ -4887,7 +5052,7 @@ onUnmounted(() => {
               <span class="product-price">{{ formatPrice(rowPrice(row)) }}</span>
             </div>
           </div>
-          <p v-else class="hint">本次没有需要即时配送的生鲜。</p>
+          <p v-else class="hint">✅ 生鲜已备齐，本次无需即时配送。</p>
           <p class="hint">已选 {{ selectedShoppingCount }} / {{ shoppingFreshRows.length }} 项生鲜。</p>
         </section>
 
@@ -7981,45 +8146,52 @@ onUnmounted(() => {
   gap: 7px;
 }
 
-.shopping-head .enterprise-supply-entry {
-  border: 1px solid #8fc9ae !important;
-  background: #f7fdf9 !important;
-  color: #17664d !important;
-  font-weight: 650;
+:global(.shopping-dialog) {
+  border: 1px solid rgba(190, 162, 119, 0.28) !important;
+  border-radius: 22px !important;
+  background:
+    radial-gradient(circle at 96% 0%, rgba(255, 244, 214, 0.72), transparent 34%),
+    linear-gradient(155deg, #fffdf6, #f7efdf 58%, #f2f8ee) !important;
+  box-shadow: 0 28px 80px rgba(49, 39, 24, 0.28) !important;
 }
 
-.shopping-head .enterprise-supply-entry:hover {
-  background: #e9f8ef !important;
+:global(.shopping-dialog .el-dialog__header) {
+  padding: 18px 20px 10px;
+  margin: 0;
 }
 
-.shopping-toolbar-actions .enterprise-supply-btn {
-  margin-right: 6px;
-  border-color: #b7dcc7;
-  background: #f5fcf7;
-  color: #17664d;
+:global(.shopping-dialog .el-dialog__body) {
+  max-height: calc(100vh - 230px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 20px 14px;
 }
 
-.shopping-tab-actions button.enterprise-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-color: #b8dac7;
-  background: #f6fcf8;
-  color: #17664d;
-  font-weight: 650;
+:global(.shopping-dialog .el-dialog__footer) {
+  padding: 10px 20px 16px;
+  border-top: 1px solid rgba(190, 162, 119, 0.22);
+  background: rgba(255, 251, 242, 0.78);
 }
 
 .shopping-columns {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  align-items: start;
   gap: 14px;
 }
 
 .shopping-column {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px;
   min-width: 0;
+  padding: 13px;
+  border: 1px solid rgba(190, 162, 119, 0.26);
+  border-radius: 16px;
+  background: linear-gradient(155deg, rgba(255, 253, 247, 0.94), rgba(249, 242, 228, 0.9));
+  box-shadow: 0 8px 22px rgba(92, 69, 35, 0.05);
+}
+
+.shopping-column.shopping-staples {
+  border-color: rgba(202, 168, 112, 0.28);
+  background: linear-gradient(155deg, rgba(255, 252, 242, 0.96), rgba(247, 239, 221, 0.92));
 }
 
 .shopping-column-head {
@@ -10282,18 +10454,32 @@ onUnmounted(() => {
   align-items: stretch;
   gap: 7px;
   min-width: 0;
-  overflow: visible;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(214, 234, 220, 0.34) transparent;
 }
 
 .stage-meal-strip::-webkit-scrollbar {
-  display: none;
+  height: 4px;
+}
+
+.stage-meal-strip::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(214, 234, 220, 0.34);
+}
+
+.stage-meal-strip::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .stage-meal-card {
   display: flex;
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 46px;
+  flex: 1 0 118px;
+  min-width: 118px;
+  min-height: 52px;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
@@ -10425,6 +10611,11 @@ onUnmounted(() => {
   gap: 8px 10px;
   min-width: 0;
   max-width: 100%;
+  scrollbar-width: none;
+}
+
+.stage-footer-actions::-webkit-scrollbar {
+  display: none;
 }
 
 .stage-footer-actions button {
@@ -10447,7 +10638,11 @@ onUnmounted(() => {
 
 .kitchen-page.drawer-open .stage-footer-actions {
   flex-wrap: nowrap;
+  justify-content: flex-start;
   gap: 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
 }
 
 .kitchen-page.drawer-open .stage-footer-actions button {
@@ -10598,7 +10793,8 @@ onUnmounted(() => {
   scrollbar-color: #c4d6ca #edf4ef;
 }
 
-.kitchen-drawer-body.is-ai {
+.kitchen-drawer-body.is-ai,
+.kitchen-drawer-body.is-shopping {
   padding: 0;
   overflow: hidden;
 }
@@ -10712,11 +10908,81 @@ onUnmounted(() => {
   gap: 12px;
 }
 
-.drawer-pane.pane-favorites :deep(.favorite-card) {
+.drawer-pane.pane-favorites :deep(.favorite-card),
+.drawer-pane.pane-favorites :deep(.favorites-hero) {
   width: 100%;
   min-height: 0;
   padding: 15px;
+  border: 1px solid rgba(190, 162, 119, 0.28) !important;
   border-radius: 16px;
+  background:
+    radial-gradient(circle at 96% 0%, rgba(255, 245, 218, 0.58), transparent 34%),
+    linear-gradient(155deg, rgba(255, 253, 246, 0.94), rgba(249, 242, 226, 0.9)) !important;
+  box-shadow: 0 10px 26px rgba(92, 69, 35, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.86) !important;
+}
+
+.drawer-pane.pane-favorites :deep(.favorite-card *) {
+  border-color: rgba(190, 162, 119, 0.22);
+}
+
+/* 四个抽屉页签统一暖奶油 / 浅玻璃拟态，避免库存表回到冷白后台风。 */
+.drawer-pane .card,
+.drawer-pane .table-card,
+.drawer-pane .plan-controls,
+.drawer-pane .history-card,
+.drawer-pane .empty-plan {
+  border-color: rgba(190, 162, 119, 0.28) !important;
+  background:
+    radial-gradient(circle at 96% 0%, rgba(255, 245, 218, 0.58), transparent 34%),
+    linear-gradient(155deg, rgba(255, 253, 246, 0.94), rgba(249, 242, 226, 0.9)) !important;
+  box-shadow: 0 10px 28px rgba(92, 69, 35, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.86) !important;
+}
+
+.drawer-pane .toolbar {
+  padding: 9px;
+  border: 1px solid rgba(190, 162, 119, 0.2);
+  border-radius: 14px;
+  background: rgba(255, 252, 244, 0.62);
+}
+
+.drawer-pane :deep(.el-input__wrapper),
+.drawer-pane :deep(.el-select__wrapper) {
+  background: rgba(255, 253, 247, 0.94);
+  box-shadow: 0 0 0 1px rgba(190, 162, 119, 0.26) inset;
+}
+
+.drawer-pane :deep(.el-input__inner),
+.drawer-pane :deep(.el-select__placeholder) {
+  color: #5f543f;
+}
+
+.drawer-pane :deep(.el-table) {
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: rgba(255, 253, 247, 0.68);
+  --el-table-header-bg-color: rgba(245, 235, 214, 0.8);
+  --el-table-header-text-color: #756044;
+  --el-table-text-color: #4b5c49;
+  --el-table-border-color: rgba(190, 162, 119, 0.2);
+  --el-table-row-hover-bg-color: rgba(252, 246, 231, 0.96);
+  background: transparent !important;
+}
+
+.drawer-pane :deep(.el-table th.el-table__cell) {
+  background: rgba(245, 235, 214, 0.8) !important;
+  font-weight: 700;
+}
+
+.drawer-pane :deep(.el-table tr),
+.drawer-pane :deep(.el-table td.el-table__cell) {
+  background: transparent;
+}
+
+.drawer-pane :deep(.el-table__inner-wrapper::before) {
+  background-color: rgba(190, 162, 119, 0.2);
+}
+
+.drawer-pane :deep(.el-table__empty-block) {
+  background: rgba(255, 252, 244, 0.7);
 }
 
 .drawer-pane.pane-plan .plan-controls {
@@ -10905,85 +11171,261 @@ onUnmounted(() => {
   cursor: wait;
 }
 
-/* 购物清单页签 */
+/* 购物清单页签：抽屉内独立滚动，底部操作区不遮挡清单 */
+.drawer-pane.pane-shopping {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+}
+
+.shop-pane-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 14px 18px;
+  scrollbar-width: thin;
+  scrollbar-color: #c8b492 rgba(247, 239, 222, 0.7);
+}
+
+.shop-pane-scroll::-webkit-scrollbar {
+  width: 7px;
+}
+
+.shop-pane-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(176, 146, 98, 0.38);
+}
+
+.shop-pane-scroll::-webkit-scrollbar-track {
+  background: rgba(247, 239, 222, 0.6);
+}
+
+.shop-pane-heading {
+  align-items: center;
+}
+
+.shop-pane-heading .pane-action {
+  border-color: rgba(176, 146, 98, 0.34);
+  background: rgba(255, 252, 244, 0.86);
+  color: #6e542f;
+}
+
 .shopping-tab-card {
   margin-bottom: 11px;
   padding: 14px;
-  border: 1px solid #e2eee7;
-  border-radius: 16px;
-  background: #fff;
-  box-shadow: 0 8px 22px rgba(39, 83, 64, 0.05);
+  border: 1px solid rgba(190, 162, 119, 0.26);
+  border-radius: 18px;
+  background: linear-gradient(155deg, rgba(255, 253, 246, 0.95), rgba(249, 242, 227, 0.9));
+  box-shadow: 0 10px 26px rgba(94, 72, 38, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.shopping-tab-card.shop-staples-card {
+  background: linear-gradient(155deg, rgba(255, 252, 242, 0.95), rgba(246, 239, 220, 0.92));
+  border-color: rgba(199, 166, 111, 0.3);
 }
 
 .shopping-tab-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 11px;
+}
+
+.shopping-tab-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 
 .shopping-tab-head strong {
-  color: #264839;
+  color: #3e4f39;
   font-size: 13.5px;
+  letter-spacing: 0.01em;
 }
 
-.shopping-tab-head span {
-  color: #7f9688;
-  font-size: 11px;
-}
-
-.shopping-pill-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-
-.shopping-pill {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  padding: 6px 9px;
-  border-radius: 999px;
-  color: #2d5f4b;
-  font-size: 12px;
-  background: #eef9f2;
-}
-
-.shopping-pill small {
-  color: #839a8b;
+.shopping-tab-head small {
+  color: #8f8168;
   font-size: 10.5px;
+  line-height: 1.45;
 }
 
-.shopping-tab-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 14px;
-}
-
-.shopping-tab-actions button {
-  padding: 8px 12px;
-  border: 1px solid #cfe4d8;
+.shop-count {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border: 1px solid rgba(178, 148, 98, 0.22);
   border-radius: 999px;
-  color: #2b624e;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  background: #fff;
+  color: #8a6a3a;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(255, 250, 238, 0.9);
 }
 
-.shopping-tab-actions button.primary {
-  color: #fffef8;
-  border-color: transparent;
-  background: linear-gradient(135deg, #2f927c, #176c63);
+.shop-item-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shop-item-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid rgba(203, 181, 145, 0.2);
+  border-radius: 11px;
+  background: rgba(255, 253, 247, 0.78);
+}
+
+.shop-item-list.is-staples li {
+  background: rgba(255, 251, 241, 0.82);
+}
+
+.shop-item-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #40543c;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.shop-item-amount {
+  flex: 0 0 auto;
+  color: #9a7b4d;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.shop-item-list.is-staples .shop-item-amount {
+  color: #a08c6b;
+}
+
+.shop-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 108px;
+  padding: 18px 12px;
+  border: 1px dashed rgba(186, 157, 111, 0.38);
+  border-radius: 14px;
+  text-align: center;
+  background: rgba(255, 252, 244, 0.62);
+}
+
+.shop-empty-state.is-ready {
+  border-color: rgba(106, 160, 122, 0.42);
+  background: linear-gradient(155deg, rgba(246, 253, 240, 0.9), rgba(237, 249, 232, 0.78));
+}
+
+.shop-empty-icon {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.shop-empty-state strong {
+  color: #476347;
+  font-size: 13px;
+}
+
+.shop-empty-state.is-ready strong {
+  color: #2f7a50;
+}
+
+.shop-empty-state small {
+  color: #948a76;
+  font-size: 10.5px;
+  line-height: 1.5;
 }
 
 .shop-hint {
-  margin: 10px 2px 0;
-  color: #8a9d91;
-  font-size: 11px;
-  line-height: 1.6;
+  margin: 12px 2px 2px;
+  color: #948a76;
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.shop-empty-plan {
+  min-height: 260px;
+}
+
+.shop-pane-footer {
+  flex: 0 0 auto;
+  z-index: 2;
+  padding: 10px 14px 12px;
+  border-top: 1px solid rgba(178, 150, 106, 0.24);
+  background: linear-gradient(180deg, rgba(255, 252, 244, 0.9), rgba(246, 238, 221, 0.97));
+  box-shadow: 0 -10px 24px rgba(93, 70, 36, 0.06);
+}
+
+.shop-footer-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.shop-footer-btn {
+  flex: 1 1 88px;
+  min-height: 34px;
+  padding: 7px 10px;
+  border: 1px solid rgba(176, 146, 98, 0.34);
+  border-radius: 11px;
+  color: #6b532f;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  background: rgba(255, 252, 244, 0.88);
+  transition: background 0.18s ease, transform 0.18s ease;
+}
+
+.shop-footer-btn:hover:not(:disabled) {
+  background: rgba(255, 248, 232, 0.98);
+  transform: translateY(-1px);
+}
+
+.shop-footer-btn.primary {
+  color: #fffdf6;
+  border-color: transparent;
+  background: linear-gradient(135deg, #3f9273, #226b58);
+  box-shadow: 0 7px 16px rgba(36, 105, 83, 0.18);
+}
+
+.shop-footer-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.shop-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px 10px;
+  margin-top: 8px;
+}
+
+.shop-text-btn {
+  padding: 3px 1px;
+  border: 0;
+  color: #776143;
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  background: transparent;
+}
+
+.shop-text-btn:hover {
+  color: #2f7658;
 }
 
 /* 收起抽屉后的展开按钮 */
@@ -11049,16 +11491,18 @@ onUnmounted(() => {
   to { transform: rotate(360deg); }
 }
 
-/* 抽屉内统一为奶油白 / 浅薄荷玻璃拟态 */
+/* 抽屉内统一为暖奶油 / 浅玻璃拟态，库存表也不再是冷白后台样式。 */
 .kitchen-drawer .card:not(.chat),
 .kitchen-drawer .table-card,
 .kitchen-drawer .shopping-tab-card,
 .kitchen-drawer .drawer-reminder-card,
 .kitchen-drawer .meal-card {
-  border: 1px solid rgba(255, 255, 255, 0.76);
+  border: 1px solid rgba(190, 162, 119, 0.28);
   border-radius: 18px;
-  background: linear-gradient(150deg, rgba(255, 253, 246, 0.82), rgba(239, 251, 244, 0.76));
-  box-shadow: 0 10px 26px rgba(49, 94, 73, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  background:
+    radial-gradient(circle at 96% 0%, rgba(255, 245, 218, 0.58), transparent 34%),
+    linear-gradient(155deg, rgba(255, 253, 246, 0.94), rgba(249, 242, 226, 0.9));
+  box-shadow: 0 10px 26px rgba(92, 69, 35, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.86);
   backdrop-filter: blur(12px);
 }
 
@@ -11069,16 +11513,16 @@ onUnmounted(() => {
 
 .kitchen-drawer :deep(.el-table) {
   --el-table-bg-color: transparent;
-  --el-table-tr-bg-color: transparent;
-  --el-table-header-bg-color: rgba(224, 244, 233, 0.68);
-  --el-table-row-hover-bg-color: rgba(214, 242, 227, 0.42);
-  --el-table-border-color: rgba(121, 160, 138, 0.18);
-  --el-table-text-color: #365445;
-  --el-table-header-text-color: #486a59;
+  --el-table-tr-bg-color: rgba(255, 253, 247, 0.62);
+  --el-table-header-bg-color: rgba(245, 235, 214, 0.82);
+  --el-table-row-hover-bg-color: rgba(252, 246, 231, 0.96);
+  --el-table-border-color: rgba(190, 162, 119, 0.2);
+  --el-table-text-color: #4b5c49;
+  --el-table-header-text-color: #756044;
   overflow: hidden;
   border-radius: 13px;
   background: transparent;
-  color: #365445;
+  color: #4b5c49;
 }
 
 .kitchen-drawer :deep(.el-table::before) {
@@ -11086,8 +11530,8 @@ onUnmounted(() => {
 }
 
 .kitchen-drawer :deep(.el-table th.el-table__cell) {
-  background: rgba(224, 244, 233, 0.66);
-  color: #486a59;
+  background: rgba(245, 235, 214, 0.82);
+  color: #756044;
   font-weight: 700;
 }
 
@@ -11096,7 +11540,7 @@ onUnmounted(() => {
 }
 
 .kitchen-drawer :deep(.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell) {
-  background: rgba(244, 252, 247, 0.5);
+  background: rgba(252, 247, 236, 0.6);
 }
 
 /* 库存表：压缩为「食材 / 数量 / 日期 / 状态 / 操作」五列，固定操作列不压住日期。 */

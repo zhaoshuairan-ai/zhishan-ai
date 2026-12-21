@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import { useAuthStore } from '@/stores/auth'
 import {
   useWeatherStore,
   WEATHER_CITIES,
@@ -15,6 +16,7 @@ const emit = defineEmits<{
 }>()
 
 const store = useWeatherStore()
+const auth = useAuthStore()
 const { current, loading, locating, snapshotsLoading } = storeToRefs(store)
 
 const rootRef = ref<HTMLElement | null>(null)
@@ -107,9 +109,29 @@ function toggleMenu() {
   if (open.value) void store.hydrateCityWeather()
 }
 
-function selectCity(city: WeatherCity) {
+/** 用户主动选城后写回个人资料，让健康画像/仪表盘/食谱规划继续共用同一天气城市。 */
+function syncProfileCity(name: string) {
+  const user = auth.user
+  const city = String(name || '').trim()
+  if (!user || !city || user.default_city === city) return
+  void auth
+    .updateFullProfile({
+      display_name: user.display_name || user.username,
+      real_name: user.real_name || user.display_name || user.username,
+      avatar: user.avatar || '',
+      phone: user.phone || '',
+      email: user.email || '',
+      default_city: city,
+      family_name: user.family_name || '',
+      note: user.note || '',
+    })
+    .catch(() => undefined)
+}
+
+async function selectCity(city: WeatherCity) {
   open.value = false
-  void store.selectCity(city)
+  const ok = await store.selectCity(city)
+  if (ok) syncProfileCity(city.name)
 }
 
 function locate() {

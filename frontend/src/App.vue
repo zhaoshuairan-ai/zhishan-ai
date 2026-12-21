@@ -30,6 +30,7 @@ const onWindowFocus = () => refreshSession()
 
 let lastSessionRefresh = 0
 let weatherRefreshTimer: number | undefined
+let syncedProfileCity = ''
 
 function refreshSession(force = false) {
   if (document.visibilityState !== 'visible') return
@@ -91,6 +92,19 @@ watch(
   (next) => {
     if (next?.text) ElMessage.warning(next.text)
   },
+)
+
+// 个人资料里的默认城市是健康画像/仪表盘/3D 厨房共用的天气城市来源。
+// 资料变化时强制切换全局天气，避免出现「画像写唐山、HUD 还是北京」的分叉。
+watch(
+  () => String(auth.user?.default_city || '').trim(),
+  (city) => {
+    if (!city || city === syncedProfileCity) return
+    void weatherStore.preferCityByName(city, { force: true }).then((ok) => {
+      if (ok) syncedProfileCity = city
+    })
+  },
+  { immediate: true },
 )
 
 onBeforeUnmount(() => {

@@ -444,6 +444,54 @@ export const useWeatherStore = defineStore('weather', () => {
     }
   }
 
+  /** 把健康画像/个人资料里的默认城市映射为天气城市；未知城市走高德地理编码。 */
+  async function resolveCityByName(name: string): Promise<WeatherCity | null> {
+    const normalized = normalizeCityName(name)
+    if (!normalized) return null
+    const known = WEATHER_CITIES.find((city) => city.name === normalized)
+    if (known) return known
+    if (!AMAP_KEY) return null
+    const data = await fetchJson(
+      `https://restapi.amap.com/v3/geocode/geo?key=${encodeURIComponent(AMAP_KEY)}&address=${encodeURIComponent(normalized)}`,
+    )
+    const geocode = data?.geocodes?.[0]
+    const adcode = String(geocode?.adcode || '').trim()
+    const rawCity = Array.isArray(geocode?.city) ? geocode.city[0] : geocode?.city
+    const city = normalizeCityName(rawCity || geocode?.province || geocode?.district || normalized)
+    if (!adcode || !city) return null
+    return { name: city, adcode }
+  }
+
+  /**
+   * 个人资料默认城市 → 全局天气。
+   *
+   * 这是天气与健康画像/仪表盘/食谱规划保持同城的入口：资料里的城市变化时，
+   * 主动切换全局天气，而不是让页面继续停留在 IP 定位或默认北京。
+   */
+  async function preferCityByName(
+    name: string,
+    options: { force?: boolean } = {},
+  ): Promise<boolean> {
+    const normalized = normalizeCityName(name)
+    if (!normalized) return false
+    let target: WeatherCity | null = null
+    try {
+      target = await resolveCityByName(normalized)
+    } catch {
+      target = null
+    }
+    if (!target) return false
+    if (normalizeCityName(current.value.city) === target.name) return true
+    if (!options.force && current.value.origin === 'user') return false
+    // 首次启动（尚未 ensureLoaded）只落 selection，由 store 统一发起唯一一次请求。
+    if (!initialized.value || !selection.value) {
+      const selected = setSelection(target)
+      setPending(selected, 'auto')
+      return true
+    }
+    return selectCity(target)
+  }
+
   async function resolveByAmapIp(): Promise<WeatherCity | null> {
     const data = await fetchJson(
       `https://restapi.amap.com/v3/ip?key=${encodeURIComponent(AMAP_KEY)}`,
@@ -570,6 +618,17 @@ export const useWeatherStore = defineStore('weather', () => {
 
         const resolved = await resolveByIp()
         if (requestId !== requestSeq) return
+        // 等待 IP 定位期间，个人资料默认城市可能刚写入 selection；
+        // 此时必须以资料城市为准，不能让迟到的 IP 结果把唐山覆盖回上海/北京。
+        const preferredDuringResolve = selection.value
+        if (preferredDuringResolve) {
+          setPending(preferredDuringResolve, 'auto')
+          await loadCity(preferredDuringResolve.adcode, preferredDuringResolve.name, {
+            origin: 'auto',
+            requestId,
+          })
+          return
+        }
         if (resolved) {
           const target = setSelection(resolved)
           setPending(target, 'auto')
@@ -689,6 +748,7 @@ export const useWeatherStore = defineStore('weather', () => {
     hydrateCityWeather,
     snapshotFor,
     locate,
+    preferCityByName,
     refresh,
   }
 })
