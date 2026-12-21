@@ -129,6 +129,23 @@ def _assert_portal_role(user: User, portal: str) -> None:
         )
 
 
+def _auto_portal_for_user(user: User, invite_code: str) -> str:
+    """统一登录入口：按企业账号角色自动分流；未绑定账号按邀请码/上次入口选择引导端。"""
+    if user.role == "admin":
+        return "admin"
+    if user.supply_role in ("store", "supplier"):
+        return user.supply_role
+    normalized_code = (invite_code or "").strip().upper()
+    if normalized_code.startswith("SUP-"):
+        return "supplier"
+    if normalized_code.startswith("ST-"):
+        return "store"
+    remembered = (user.enterprise_portal or "").strip().lower()
+    if remembered in ("store", "supplier"):
+        return remembered
+    return "store"
+
+
 @bp.get("/supply/auth/config")
 def supply_auth_config():
     return ok(
@@ -159,11 +176,11 @@ def supply_register():
 
 @bp.post("/supply/auth/login")
 def supply_login():
-    """三端独立登录：账号角色必须与入口一致，登录后不能切换身份。"""
+    """统一企业登录：portal=auto 时按账号角色自动进入门店端/供货商端/指挥台。"""
     payload = json_body()
     portal = str(payload.get("portal") or "").strip().lower()
-    if portal not in ("store", "supplier", "admin"):
-        raise ValidationError("请选择门店端、供货商端或指挥台入口")
+    if portal not in ("store", "supplier", "admin", "auto"):
+        raise ValidationError("请选择企业账号登录入口")
     username = str(payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
     if not username or not password:
@@ -175,6 +192,8 @@ def supply_login():
         raise ForbiddenError("该账号已被停用")
 
     invite_code = str(payload.get("invite_code") or "").strip()
+    if portal == "auto":
+        portal = _auto_portal_for_user(user, invite_code)
     _assert_portal_role(user, portal)
 
     if portal == "admin":

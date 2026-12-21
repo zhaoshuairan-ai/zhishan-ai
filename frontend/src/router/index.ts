@@ -171,7 +171,7 @@ const router = createRouter({
 
       component: () => import('@/views/SupplyLoginView.vue'),
 
-      meta: { title: '企业版独立登录', public: true, layout: 'blank' },
+      meta: { title: '企业版登录 · 智膳云供', public: true, layout: 'blank' },
 
     },
 
@@ -369,7 +369,10 @@ router.beforeEach(async (to) => {
 
   const admin = useAdminStore()
 
-
+  // 兼容旧链接：/login?portal=enterprise 直接分流到统一企业登录页。
+  if (to.name === 'login' && String(to.query.portal || '') === 'enterprise') {
+    return { name: 'supply-login' }
+  }
 
   if (to.meta.admin) {
 

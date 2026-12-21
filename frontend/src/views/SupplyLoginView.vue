@@ -6,8 +6,9 @@ import {
   ArrowRight,
   Back,
   CircleCheck,
+  Connection,
   DataAnalysis,
-  Key,
+  InfoFilled,
   Loading,
   Lock,
   Shop,
@@ -16,79 +17,66 @@ import {
   Warning,
 } from '@element-plus/icons-vue'
 import { supplyApi } from '@/api'
-import SupplyAccessPanel from '@/components/SupplyAccessPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { persistSupplySession } from '@/utils/supplySession'
+import type { SupplyLoginResult, SupplyRole } from '@/api/types'
 
-type Portal = 'store' | 'supplier' | 'admin'
+type LoginTab = 'login' | 'register'
+type RegisterPortal = 'store' | 'supplier'
 
-interface PortalEntry {
-  key: Portal
+interface DemoItem {
+  role: SupplyRole
   title: string
-  subtitle: string
-  badge: string
+  scope: string
+  description: string
   icon: typeof Shop
-  accent: string
-  menus: string[]
-  demoAccount: string
+  tone: 'mint' | 'teal' | 'amber'
 }
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
-const entries: PortalEntry[] = [
+const tab = ref<LoginTab>(String(route.query.mode || '') === 'register' ? 'register' : 'login')
+const registerPortal = ref<RegisterPortal>(
+  String(route.query.portal || '') === 'supplier' ? 'supplier' : 'store',
+)
+const loading = ref(false)
+const registering = ref(false)
+const errorText = ref('')
+const demoReady = ref(false)
+const demoEnabled = ref(false)
+const demoLoading = ref<SupplyRole | ''>('')
+const demoError = ref('')
+
+const demoItems: DemoItem[] = [
   {
-    key: 'store',
-    title: '门店端',
-    subtitle: '注册本店后，用 ST 直接绑定或向供货商提交申请',
-    badge: 'STORE',
+    role: 'store',
+    title: '门店端演示',
+    scope: '社区店 · 本店数据',
+    description: '只看本店要货、配货签收与本店溯源，体验被隔离的门店工作台。',
     icon: Shop,
-    accent: 'mint',
-    menus: ['门店概览', '绑定供货商', '本店要货', '配货签收', '本店溯源'],
-    demoAccount: 'store_community',
+    tone: 'mint',
   },
   {
-    key: 'supplier',
-    title: '供货商端',
-    subtitle: '注册即网络 Owner，自己生成 ST 码并审批门店',
-    badge: 'SUPPLIER',
+    role: 'supplier',
+    title: '供货商端演示',
+    scope: '华北优鲜供应链 · 绑定网络',
+    description: '体验门店协同、待接单、备货发货、物流批次与供货商溯源。',
     icon: Van,
-    accent: 'teal',
-    menus: ['供货商概览', '门店协同', '待接单需求', '备货 / 发货', '物流与批次', '供货商溯源'],
-    demoAccount: 'supplier_demo',
+    tone: 'teal',
   },
   {
-    key: 'admin',
-    title: '指挥台',
-    subtitle: '可选总部 / 连锁 / 演示管理员：全局 KPI、网络与审计',
-    badge: 'COMMAND',
+    role: 'admin',
+    title: '指挥台演示',
+    scope: '管理员 · 全局视图',
+    description: '体验总部 KPI、双邀请码、供货网络绑定与全链路审计日志。',
     icon: DataAnalysis,
-    accent: 'amber',
-    menus: ['总部总览', '双邀请码管理', '供货网络绑定', '审计日志'],
-    demoAccount: 'demo',
+    tone: 'amber',
   },
 ]
 
-const queryPortal = String(route.query.portal || '') as Portal
-const active = ref<Portal>(entries.some((item) => item.key === queryPortal) ? queryPortal : 'store')
-const activeEntry = computed(() => entries.find((item) => item.key === active.value) || entries[0])
-const loading = ref(false)
-const registering = ref(false)
-const demoOpen = ref(false)
-const demoEnabled = ref(false)
-const errorText = ref('')
-const mode = ref<'login' | 'register'>(
-  String(route.query.mode || '') === 'register' && active.value !== 'admin' ? 'register' : 'login',
-)
-// 企业登录页也可能被普通访客打开：演示入口只对 C 端演示账号 / 管理员显示。
-const demoAccessAllowed = computed(
-  () =>
-    auth.isAuthenticated &&
-    Boolean(auth.user?.is_demo || auth.user?.role === 'admin'),
-)
-
-const form = reactive({
+const loginForm = reactive({
   username: '',
   password: '',
   invite_code: '',
@@ -104,37 +92,97 @@ const registerForm = reactive({
   address: '',
 })
 
-function choosePortal(key: Portal) {
-  active.value = key
-  form.invite_code = ''
+const demoAccessAllowed = computed(
+  () =>
+    auth.isAuthenticated &&
+    Boolean(auth.user?.is_demo || auth.user?.role === 'admin'),
+)
+
+const demoGateText = computed(() => {
+  if (!demoReady.value) return '正在校验演示配置…'
+  if (!demoEnabled.value) return '当前部署已关闭演示模式，请使用企业账号登录'
+  if (!demoAccessAllowed.value) {
+    return '一键演示仅对 demo 演示账号或管理员开放，普通企业账号请使用账号登录'
+  }
+  return '演示会话独立，不写入你的普通账号数据'
+})
+
+function switchTab(next: LoginTab) {
+  tab.value = next
   errorText.value = ''
-  if (key === 'admin') mode.value = 'login'
 }
 
-function switchMode(next: 'login' | 'register') {
-  if (next === 'register' && active.value === 'admin') {
-    active.value = 'store'
-  }
-  mode.value = next
+function switchRegisterPortal(next: RegisterPortal) {
+  if (registerPortal.value === next) return
+  registerPortal.value = next
   errorText.value = ''
 }
 
 function validateRegister(): string {
-  if (active.value === 'admin') return '指挥台不开放自助注册，请使用管理员账号登录'
   if (!registerForm.username.trim()) return '请填写企业账号'
   if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{3,20}$/.test(registerForm.username.trim())) {
     return '企业账号需为 3-20 位中文、字母、数字或下划线'
   }
-  if (registerForm.password.length < 8 || !/[A-Za-z]/.test(registerForm.password) || !/\d/.test(registerForm.password)) {
+  if (
+    registerForm.password.length < 8 ||
+    !/[A-Za-z]/.test(registerForm.password) ||
+    !/\d/.test(registerForm.password)
+  ) {
     return '密码至少 8 位，且同时包含字母和数字'
   }
-  if (registerForm.password !== registerForm.confirm_password) return '两次输入的密码不一致'
+  if (registerForm.password !== registerForm.confirm_password) {
+    return '两次输入的密码不一致'
+  }
   if (!registerForm.company_name.trim()) {
-    return active.value === 'store' ? '请填写门店名称' : '请填写供货网络名称'
+    return registerPortal.value === 'store' ? '请填写门店名称' : '请填写供货网络名称'
   }
   if (!registerForm.contact_name.trim()) return '请填写联系人'
   if (!registerForm.phone.trim()) return '请填写联系电话'
   return ''
+}
+
+function apiErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return String((error as { message?: string }).message || fallback)
+  }
+  return fallback
+}
+
+function finishLogin(result: SupplyLoginResult) {
+  // 企业账号只替换企业会话，不覆盖 C 端家庭账号；旧演示/门店缓存由持久化函数清理。
+  persistSupplySession(result)
+  if (result.session.onboarding_required) {
+    ElMessage.success('登录成功，请先绑定门店或供货网络')
+  } else {
+    ElMessage.success(
+      result.binding_message || `已自动进入${result.session.role_label || '企业工作台'}`,
+    )
+  }
+  // 整页进入企业工作台，确保上一角色的菜单、路由与缓存不会残留。
+  window.location.assign('/supply')
+}
+
+async function submitLogin() {
+  if (!loginForm.username.trim() || !loginForm.password) {
+    errorText.value = '请输入企业账号和密码'
+    return
+  }
+  loading.value = true
+  errorText.value = ''
+  try {
+    const result = await supplyApi.login({
+      // 后端按企业账号角色自动分流；未绑定账号由 ST/SUP 邀请码决定引导端。
+      portal: 'auto',
+      username: loginForm.username.trim(),
+      password: loginForm.password,
+      invite_code: loginForm.invite_code.trim() || undefined,
+    })
+    finishLogin(result)
+  } catch (error) {
+    errorText.value = apiErrorMessage(error, '企业账号登录失败，请稍后重试')
+  } finally {
+    loading.value = false
+  }
 }
 
 async function submitRegister() {
@@ -147,7 +195,7 @@ async function submitRegister() {
   errorText.value = ''
   try {
     const result = await supplyApi.registerEnterprise({
-      portal: active.value as 'store' | 'supplier',
+      portal: registerPortal.value,
       username: registerForm.username.trim(),
       password: registerForm.password,
       company_name: registerForm.company_name.trim(),
@@ -158,203 +206,246 @@ async function submitRegister() {
     })
     finishLogin(result)
   } catch (error) {
-    errorText.value = apiErrorMessage(error)
+    errorText.value = apiErrorMessage(error, '企业账号注册失败，请稍后重试')
   } finally {
     registering.value = false
   }
 }
 
-function finishLogin(result: Awaited<ReturnType<typeof supplyApi.login>>) {
-  // 企业账号只替换企业会话，不覆盖 C 端家庭账号；旧演示/门店缓存已由持久化函数清理。
-  persistSupplySession(result)
-  if (result.session.onboarding_required) {
-    ElMessage.success('登录成功，请先绑定门店或供货网络')
-  } else {
-    ElMessage.success(result.binding_message || `已进入${result.session.role_label}`)
-  }
-  window.location.assign('/supply')
-}
-
-async function submit() {
-  if (!form.username.trim() || !form.password) {
-    errorText.value = '请输入账号和密码'
+async function enterDemo(role: SupplyRole) {
+  if (demoLoading.value) return
+  if (!demoReady.value) {
+    demoError.value = '正在校验演示配置，请稍后重试'
     return
   }
-  if (active.value === 'admin' && form.invite_code.trim()) {
-    errorText.value = '指挥台不需要邀请码，请使用管理员账号登录'
+  if (!demoEnabled.value) {
+    demoError.value = '当前部署已关闭演示模式，请使用企业账号登录'
     return
   }
-  loading.value = true
-  errorText.value = ''
+  if (!demoAccessAllowed.value) {
+    demoError.value = '一键演示仅对 demo 演示账号或管理员开放，请先返回家庭端登录 demo 账号'
+    return
+  }
+  demoError.value = ''
+  demoLoading.value = role
+  ElMessage({
+    message: '当前为演示角色，不修改你的普通账号数据',
+    type: 'info',
+    duration: 2200,
+    grouping: true,
+  })
   try {
-    const result = await supplyApi.login({
-      portal: active.value,
-      username: form.username.trim(),
-      password: form.password,
-      invite_code: form.invite_code.trim() || undefined,
-    })
+    const result = await supplyApi.demoSession(role)
     finishLogin(result)
   } catch (error) {
-    errorText.value = apiErrorMessage(error)
-  } finally {
-    loading.value = false
+    demoError.value = apiErrorMessage(error, '演示会话创建失败，请稍后重试')
+    demoLoading.value = ''
   }
-}
-
-function apiErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    return String((error as { message?: string }).message || '登录失败，请稍后重试')
-  }
-  return '登录失败，请稍后重试'
 }
 
 function backFamily() {
-  router.push('/')
+  void router.push(auth.isAuthenticated ? '/' : { name: 'login' })
 }
 
-onMounted(async () => {
-  try {
-    const config = await supplyApi.authConfig()
-    demoEnabled.value = Boolean(config.demo_mode)
-  } catch {
-    demoEnabled.value = false
+onMounted(() => {
+  if (auth.isAuthenticated) {
+    void auth.fetchMe().catch(() => undefined)
   }
+  void supplyApi
+    .authConfig()
+    .then((config) => {
+      demoEnabled.value = Boolean(config.demo_mode)
+    })
+    .catch(() => {
+      demoEnabled.value = false
+    })
+    .finally(() => {
+      demoReady.value = true
+    })
 })
 </script>
 
 <template>
   <div class="supply-login-page">
-    <header class="login-brandbar">
+    <header class="login-topbar">
       <button type="button" class="brand-home" @click="backFamily">
         <span class="brand-mark">膳</span>
-        <span>
+        <span class="brand-copy">
           <strong>智膳云供</strong>
           <small>ENTERPRISE SUPPLY</small>
         </span>
       </button>
-      <button type="button" class="family-link" @click="backFamily">
-        <el-icon><Back /></el-icon>
-        返回家庭端
-      </button>
+      <div class="topbar-actions">
+        <span class="session-pill"><el-icon><Lock /></el-icon> 企业独立会话</span>
+        <button type="button" class="family-link" @click="backFamily">
+          <el-icon><Back /></el-icon>
+          返回家庭端
+        </button>
+      </div>
     </header>
 
     <main class="login-main">
-      <section class="login-hero">
-        <span class="hero-kicker">DIRECT B2B · 乡镇供货商与门店直连</span>
-        <h1>供货商就是 Owner，<br />门店直连，不必等指挥台。</h1>
-        <p class="hero-desc">
-          供货商注册后自动拥有自己的供货网络，可生成 ST 码、审批门店申请、接单发货；
-          门店注册后用 ST 码直接绑定，或用 SUP 码 / 搜索供货商提交申请。
-          只有总部、连锁或演示管理员才需要可选的指挥台。
+      <section class="story-panel">
+        <span class="story-kicker"><el-icon><Connection /></el-icon> 企业协同 · 从真实绑定开始</span>
+        <h1>供货商建网，<br />门店直连，<br /><em>指挥台只看全局。</em></h1>
+        <p class="story-desc">
+          智膳云供把乡镇供货商、门店与总部放进同一套可审计的协同网络。
+          企业账号与个人 / 家庭账号相互独立，企业数据不会被个人账号继承。
         </p>
 
-        <div class="hero-points">
-          <span><el-icon><CircleCheck /></el-icon> 供货商自助建网</span>
-          <span><el-icon><CircleCheck /></el-icon> ST 即时绑定 / SUP 审批</span>
-          <span><el-icon><CircleCheck /></el-icon> 跨店 / 跨网络 403 + 审计</span>
+        <div class="flow-list">
+          <article class="flow-item">
+            <span class="flow-no">01</span>
+            <div>
+              <strong>供货商自助建网</strong>
+              <p>注册即成为自己供货网络的 Owner，生成 ST 邀请码，直接审批门店、接单、备货、发货与批次溯源。</p>
+            </div>
+          </article>
+          <article class="flow-item">
+            <span class="flow-no">02</span>
+            <div>
+              <strong>门店凭 ST 直连，或用 SUP 申请</strong>
+              <p>门店注册后输入 ST 邀请码立即绑定供货商；也可用 SUP 码提交申请，由供货网络 Owner 审批后生效。</p>
+            </div>
+          </article>
+          <article class="flow-item">
+            <span class="flow-no">03</span>
+            <div>
+              <strong>指挥台仅管理员 / 演示</strong>
+              <p>总部、连锁或评委演示管理员使用指挥台查看全局网络、双邀请码与审计日志；普通企业账号按角色进入自己的工作台。</p>
+            </div>
+          </article>
         </div>
 
-        <div class="entry-grid">
-          <button
-            v-for="entry in entries"
-            :key="entry.key"
-            type="button"
-            class="entry-card"
-            :class="[`accent-${entry.accent}`, { active: active === entry.key }]"
-            @click="choosePortal(entry.key)"
-          >
-            <span class="entry-icon"><el-icon><component :is="entry.icon" /></el-icon></span>
-            <span class="entry-copy">
-              <em>{{ entry.badge }}</em>
-              <strong>{{ entry.title }}</strong>
-              <small>{{ entry.subtitle }}</small>
-            </span>
-            <el-icon class="entry-arrow"><ArrowRight /></el-icon>
-          </button>
+        <div class="story-security">
+          <el-icon><Lock /></el-icon>
+          <span>门店只看本店、供货商只看绑定网络；跨店 / 跨网络访问返回 403 并写入审计日志。</span>
         </div>
       </section>
 
       <section class="login-panel">
-        <div class="mode-switch">
-          <button type="button" :class="{ active: mode === 'login' }" @click="switchMode('login')">账号登录</button>
+        <div class="panel-head">
+          <span class="panel-kicker">ENTERPRISE ACCOUNT</span>
+          <h2>企业版 · 智膳云供</h2>
+          <p>个人 / 家庭账号与企业账号相互独立：企业版使用企业账号登录或注册，也可用有效 ST / SUP 邀请码绑定。</p>
+        </div>
+
+        <div class="mode-tabs" role="tablist" aria-label="企业账号操作">
           <button
-            v-if="active !== 'admin'"
             type="button"
-            :class="{ active: mode === 'register' }"
-            @click="switchMode('register')"
+            :class="{ active: tab === 'login' }"
+            role="tab"
+            :aria-selected="tab === 'login'"
+            @click="switchTab('login')"
+          >
+            账号登录
+          </button>
+          <button
+            type="button"
+            :class="{ active: tab === 'register' }"
+            role="tab"
+            :aria-selected="tab === 'register'"
+            @click="switchTab('register')"
           >
             注册企业账号
           </button>
         </div>
 
-        <div class="panel-head">
-          <span class="panel-badge">{{ activeEntry.badge }} PORTAL</span>
-          <h2>{{ mode === 'register' ? `注册${activeEntry.title}` : `${activeEntry.title}登录` }}</h2>
-          <p>
-            {{
-              mode === 'register'
-                ? active === 'store'
-                  ? '注册后立即拥有本店门店身份，再用 ST 码绑定或向供货商提交申请。'
-                  : '注册后自动拥有自己的供货网络，可生成 ST 码、审批并管理绑定门店。'
-                : activeEntry.subtitle
-            }}
-          </p>
-        </div>
-
-        <p v-if="mode === 'login' && active !== 'admin'" class="unbound-login-note">
-          <el-icon><InfoFilled /></el-icon>
-          新注册的普通账号默认<strong>未绑定门店 / 未绑定供货网络</strong>，可先登录，再通过 ST / SUP 邀请码完成绑定。
+        <p v-if="errorText" class="login-error">
+          <el-icon><Warning /></el-icon>
+          {{ errorText }}
         </p>
 
-        <ul v-if="mode === 'login'" class="menu-preview">
-          <li v-for="menu in activeEntry.menus" :key="menu">{{ menu }}</li>
-        </ul>
-
-        <el-form v-if="mode === 'login'" class="login-form" label-position="top" @submit.prevent="submit">
-          <el-form-item label="账号">
-            <el-input v-model="form.username" size="large" autocomplete="username" placeholder="请输入企业账号">
+        <el-form
+          v-if="tab === 'login'"
+          class="login-form"
+          label-position="top"
+          @submit.prevent="submitLogin"
+        >
+          <el-form-item label="企业账号">
+            <el-input
+              v-model="loginForm.username"
+              size="large"
+              autocomplete="username"
+              placeholder="请输入企业账号"
+            >
               <template #prefix><el-icon><User /></el-icon></template>
             </el-input>
           </el-form-item>
-          <el-form-item label="密码">
+          <el-form-item label="登录密码">
             <el-input
-              v-model="form.password"
+              v-model="loginForm.password"
               size="large"
               type="password"
               show-password
               autocomplete="current-password"
               placeholder="请输入登录密码"
-              @keyup.enter="submit"
+              @keyup.enter="submitLogin"
             >
               <template #prefix><el-icon><Lock /></el-icon></template>
             </el-input>
           </el-form-item>
-          <el-form-item v-if="active !== 'admin'" label="企业邀请码（可选）">
+          <el-form-item label="ST / SUP 邀请码（选填）">
             <el-input
-              v-model="form.invite_code"
+              v-model="loginForm.invite_code"
               size="large"
-              :placeholder="active === 'store' ? 'ST 直接绑定 / SUP 提交申请' : 'SUP-XXXX：绑定供货网络'"
-              @keyup.enter="submit"
+              maxlength="32"
+              autocomplete="off"
+              placeholder="已有企业账号可留空；未绑定账号填写邀请码"
+              @keyup.enter="submitLogin"
             >
-              <template #prefix><el-icon><Key /></el-icon></template>
+              <template #prefix><el-icon><Connection /></el-icon></template>
             </el-input>
             <p class="field-hint">
-              {{
-                active === 'store'
-                  ? 'ST 码立即绑定供货商；SUP 码提交绑定申请，待供货商同意后生效。登录后也可在门店端搜索供货商。'
-                  : '已有绑定网络可留空；新供货商注册后会自动拥有自己的网络。'
-              }}
+              系统会按账号角色自动进入门店端、供货商端或指挥台。新账号填写 ST 码创建门店并直连供货商，填写 SUP 码加入供货网络。
             </p>
           </el-form-item>
+
+          <button type="button" class="submit-btn" :disabled="loading" @click="submitLogin">
+            <el-icon v-if="loading" class="is-loading"><Loading /></el-icon>
+            <span>{{ loading ? '正在校验企业身份…' : '登录企业工作台' }}</span>
+            <el-icon v-if="!loading"><ArrowRight /></el-icon>
+          </button>
+
+          <p class="form-note">
+            <el-icon><InfoFilled /></el-icon>
+            未绑定账号会先进入空白引导页，绑定前不会加载任何企业看板、库存或要货数据。
+          </p>
         </el-form>
 
-        <el-form v-else class="login-form register-form" label-position="top" @submit.prevent="submitRegister">
-          <el-form-item :label="active === 'store' ? '门店名称' : '供货网络名称'">
+        <el-form
+          v-else
+          class="login-form register-form"
+          label-position="top"
+          @submit.prevent="submitRegister"
+        >
+          <div class="register-role">
+            <button
+              type="button"
+              :class="{ active: registerPortal === 'store' }"
+              @click="switchRegisterPortal('store')"
+            >
+              <el-icon><Shop /></el-icon>
+              注册门店
+              <small>凭 ST 直连 / SUP 申请</small>
+            </button>
+            <button
+              type="button"
+              :class="{ active: registerPortal === 'supplier' }"
+              @click="switchRegisterPortal('supplier')"
+            >
+              <el-icon><Van /></el-icon>
+              注册供货商
+              <small>自助建网并生成 ST 码</small>
+            </button>
+          </div>
+
+          <el-form-item :label="registerPortal === 'store' ? '门店名称' : '供货网络名称'">
             <el-input
               v-model="registerForm.company_name"
               size="large"
               maxlength="100"
-              :placeholder="active === 'store' ? '如：青石镇惠民超市' : '如：青石镇鲜达供应链'"
+              :placeholder="registerPortal === 'store' ? '如：青石镇惠民超市' : '如：青石镇鲜达供应链'"
             >
               <template #prefix><el-icon><Shop /></el-icon></template>
             </el-input>
@@ -371,75 +462,111 @@ onMounted(async () => {
             <el-input v-model="registerForm.address" size="large" maxlength="200" placeholder="乡镇 / 街道 / 门牌" />
           </el-form-item>
           <el-form-item label="企业账号">
-            <el-input v-model="registerForm.username" size="large" maxlength="20" autocomplete="username" placeholder="3-20 位字母、数字、中文或下划线">
+            <el-input
+              v-model="registerForm.username"
+              size="large"
+              maxlength="20"
+              autocomplete="username"
+              placeholder="3-20 位字母、数字、中文或下划线"
+            >
               <template #prefix><el-icon><User /></el-icon></template>
             </el-input>
           </el-form-item>
           <div class="register-row">
             <el-form-item label="密码">
-              <el-input v-model="registerForm.password" size="large" type="password" show-password placeholder="至少 8 位，含字母和数字" />
+              <el-input
+                v-model="registerForm.password"
+                size="large"
+                type="password"
+                show-password
+                placeholder="至少 8 位，含字母和数字"
+              />
             </el-form-item>
             <el-form-item label="确认密码">
-              <el-input v-model="registerForm.confirm_password" size="large" type="password" show-password placeholder="再次输入密码" @keyup.enter="submitRegister" />
+              <el-input
+                v-model="registerForm.confirm_password"
+                size="large"
+                type="password"
+                show-password
+                placeholder="再次输入密码"
+                @keyup.enter="submitRegister"
+              />
             </el-form-item>
           </div>
+
+          <button type="button" class="submit-btn" :disabled="registering" @click="submitRegister">
+            <el-icon v-if="registering" class="is-loading"><Loading /></el-icon>
+            <span>{{ registering ? '正在创建企业账号…' : `注册并进入${registerPortal === 'store' ? '门店端' : '供货商端'}` }}</span>
+            <el-icon v-if="!registering"><ArrowRight /></el-icon>
+          </button>
+
+          <p class="form-note">
+            <el-icon><CircleCheck /></el-icon>
+            {{ registerPortal === 'store'
+              ? '注册后拥有独立门店身份，再用 ST 码绑定供货商或提交 SUP 申请。'
+              : '注册后自动拥有自己的供货网络，可生成 ST 码并管理绑定门店。' }}
+          </p>
         </el-form>
 
-        <p v-if="errorText" class="login-error"><el-icon><Warning /></el-icon>{{ errorText }}</p>
-
-        <button
-          v-if="mode === 'login'"
-          type="button"
-          class="submit-btn"
-          :class="`accent-${activeEntry.accent}`"
-          :disabled="loading"
-          @click="submit"
-        >
-          <el-icon v-if="loading" class="is-loading"><Loading /></el-icon>
-          <span>{{ loading ? '正在校验账号身份…' : `进入${activeEntry.title}` }}</span>
-          <el-icon v-if="!loading"><ArrowRight /></el-icon>
-        </button>
-        <button
-          v-else
-          type="button"
-          class="submit-btn"
-          :class="`accent-${activeEntry.accent}`"
-          :disabled="registering"
-          @click="submitRegister"
-        >
-          <el-icon v-if="registering" class="is-loading"><Loading /></el-icon>
-          <span>{{ registering ? '正在创建企业身份…' : `注册并进入${activeEntry.title}` }}</span>
-          <el-icon v-if="!registering"><ArrowRight /></el-icon>
-        </button>
-
-        <p v-if="mode === 'login' && active !== 'admin'" class="register-entry">
-          还没有企业账号？
-          <button type="button" @click="switchMode('register')">注册门店 / 供货商</button>
-          后即可直连协同。
-        </p>
-
-        <div v-if="mode === 'login' && demoEnabled && demoAccessAllowed" class="demo-account">
-          <span>本端演示账号</span>
-          <strong>{{ activeEntry.demoAccount }}</strong>
-          <small>密码见部署配置，默认 demo123456</small>
+        <div class="panel-foot">
+          <span><el-icon><Lock /></el-icon> 角色 / 门店 / 供货网络三重隔离</span>
+          <span>操作留痕 · 可审计</span>
         </div>
-
-        <div v-if="mode === 'login' && demoEnabled && demoAccessAllowed" class="demo-entry">
-          <button type="button" class="demo-btn" @click="demoOpen = true">
-            <el-icon><Key /></el-icon>
-            评委演示模式
-          </button>
-          <p>仅用于评委快速演示多角色闭环，正式版按账号与邀请码隔离</p>
-        </div>
-
-        <p v-else-if="mode === 'login' && demoEnabled" class="demo-gate-hint">
-          <el-icon><Lock /></el-icon>
-          一键演示仅对演示账号 / 管理员开放；请先使用 demo 演示账号进入家庭端，或使用企业账号密码 / 邀请码登录。
-        </p>
       </section>
     </main>
 
-    <SupplyAccessPanel v-model="demoOpen" />
+    <section class="demo-dock">
+      <header class="demo-head">
+        <div>
+          <span class="demo-kicker">DEMO EXPERIENCE</span>
+          <h2>演示体验入口</h2>
+          <p>门店端 / 供货商端 / 指挥台三端独立演示，方便快速查看完整协同链路。</p>
+        </div>
+        <span class="demo-gate" :class="{ locked: !demoEnabled || !demoAccessAllowed }">
+          <el-icon><Lock /></el-icon>
+          {{ demoGateText }}
+        </span>
+      </header>
+
+      <div class="demo-grid">
+        <button
+          v-for="item in demoItems"
+          :key="item.role"
+          type="button"
+          class="demo-card"
+          :class="[`tone-${item.tone}`, { loading: demoLoading === item.role }]"
+          :disabled="Boolean(demoLoading)"
+          @click="enterDemo(item.role)"
+        >
+          <span class="demo-icon"><el-icon><component :is="item.icon" /></el-icon></span>
+          <span class="demo-copy">
+            <strong>{{ item.title }}</strong>
+            <small>{{ item.scope }}</small>
+            <span>{{ item.description }}</span>
+          </span>
+          <span class="demo-go">
+            <span v-if="demoLoading === item.role" class="demo-loading">进入中</span>
+            <template v-else>
+              进入演示
+              <el-icon><ArrowRight /></el-icon>
+            </template>
+          </span>
+        </button>
+      </div>
+
+      <p v-if="demoError" class="demo-error">
+        <el-icon><Warning /></el-icon>
+        {{ demoError }}
+      </p>
+      <p v-else-if="!demoAccessAllowed" class="demo-help">
+        想快速体验？请先返回家庭端登录 <strong>demo</strong> 演示账号，再进入企业版使用三端演示。
+      </p>
+    </section>
+
+    <footer class="page-foot">
+      <span>智膳云供 · 企业版</span>
+      <span>供货商自助建网 · 门店直连 · 指挥台可选</span>
+    </footer>
   </div>
 </template>
 
@@ -448,387 +575,334 @@ onMounted(async () => {
   min-height: 100vh;
   color: #17372c;
   background:
-    radial-gradient(circle at 8% 4%, rgba(79, 201, 143, 0.16), transparent 32%),
-    #eef5ef;
+    radial-gradient(circle at 6% 4%, rgba(79, 201, 143, 0.16), transparent 30%),
+    radial-gradient(circle at 94% 8%, rgba(255, 214, 145, 0.2), transparent 28%),
+    #eef6f0;
 }
 
-.login-brandbar {
+.login-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  max-width: 1280px;
+  gap: 18px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 22px 30px;
+  padding: 22px 28px 10px;
 }
 
 .brand-home {
   display: inline-flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
+  padding: 0;
   border: 0;
+  color: #173b2d;
   background: transparent;
-  color: #123a2c;
-  cursor: pointer;
   text-align: left;
+  cursor: pointer;
 }
 
 .brand-mark {
-  width: 42px;
-  height: 42px;
   display: grid;
   place-items: center;
+  width: 42px;
+  height: 42px;
   border-radius: 13px;
-  color: #fff;
-  background: linear-gradient(145deg, #176149, #2e9f74);
+  color: #063226;
+  background: linear-gradient(145deg, #d7ffe9, #8fe7b9);
+  box-shadow: 0 10px 24px rgba(19, 102, 72, 0.18);
   font-size: 20px;
-  font-weight: 800;
-  box-shadow: 0 8px 20px rgba(24, 96, 72, 0.2);
+  font-weight: 900;
 }
 
-.brand-home strong {
-  display: block;
-  font-size: 17px;
-  letter-spacing: 0.04em;
+.brand-copy {
+  display: grid;
+  gap: 2px;
 }
 
-.brand-home small {
-  display: block;
-  margin-top: 2px;
-  color: #628274;
-  font-size: 9px;
+.brand-copy strong {
+  color: #173b2d;
+  font-size: 18px;
+  letter-spacing: 0.02em;
+}
+
+.brand-copy small {
+  color: #8a9f92;
+  font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.14em;
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.session-pill,
 .family-link {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border: 1px solid #cfe1d7;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 11px;
   border-radius: 9px;
-  color: #396653;
-  background: rgba(255, 255, 255, 0.76);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 650;
+}
+
+.session-pill {
+  color: #2f7259;
+  background: #e4f4ea;
+}
+
+.family-link {
+  border: 1px solid #d3e6d9;
+  color: #4f6d5d;
+  background: #fff;
   cursor: pointer;
+}
+
+.family-link:hover {
+  border-color: #9fceb5;
+  color: #166a4e;
 }
 
 .login-main {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(360px, 0.8fr);
+  grid-template-columns: minmax(0, 1.04fr) minmax(390px, 0.96fr);
   gap: 24px;
-  max-width: 1280px;
+  max-width: 1180px;
   margin: 0 auto;
-  padding: 4px 30px 42px;
+  padding: 16px 28px 0;
 }
 
-.login-hero {
+.story-panel {
   position: relative;
   overflow: hidden;
-  padding: 44px 44px 36px;
+  padding: 42px 40px 34px;
   border-radius: 26px;
-  color: #f4fffa;
+  color: #e9fff5;
   background:
-    radial-gradient(circle at 90% 8%, rgba(129, 239, 184, 0.2), transparent 32%),
-    radial-gradient(circle at 12% 100%, rgba(54, 177, 126, 0.18), transparent 36%),
-    linear-gradient(135deg, #0a3027 0%, #104638 55%, #17624a 100%);
-  box-shadow: 0 24px 50px rgba(13, 67, 49, 0.2);
+    radial-gradient(circle at 94% 6%, rgba(255, 214, 145, 0.28), transparent 30%),
+    radial-gradient(circle at 0% 100%, rgba(88, 224, 164, 0.2), transparent 42%),
+    linear-gradient(150deg, #0a4033 0%, #0d5844 52%, #0b4a3a 100%);
+  box-shadow: 0 24px 60px rgba(13, 66, 48, 0.18);
 }
 
-.login-hero::after {
+.story-panel::after {
   position: absolute;
-  right: -80px;
-  bottom: -120px;
-  width: 360px;
-  height: 360px;
-  border: 1px solid rgba(174, 246, 210, 0.14);
+  right: -92px;
+  bottom: -130px;
+  width: 330px;
+  height: 330px;
+  border: 1px solid rgba(167, 241, 206, 0.2);
   border-radius: 50%;
-  box-shadow: 0 0 0 42px rgba(174, 246, 210, 0.04), 0 0 0 86px rgba(174, 246, 210, 0.025);
   content: '';
-  pointer-events: none;
 }
 
-.hero-kicker {
-  display: inline-block;
-  color: #b8f5d5;
-  font-size: 10px;
-  font-weight: 760;
-  letter-spacing: 0.16em;
-}
-
-.login-hero h1 {
-  margin: 18px 0 18px;
-  color: #ffffff;
-  font-size: clamp(34px, 4.4vw, 58px);
-  line-height: 1.14;
-  letter-spacing: -0.02em;
-}
-
-.hero-desc {
-  max-width: 720px;
-  margin: 0;
-  color: #d9f8e8;
-  font-size: 13px;
-  line-height: 1.9;
-}
-
-.hero-points {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin: 19px 0 30px;
-  color: #b9f2d4;
-  font-size: 10px;
-  font-weight: 650;
-}
-
-.hero-points span {
+.story-kicker {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  color: #a9f2ce;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
 }
 
-.entry-grid {
+.story-panel h1 {
+  position: relative;
+  z-index: 1;
+  margin: 20px 0 14px;
+  color: #fff;
+  font-size: clamp(32px, 3.5vw, 46px);
+  font-weight: 850;
+  line-height: 1.16;
+  letter-spacing: -1.4px;
+}
+
+.story-panel h1 em {
+  color: #ffe0a6;
+  font-style: normal;
+}
+
+.story-desc {
+  position: relative;
+  z-index: 1;
+  max-width: 560px;
+  margin: 0;
+  color: rgba(221, 250, 236, 0.78);
+  font-size: 12.5px;
+  line-height: 1.85;
+}
+
+.flow-list {
   position: relative;
   z-index: 1;
   display: grid;
-  gap: 10px;
+  gap: 9px;
+  margin-top: 24px;
 }
 
-.entry-card {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  width: 100%;
-  padding: 14px 15px;
-  border: 1px solid rgba(191, 246, 218, 0.2);
+.flow-item {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 11px;
+  padding: 12px 13px;
+  border: 1px solid rgba(174, 242, 208, 0.16);
   border-radius: 14px;
-  color: #ecfff6;
-  background: rgba(255, 255, 255, 0.065);
-  text-align: left;
-  cursor: pointer;
-  transition: 0.18s ease;
+  background: rgba(255, 255, 255, 0.055);
+  backdrop-filter: blur(5px);
 }
 
-.entry-card:hover {
-  border-color: rgba(191, 246, 218, 0.46);
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.entry-card.active {
-  border-color: #a9f2cb;
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 0 0 1px rgba(169, 242, 203, 0.16) inset;
-}
-
-.entry-icon {
-  flex: none;
-  width: 38px;
-  height: 38px;
+.flow-no {
   display: grid;
   place-items: center;
-  border-radius: 11px;
-  color: #073a2a;
-  background: #b6f3d2;
-  font-size: 18px;
-}
-
-.entry-card.accent-teal .entry-icon {
-  background: #b8efe8;
-}
-
-.entry-card.accent-amber .entry-icon {
-  background: #ffe4ad;
-}
-
-.entry-copy {
-  min-width: 0;
-}
-
-.entry-copy em {
-  display: block;
-  margin-bottom: 2px;
-  color: #a8e7c7;
-  font-size: 8px;
-  font-style: normal;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
-
-.entry-copy strong {
-  display: block;
-  color: #ffffff;
-  font-size: 14px;
-}
-
-.entry-copy small {
-  display: block;
-  margin-top: 3px;
-  overflow: hidden;
-  color: #c8eedb;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(196, 255, 224, 0.18);
+  border-radius: 10px;
+  color: #baf7d6;
+  background: rgba(126, 238, 177, 0.09);
   font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 800;
 }
 
-.entry-arrow {
-  margin-left: auto;
-  color: #9fe4c1;
+.flow-item strong {
+  color: #f3fff9;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.flow-item p {
+  margin: 3px 0 0;
+  color: rgba(216, 247, 232, 0.65);
+  font-size: 10px;
+  line-height: 1.65;
+}
+
+.story-security {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(173, 239, 205, 0.14);
+  color: rgba(198, 241, 218, 0.6);
+  font-size: 9.5px;
+  line-height: 1.65;
+}
+
+.story-security .el-icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
 }
 
 .login-panel {
   align-self: start;
-  padding: 30px 28px 26px;
-  border: 1px solid #dcebe1;
-  border-radius: 24px;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 22px 48px rgba(31, 82, 60, 0.1);
+  padding: 28px 27px 20px;
+  border: 1px solid rgba(199, 227, 211, 0.9);
+  border-radius: 26px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 232, 190, 0.32), transparent 30%),
+    rgba(255, 255, 255, 0.92);
+  box-shadow: 0 22px 56px rgba(37, 91, 64, 0.1);
+  backdrop-filter: blur(10px);
 }
 
-.mode-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  margin-bottom: 20px;
-  padding: 4px;
-  border-radius: 11px;
-  background: #eef6f1;
-}
-
-.mode-switch button {
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 8px;
-  color: #628172;
-  background: transparent;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.mode-switch button.active {
-  color: #175d45;
-  background: #ffffff;
-  box-shadow: 0 3px 10px rgba(27, 83, 61, 0.1);
-}
-
-.register-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.register-entry {
-  margin: 12px 0 0;
-  color: #7d9387;
-  font-size: 10px;
-  line-height: 1.7;
-  text-align: center;
-}
-
-.register-entry button {
-  padding: 0;
-  border: 0;
-  color: #1b7356;
-  background: transparent;
-  font-size: 10px;
-  font-weight: 750;
-  cursor: pointer;
+.panel-kicker {
+  color: #6c9b82;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
 }
 
 .panel-head h2 {
-  margin: 9px 0 5px;
-  color: #13392b;
+  margin: 7px 0 5px;
+  color: #153d2d;
   font-size: 25px;
+  font-weight: 850;
+  letter-spacing: -0.5px;
 }
 
 .panel-head p {
   margin: 0;
-  color: #6d8477;
-  font-size: 11px;
+  color: #7d9286;
+  font-size: 10.5px;
   line-height: 1.7;
 }
 
-.panel-badge {
-  color: #2b8d67;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.15em;
+.mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin: 20px 0 17px;
+  padding: 4px;
+  border-radius: 11px;
+  background: #edf5ef;
 }
 
-.unbound-login-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 2px 0 10px;
-  padding: 8px 10px;
-  border: 1px solid rgba(231, 201, 151, 0.7);
-  border-radius: 10px;
-  color: #7b6748;
-  background: rgba(255, 250, 238, 0.9);
-  font-size: 10.5px;
-  line-height: 1.65;
-}
-
-.unbound-login-note .el-icon {
-  margin-top: 2px;
-  color: #d18e3e;
-}
-
-.unbound-login-note strong {
-  color: #a96528;
-}
-
-.menu-preview {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin: 16px 0 20px;
-  padding: 0;
-  list-style: none;
-}
-
-.menu-preview li {
-  padding: 4px 8px;
-  border: 1px solid #dcece3;
-  border-radius: 999px;
-  color: #426d59;
-  background: #f5fbf7;
-  font-size: 9px;
-  font-weight: 650;
-}
-
-.login-form :deep(.el-form-item__label) {
-  color: #3d6653;
-  font-size: 11px;
+.mode-tabs button {
+  min-height: 38px;
+  border: 0;
+  border-radius: 8px;
+  color: #728779;
+  background: transparent;
+  font-size: 12.5px;
   font-weight: 700;
+  cursor: pointer;
 }
 
-.login-form :deep(.el-input__wrapper) {
-  border-radius: 9px;
-  box-shadow: 0 0 0 1px #d9e9df inset;
-}
-
-.field-hint {
-  margin: 6px 0 0;
-  color: #849b8e;
-  font-size: 9px;
-  line-height: 1.6;
+.mode-tabs button.active {
+  color: #0f674c;
+  background: #fff;
+  box-shadow: 0 3px 10px rgba(24, 91, 63, 0.1);
 }
 
 .login-error {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  margin: 2px 0 12px;
-  padding: 9px 11px;
-  border: 1px solid #f0d6cd;
+  gap: 5px;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid #f0d0c3;
   border-radius: 9px;
-  color: #a44b34;
-  background: #fff5f1;
-  font-size: 10px;
+  color: #ae4e36;
+  background: #fff6f1;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.login-form :deep(.el-form-item) {
+  margin-bottom: 14px;
+}
+
+.login-form :deep(.el-form-item__label) {
+  padding-bottom: 4px;
+  color: #4e6859;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.login-form :deep(.el-input__wrapper) {
+  border-radius: 9px;
+  background: #fbfdfb;
+  box-shadow: 0 0 0 1px #dcebe1 inset;
+}
+
+.login-form :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px #50b98b inset;
+}
+
+.field-hint {
+  margin: 5px 0 0;
+  color: #93a59a;
+  font-size: 9px;
   line-height: 1.6;
 }
 
@@ -836,24 +910,24 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
-  padding: 12px 16px;
+  min-height: 45px;
+  margin-top: 4px;
   border: 0;
   border-radius: 10px;
-  color: #ffffff;
-  background: linear-gradient(135deg, #176548, #2d9b70);
-  font-size: 12px;
-  font-weight: 760;
+  color: #063628;
+  background: linear-gradient(135deg, #bdf4d5, #77dfa8);
+  box-shadow: 0 10px 22px rgba(52, 167, 111, 0.18);
+  font-size: 13px;
+  font-weight: 800;
   cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 
-.submit-btn.accent-teal {
-  background: linear-gradient(135deg, #126057, #24948a);
-}
-
-.submit-btn.accent-amber {
-  background: linear-gradient(135deg, #8a5a10, #c48b24);
+.submit-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 13px 27px rgba(52, 167, 111, 0.24);
 }
 
 .submit-btn:disabled {
@@ -861,235 +935,388 @@ onMounted(async () => {
   opacity: 0.72;
 }
 
-.demo-account {
+.form-note {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  margin-top: 13px;
-  padding: 9px 11px;
-  border: 1px dashed #d7e7dc;
-  border-radius: 9px;
-  color: #70877a;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 12px 0 0;
+  color: #8a9e92;
   font-size: 9px;
-}
-
-.demo-account strong {
-  color: #1f6b4f;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: 10px;
-}
-
-.demo-entry {
-  margin-top: 17px;
-  padding-top: 15px;
-  border-top: 1px solid #edf3ee;
-  text-align: center;
-}
-
-.demo-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 13px;
-  border: 1px solid #d8c28f;
-  border-radius: 9px;
-  color: #7e5a16;
-  background: #fffaf0;
-  font-size: 10px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.demo-entry p {
-  margin: 7px 0 0;
-  color: #a08a62;
-  font-size: 8px;
   line-height: 1.6;
 }
 
-.demo-gate-hint {
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 5px;
-  margin: 15px 0 0;
-  padding: 8px 10px;
-  border: 1px dashed #e2c9b0;
-  border-radius: 8px;
-  color: #9a6a43;
-  background: #fff8f1;
-  font-size: 8.5px;
-  line-height: 1.55;
-  text-align: left;
+.form-note .el-icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: #5eb88d;
 }
 
-.demo-gate-hint .el-icon {
+.register-role {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 15px;
+}
+
+.register-role button {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 6px;
+  padding: 9px 10px;
+  border: 1px solid #dcebe1;
+  border-radius: 10px;
+  color: #456b57;
+  background: #f8fcf9;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.register-role button small {
+  grid-column: 2;
+  color: #91a49a;
+  font-size: 8px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.register-role button.active {
+  border-color: #73caa2;
+  color: #0e684c;
+  background: #e9f9f0;
+  box-shadow: inset 0 0 0 1px rgba(82, 188, 137, 0.12);
+}
+
+.register-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+}
+
+.panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 15px;
+  padding-top: 11px;
+  border-top: 1px solid #edf3ee;
+  color: #9aaca1;
+  font-size: 8px;
+}
+
+.panel-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.demo-dock {
+  max-width: 1180px;
+  margin: 20px auto 0;
+  padding: 22px 24px 20px;
+  border: 1px solid rgba(196, 226, 208, 0.9);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 16px 38px rgba(40, 88, 63, 0.07);
+  backdrop-filter: blur(8px);
+}
+
+.demo-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.demo-kicker {
+  color: #72a088;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+}
+
+.demo-head h2 {
+  margin: 5px 0 4px;
+  color: #1b4935;
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.demo-head p {
+  margin: 0;
+  color: #8c9f93;
+  font-size: 9.5px;
+  line-height: 1.6;
+}
+
+.demo-gate {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 300px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: #347658;
+  background: #edf8f1;
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
+.demo-gate.locked {
+  color: #8a7650;
+  background: #fff7e8;
+}
+
+.demo-gate .el-icon {
   flex: 0 0 auto;
   margin-top: 1px;
 }
 
-.demo-dialog-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.demo-dialog-icon {
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  border-radius: 11px;
-  color: #8b5d10;
-  background: #fff0cd;
-  font-size: 18px;
-}
-
-.demo-dialog-head h3 {
-  margin: 3px 0 0;
-  color: #243d31;
-  font-size: 19px;
-}
-
-.section-kicker {
-  color: #9a7a3f;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-}
-
-.demo-warning {
-  padding: 12px 14px;
-  border: 1px solid #edd7ad;
-  border-radius: 10px;
-  color: #74541a;
-  background: #fff9ed;
-  font-size: 10px;
-  line-height: 1.7;
-}
-
-.demo-warning strong {
-  display: block;
-  font-size: 11px;
-}
-
-.demo-warning p {
-  margin: 5px 0 0;
-}
-
-.demo-warning code {
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: #f4e8cb;
-  font-size: 9px;
-}
-
-.demo-role-grid {
+.demo-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
-  margin-top: 14px;
+  gap: 10px;
+  margin-top: 15px;
 }
 
-.demo-role {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-  padding: 13px;
-  border: 1px solid #dbe8df;
-  border-radius: 11px;
-  color: #173c2d;
-  background: #f8fcf9;
+.demo-card {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  gap: 2px 9px;
+  padding: 12px;
+  border: 1px solid #dfede4;
+  border-radius: 13px;
+  color: #365d49;
+  background: #fbfdfb;
   text-align: left;
   cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.demo-role:hover {
+.demo-card:hover:not(:disabled) {
+  transform: translateY(-2px);
   border-color: #9fd6b8;
-  background: #f1fbf5;
+  box-shadow: 0 9px 22px rgba(48, 123, 83, 0.1);
 }
 
-.demo-role-icon {
-  width: 30px;
-  height: 30px;
+.demo-card:disabled {
+  cursor: wait;
+  opacity: 0.74;
+}
+
+.demo-icon {
   display: grid;
+  grid-row: span 2;
   place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: #1a8b5b;
+  background: #e4f8ec;
+  font-size: 16px;
+}
+
+.tone-teal .demo-icon {
+  color: #167c75;
+  background: #e2f7f4;
+}
+
+.tone-amber .demo-icon {
+  color: #a97724;
+  background: #fff3d9;
+}
+
+.demo-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.demo-copy strong {
+  color: #234d38;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.demo-copy small {
+  overflow: hidden;
+  color: #7c9a89;
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.demo-copy span {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  color: #8fa196;
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
+.demo-go {
+  display: inline-flex;
+  grid-column: 2;
+  align-items: center;
+  gap: 2px;
+  margin-top: 4px;
+  color: #23845b;
+  font-size: 8.5px;
+  font-weight: 750;
+}
+
+.demo-loading {
+  color: #5f957a;
+}
+
+.demo-error,
+.demo-help {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 11px 0 0;
+  padding: 7px 9px;
   border-radius: 8px;
-  color: #0d4f38;
-  background: #c8f0db;
-}
-
-.demo-role.accent-teal .demo-role-icon {
-  background: #c6efec;
-}
-
-.demo-role.accent-amber .demo-role-icon {
-  background: #ffe7b8;
-}
-
-.demo-role strong {
-  font-size: 12px;
-}
-
-.demo-role small {
-  color: #6e8377;
-  font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 9px;
+  line-height: 1.55;
 }
 
-.demo-role em {
-  margin-top: 3px;
-  color: #2c8261;
-  font-size: 9px;
-  font-style: normal;
-  font-weight: 700;
+.demo-error {
+  color: #a24d36;
+  background: #fff5ef;
 }
 
-@media (max-width: 980px) {
+.demo-help {
+  color: #8b7a59;
+  background: #fffbf2;
+}
+
+.demo-error .el-icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.page-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 16px 28px 24px;
+  color: #9aada1;
+  font-size: 8.5px;
+}
+
+@media (max-width: 1023px) {
   .login-main {
-    grid-template-columns: 1fr;
-    padding: 0 16px 28px;
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .login-hero {
-    padding: 30px 22px 24px;
+  .story-panel {
+    padding: 34px 30px 28px;
   }
 
-  .login-hero h1 {
-    font-size: 36px;
+  .story-panel h1 {
+    font-size: 38px;
   }
 
   .login-panel {
-    padding: 24px 20px;
+    width: 100%;
   }
 }
 
-@media (max-width: 620px) {
-  .login-brandbar {
-    padding: 16px;
+@media (max-width: 760px) {
+  .login-topbar {
+    padding: 16px 16px 8px;
   }
 
-  .login-hero h1 {
-    font-size: 30px;
+  .session-pill {
+    display: none;
   }
 
-  .hero-desc {
-    font-size: 12px;
+  .login-main {
+    padding: 10px 16px 0;
+    gap: 14px;
   }
 
-  .demo-role-grid {
-    grid-template-columns: 1fr;
+  .story-panel {
+    padding: 27px 21px 22px;
+    border-radius: 20px;
   }
 
-  .entry-copy small {
-    white-space: normal;
+  .story-panel h1 {
+    margin: 16px 0 11px;
+    font-size: 31px;
+    letter-spacing: -0.9px;
+  }
+
+  .story-desc {
+    font-size: 11.5px;
+  }
+
+  .flow-list {
+    margin-top: 17px;
+  }
+
+  .flow-item {
+    padding: 10px 11px;
+  }
+
+  .login-panel {
+    padding: 22px 18px 16px;
+    border-radius: 20px;
+  }
+
+  .panel-head h2 {
+    font-size: 22px;
+  }
+
+  .demo-dock {
+    margin: 14px 16px 0;
+    padding: 18px 16px 16px;
+    border-radius: 18px;
+  }
+
+  .demo-head {
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .demo-gate {
+    max-width: none;
+  }
+
+  .demo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .page-foot {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 14px 18px 22px;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand-copy strong {
+    font-size: 16px;
+  }
+
+  .story-panel h1 {
+    font-size: 28px;
+  }
+
+  .register-role {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .register-row {
-    grid-template-columns: 1fr;
-    gap: 0;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>
