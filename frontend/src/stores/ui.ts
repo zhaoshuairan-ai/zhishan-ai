@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
   applyUiPreferences,
+  getSystemDark,
   loadUiPreferences,
   resolveAppearance,
   saveUiPreferences,
@@ -11,15 +12,17 @@ import {
 
 export const useUiStore = defineStore('ui', () => {
   const preferences = ref<UiPreferences>(loadUiPreferences())
-  const systemDark = ref(
-    typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)').matches : false
-  )
+  const systemDark = ref(getSystemDark())
   let mediaQuery: MediaQueryList | null = null
 
   const appearance = computed(() => preferences.value.appearance)
   const fontSize = computed(() => preferences.value.fontSize)
   const language = computed(() => preferences.value.language)
-  const isDark = computed(() => resolveAppearance(appearance.value) === 'dark')
+  // 跟随系统时必须显式依赖 systemDark，系统切换后 isDark 才会重新计算。
+  const isDark = computed(() =>
+    appearance.value === 'system' ? systemDark.value : appearance.value === 'dark'
+  )
+  const resolvedTheme = computed(() => resolveAppearance(appearance.value, systemDark.value))
 
   function apply() {
     applyUiPreferences(preferences.value)
@@ -48,10 +51,10 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   function init() {
+    systemDark.value = getSystemDark()
     apply()
     if (typeof window !== 'undefined' && window.matchMedia) {
       mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-      systemDark.value = mediaQuery.matches
       mediaQuery.addEventListener('change', onSystemChange)
     }
   }
@@ -66,6 +69,7 @@ export const useUiStore = defineStore('ui', () => {
     fontSize,
     language,
     isDark,
+    resolvedTheme,
     init,
     dispose,
     setAppearance,

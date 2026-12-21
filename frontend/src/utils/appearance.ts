@@ -37,21 +37,49 @@ export function saveUiPreferences(preferences: UiPreferences): void {
   }
 }
 
-export function resolveAppearance(appearance: Appearance): 'light' | 'dark' {
-  if (appearance === 'system') {
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  }
+export type ResolvedAppearance = 'light' | 'dark'
+
+export function getSystemDark(): boolean {
+  if (typeof window === 'undefined') return false
+  return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+}
+
+export function resolveAppearance(
+  appearance: Appearance,
+  systemDark = getSystemDark()
+): ResolvedAppearance {
+  if (appearance === 'system') return systemDark ? 'dark' : 'light'
   return appearance
 }
 
+/** 把解析后的主题同步到 html / body / #app，并更新浏览器状态栏颜色。 */
 export function applyUiPreferences(preferences: UiPreferences): void {
   if (typeof document === 'undefined') return
   const resolved = resolveAppearance(preferences.appearance)
+  const isDark = resolved === 'dark'
   const root = document.documentElement
-  root.classList.toggle('dark', resolved === 'dark')
+  const themeColor = isDark ? '#071a1b' : '#f2fbf7'
+
+  root.classList.toggle('dark', isDark)
   root.dataset.theme = resolved
   root.dataset.appearance = preferences.appearance
-  root.style.colorScheme = resolved === 'dark' ? 'dark' : 'light'
+  root.dataset.resolvedTheme = resolved
+  root.style.colorScheme = isDark ? 'dark' : 'light'
   root.style.setProperty('--chat-font-size', `${preferences.fontSize}px`)
+  root.style.setProperty('--app-font-size', `${preferences.fontSize}px`)
   root.lang = preferences.language || 'zh-CN'
+
+  for (const node of [document.body, document.getElementById('app')]) {
+    if (!node) continue
+    node.dataset.theme = resolved
+    node.dataset.appearance = preferences.appearance
+    node.classList.toggle('dark', isDark)
+  }
+
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (meta) meta.content = themeColor
+  const statusBar = document.querySelector<HTMLMetaElement>(
+    'meta[name="apple-mobile-web-app-status-bar-style"]'
+  )
+  if (statusBar) statusBar.content = isDark ? 'black-translucent' : 'default'
 }

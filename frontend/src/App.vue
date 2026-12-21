@@ -100,9 +100,25 @@ watch(
   () => String(auth.user?.default_city || '').trim(),
   (city) => {
     if (!city || city === syncedProfileCity) return
+    // 演示账号固定评审快照（北京 -1℃ 晴），保证全站/截图与讲解口径一致；
+    // 真实账号与演示账号切换其他城市仍走实时天气。
+    if (auth.user?.is_demo && city === '北京') {
+      weatherStore.applyDemoWeather()
+      syncedProfileCity = city
+      return
+    }
     void weatherStore.preferCityByName(city, { force: true }).then((ok) => {
       if (ok) syncedProfileCity = city
     })
+  },
+  { immediate: true },
+)
+
+// 退出演示账号后解除固定天气，避免把评审快照带给真实账号。
+watch(
+  () => auth.user?.is_demo,
+  (isDemo) => {
+    if (isDemo !== true) weatherStore.clearDemoWeather()
   },
   { immediate: true },
 )
