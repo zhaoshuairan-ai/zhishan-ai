@@ -329,6 +329,25 @@ def supply_binding_details():
     )
 
 
+@bp.post("/supply/auth/demo-login")
+def supply_demo_login():
+    """企业登录页的一键演示入口：只创建预置演示账号会话，不触碰正式账号数据。"""
+    if not current_app.config.get("SUPPLY_DEMO_MODE", False):
+        raise ForbiddenError("当前部署已关闭评委演示模式，请使用正式企业账号登录")
+    payload = json_body()
+    portal = str(payload.get("portal") or "").strip().lower()
+    if portal not in ("store", "supplier", "admin"):
+        raise ValidationError("演示身份只能是门店端、供货商端或指挥台")
+    user = supply_service.demo_user_for(portal)
+    return ok(
+        _login_payload(
+            user,
+            demo_detail=f"企业登录页一键演示：以{ {'store': '门店端', 'supplier': '供货商端', 'admin': '指挥台'}[portal] }会话进入",
+        ),
+        "演示会话已创建",
+    )
+
+
 @bp.post("/supply/auth/demo-session")
 @login_required
 def supply_demo_session():

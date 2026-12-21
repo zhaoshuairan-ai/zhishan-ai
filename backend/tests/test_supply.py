@@ -331,6 +331,97 @@ def test_supply_demo_session_rejects_normal_account_and_audits(app, supply_data)
     assert anonymous.status_code == 401
 
 
+def test_supply_public_demo_login_opens_three_roles(app, supply_data):
+    """企业登录页一键演示：无需 C 端会话，但只能创建预置 demo 角色。"""
+    raw = app.test_client()
+    for portal in ("store", "supplier", "admin"):
+        response = raw.post("/api/supply/auth/demo-login", json={"portal": portal})
+        assert response.status_code == 200, response.get_json()
+        data = response.get_json()["data"]
+        assert data["session"]["role"] == portal
+        assert data["token"]
+
+    invalid = raw.post("/api/supply/auth/demo-login", json={"portal": "store_demo"})
+    assert invalid.status_code == 400
+
+    app.config["SUPPLY_DEMO_MODE"] = False
+    try:
+        disabled = raw.post("/api/supply/auth/demo-login", json={"portal": "store"})
+        assert disabled.status_code == 403
+    finally:
+        app.config["SUPPLY_DEMO_MODE"] = True
+
+
+def test_register_store_with_st_code_binds_supplier_immediately(app, supply_data):
+    raw = app.test_client()
+    with app.app_context():
+        invite = SupplyInvite.query.filter_by(code_type="store", status="active").first()
+        assert invite is not None
+        invite_code = invite.code
+        supplier_id = invite.supplier_id
+        before_used = invite.used_count
+
+    suffix = uuid4().hex[:6]
+    response = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "store",
+            "username": f"streg{suffix}",
+            "password": "Store12345",
+            "company_name": f"注册直连门店-{suffix}",
+            "contact_name": "注册直连门店",
+            "phone": "13800007777",
+            "invite_code": invite_code,
+        },
+    )
+    assert response.status_code == 201, response.get_json()
+    session = response.get_json()["data"]["session"]
+    assert session["role"] == "store"
+    assert session["supplier_id"] == supplier_id
+    assert session["supplier_name"]
+
+    with app.app_context():
+        store = Store.query.filter_by(name=f"注册直连门店-{suffix}").one()
+        assert store.supplier_id == supplier_id
+        used_invite = SupplyInvite.query.filter_by(code=invite_code).one()
+        assert used_invite.used_count == before_used + 1
+        assert SupplyAuditLog.query.filter_by(action="join_store", store_id=store.id).first() is not None
+
+
+def test_register_store_with_sup_code_creates_pending_application(app, supply_data):
+    raw = app.test_client()
+    with app.app_context():
+        invite = SupplyInvite.query.filter_by(code_type="supplier", status="active").first()
+        assert invite is not None
+        invite_code = invite.code
+        supplier_id = invite.supplier_id
+
+    suffix = uuid4().hex[:6]
+    response = raw.post(
+        "/api/supply/auth/register",
+        json={
+            "portal": "store",
+            "username": f"supreg{suffix}",
+            "password": "Store12345",
+            "company_name": f"注册申请门店-{suffix}",
+            "contact_name": "注册申请门店",
+            "phone": "13800008888",
+            "invite_code": invite_code,
+        },
+    )
+    assert response.status_code == 201, response.get_json()
+    session = response.get_json()["data"]["session"]
+    assert session["role"] == "store"
+    with app.app_context():
+        store = Store.query.filter_by(name=f"注册申请门店-{suffix}").one()
+        assert store.supplier_id is None
+        application = SupplyStoreApplication.query.filter_by(
+            store_id=store.id, supplier_id=supplier_id, status="pending"
+        ).first()
+        assert application is not None
+        assert application.invite_id is not None
+
+
 def test_enterprise_demo_logout_keeps_family_session(app, supply_data):
     raw = app.test_client()
     with app.app_context():

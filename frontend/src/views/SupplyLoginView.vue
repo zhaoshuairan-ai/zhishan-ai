@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -90,21 +90,7 @@ const registerForm = reactive({
   contact_name: '',
   phone: '',
   address: '',
-})
-
-const demoAccessAllowed = computed(
-  () =>
-    auth.isAuthenticated &&
-    Boolean(auth.user?.is_demo || auth.user?.role === 'admin'),
-)
-
-const demoGateText = computed(() => {
-  if (!demoReady.value) return '正在校验演示配置…'
-  if (!demoEnabled.value) return '当前部署已关闭演示模式，请使用企业账号登录'
-  if (!demoAccessAllowed.value) {
-    return '一键演示仅对 demo 演示账号或管理员开放，普通企业账号请使用账号登录'
-  }
-  return '演示会话独立，不写入你的普通账号数据'
+  invite_code: '',
 })
 
 function switchTab(next: LoginTab) {
@@ -138,6 +124,14 @@ function validateRegister(): string {
   }
   if (!registerForm.contact_name.trim()) return '请填写联系人'
   if (!registerForm.phone.trim()) return '请填写联系电话'
+  const inviteCode = registerForm.invite_code.trim().toUpperCase()
+  if (
+    registerPortal.value === 'store' &&
+    inviteCode &&
+    !/^(ST|SUP)-[A-Z0-9]+$/.test(inviteCode)
+  ) {
+    return '邀请码需以 ST- 或 SUP- 开头，请核对后重试'
+  }
   return ''
 }
 
@@ -203,6 +197,8 @@ async function submitRegister() {
       phone: registerForm.phone.trim(),
       address: registerForm.address.trim(),
       display_name: registerForm.contact_name.trim(),
+      invite_code:
+        registerPortal.value === 'store' ? registerForm.invite_code.trim().toUpperCase() : undefined,
     })
     finishLogin(result)
   } catch (error) {
@@ -222,20 +218,17 @@ async function enterDemo(role: SupplyRole) {
     demoError.value = '当前部署已关闭演示模式，请使用企业账号登录'
     return
   }
-  if (!demoAccessAllowed.value) {
-    demoError.value = '一键演示仅对 demo 演示账号或管理员开放，请先返回家庭端登录 demo 账号'
-    return
-  }
   demoError.value = ''
   demoLoading.value = role
   ElMessage({
-    message: '当前为演示角色，不修改你的普通账号数据',
+    message: '仅演示模式，不修改正式账号数据',
     type: 'info',
     duration: 2200,
     grouping: true,
   })
   try {
-    const result = await supplyApi.demoSession(role)
+    // 企业登录页使用独立演示会话，不再要求先登录 C 端 demo 账号。
+    const result = await supplyApi.demoLogin(role)
     finishLogin(result)
   } catch (error) {
     demoError.value = apiErrorMessage(error, '演示会话创建失败，请稍后重试')
@@ -283,6 +276,39 @@ onMounted(() => {
         </button>
       </div>
     </header>
+
+    <section class="demo-quick" aria-label="演示体验入口">
+      <div class="demo-quick-copy">
+        <span class="demo-quick-kicker">DEMO EXPERIENCE</span>
+        <strong>演示体验入口</strong>
+        <small>
+          <el-icon><CircleCheck /></el-icon>
+          {{ demoReady && !demoEnabled ? '当前部署已关闭演示模式，请使用企业账号登录' : '仅演示模式，不修改正式账号数据' }}
+        </small>
+      </div>
+      <div class="demo-quick-actions">
+        <button
+          v-for="item in demoItems"
+          :key="item.role"
+          type="button"
+          class="demo-quick-btn"
+          :class="[`tone-${item.tone}`, { loading: demoLoading === item.role }]"
+          :disabled="Boolean(demoLoading)"
+          @click="enterDemo(item.role)"
+        >
+          <span class="demo-quick-icon"><el-icon><component :is="item.icon" /></el-icon></span>
+          <span class="demo-quick-title">{{ item.title }}</span>
+          <span class="demo-quick-go">
+            <template v-if="demoLoading === item.role">进入中…</template>
+            <template v-else>进入 <el-icon><ArrowRight /></el-icon></template>
+          </span>
+        </button>
+      </div>
+      <p v-if="demoError" class="demo-quick-error">
+        <el-icon><Warning /></el-icon>
+        {{ demoError }}
+      </p>
+    </section>
 
     <main class="login-main">
       <section class="story-panel">
@@ -391,13 +417,14 @@ onMounted(() => {
               size="large"
               maxlength="32"
               autocomplete="off"
-              placeholder="已有企业账号可留空；未绑定账号填写邀请码"
+              placeholder="已有企业角色账号可留空"
               @keyup.enter="submitLogin"
             >
               <template #prefix><el-icon><Connection /></el-icon></template>
             </el-input>
             <p class="field-hint">
-              系统会按账号角色自动进入门店端、供货商端或指挥台。新账号填写 ST 码创建门店并直连供货商，填写 SUP 码加入供货网络。
+              已有企业角色账号可留空；未绑定企业账号填 <strong>ST</strong> 绑定门店，或填
+              <strong>SUP</strong> 申请绑定供货网络；注册供货商默认自建网络无需填 SUP。
             </p>
           </el-form-item>
 
@@ -419,28 +446,42 @@ onMounted(() => {
           label-position="top"
           @submit.prevent="submitRegister"
         >
-          <div class="register-role">
+          <div class="register-role-head">
+            <span>选择企业身份 <em>必选</em></span>
+            <small>门店与供货商使用不同工作台，注册后不可在页面自行切换角色。</small>
+          </div>
+          <div class="register-role" role="radiogroup" aria-label="选择企业身份">
             <button
               type="button"
+              role="radio"
+              :aria-checked="registerPortal === 'store'"
               :class="{ active: registerPortal === 'store' }"
               @click="switchRegisterPortal('store')"
             >
+              <span class="role-radio"><span /></span>
               <el-icon><Shop /></el-icon>
               注册门店
-              <small>凭 ST 直连 / SUP 申请</small>
+              <small>ST 直接绑定 / SUP 提交申请</small>
             </button>
             <button
               type="button"
+              role="radio"
+              :aria-checked="registerPortal === 'supplier'"
               :class="{ active: registerPortal === 'supplier' }"
               @click="switchRegisterPortal('supplier')"
             >
+              <span class="role-radio"><span /></span>
               <el-icon><Van /></el-icon>
               注册供货商
-              <small>自助建网并生成 ST 码</small>
+              <small>注册即创建自己的供货网络</small>
             </button>
           </div>
+          <p class="register-admin-note">
+            <el-icon><Lock /></el-icon>
+            指挥台不开放自助注册，管理员 / 演示账号请从“账号登录”进入。
+          </p>
 
-          <el-form-item :label="registerPortal === 'store' ? '门店名称' : '供货网络名称'">
+          <el-form-item :label="registerPortal === 'store' ? '企业名称（门店）' : '企业名称（供货网络）'" required>
             <el-input
               v-model="registerForm.company_name"
               size="large"
@@ -451,17 +492,32 @@ onMounted(() => {
             </el-input>
           </el-form-item>
           <div class="register-row">
-            <el-form-item label="联系人">
+            <el-form-item label="联系人" required>
               <el-input v-model="registerForm.contact_name" size="large" maxlength="40" placeholder="负责人姓名" />
             </el-form-item>
-            <el-form-item label="联系电话">
+            <el-form-item label="手机号" required>
               <el-input v-model="registerForm.phone" size="large" maxlength="30" placeholder="手机或座机" />
             </el-form-item>
           </div>
           <el-form-item label="地址（可选）">
             <el-input v-model="registerForm.address" size="large" maxlength="200" placeholder="乡镇 / 街道 / 门牌" />
           </el-form-item>
-          <el-form-item label="企业账号">
+          <el-form-item v-if="registerPortal === 'store'" label="ST / SUP 邀请码（选填）">
+            <el-input
+              v-model="registerForm.invite_code"
+              size="large"
+              maxlength="32"
+              autocomplete="off"
+              placeholder="ST-XXXX 直接绑定，SUP-XXXX 提交申请"
+            >
+              <template #prefix><el-icon><Connection /></el-icon></template>
+            </el-input>
+            <p class="field-hint">
+              填 <strong>ST</strong> 注册后直接绑定供货商；填 <strong>SUP</strong>
+              提交绑定申请，由供货商审批；留空则先创建独立门店，之后再申请。
+            </p>
+          </el-form-item>
+          <el-form-item label="企业账号" required>
             <el-input
               v-model="registerForm.username"
               size="large"
@@ -473,7 +529,7 @@ onMounted(() => {
             </el-input>
           </el-form-item>
           <div class="register-row">
-            <el-form-item label="密码">
+            <el-form-item label="密码" required>
               <el-input
                 v-model="registerForm.password"
                 size="large"
@@ -482,7 +538,7 @@ onMounted(() => {
                 placeholder="至少 8 位，含字母和数字"
               />
             </el-form-item>
-            <el-form-item label="确认密码">
+            <el-form-item label="确认密码" required>
               <el-input
                 v-model="registerForm.confirm_password"
                 size="large"
@@ -503,8 +559,8 @@ onMounted(() => {
           <p class="form-note">
             <el-icon><CircleCheck /></el-icon>
             {{ registerPortal === 'store'
-              ? '注册后拥有独立门店身份，再用 ST 码绑定供货商或提交 SUP 申请。'
-              : '注册后自动拥有自己的供货网络，可生成 ST 码并管理绑定门店。' }}
+              ? '门店注册后凭 ST 直接绑定供货商，或填写 SUP 提交申请；也可先创建独立门店，之后再申请。'
+              : '注册即创建自己的供货网络，自动生成 ST 邀请码，可立即管理门店、接单和发货。' }}
           </p>
         </el-form>
 
@@ -514,54 +570,6 @@ onMounted(() => {
         </div>
       </section>
     </main>
-
-    <section class="demo-dock">
-      <header class="demo-head">
-        <div>
-          <span class="demo-kicker">DEMO EXPERIENCE</span>
-          <h2>演示体验入口</h2>
-          <p>门店端 / 供货商端 / 指挥台三端独立演示，方便快速查看完整协同链路。</p>
-        </div>
-        <span class="demo-gate" :class="{ locked: !demoEnabled || !demoAccessAllowed }">
-          <el-icon><Lock /></el-icon>
-          {{ demoGateText }}
-        </span>
-      </header>
-
-      <div class="demo-grid">
-        <button
-          v-for="item in demoItems"
-          :key="item.role"
-          type="button"
-          class="demo-card"
-          :class="[`tone-${item.tone}`, { loading: demoLoading === item.role }]"
-          :disabled="Boolean(demoLoading)"
-          @click="enterDemo(item.role)"
-        >
-          <span class="demo-icon"><el-icon><component :is="item.icon" /></el-icon></span>
-          <span class="demo-copy">
-            <strong>{{ item.title }}</strong>
-            <small>{{ item.scope }}</small>
-            <span>{{ item.description }}</span>
-          </span>
-          <span class="demo-go">
-            <span v-if="demoLoading === item.role" class="demo-loading">进入中</span>
-            <template v-else>
-              进入演示
-              <el-icon><ArrowRight /></el-icon>
-            </template>
-          </span>
-        </button>
-      </div>
-
-      <p v-if="demoError" class="demo-error">
-        <el-icon><Warning /></el-icon>
-        {{ demoError }}
-      </p>
-      <p v-else-if="!demoAccessAllowed" class="demo-help">
-        想快速体验？请先返回家庭端登录 <strong>demo</strong> 演示账号，再进入企业版使用三端演示。
-      </p>
-    </section>
 
     <footer class="page-foot">
       <span>智膳云供 · 企业版</span>
@@ -668,6 +676,138 @@ onMounted(() => {
   color: #166a4e;
 }
 
+.demo-quick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  max-width: 1180px;
+  margin: 4px auto 0;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid rgba(174, 218, 193, 0.9);
+  border-radius: 16px;
+  background:
+    linear-gradient(100deg, rgba(255, 255, 255, 0.96), rgba(240, 252, 245, 0.94)),
+    #fff;
+  box-shadow: 0 12px 30px rgba(35, 92, 63, 0.08);
+}
+
+.demo-quick-copy {
+  display: grid;
+  flex: 0 0 228px;
+  gap: 2px;
+}
+
+.demo-quick-kicker {
+  color: #6d9c83;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+}
+
+.demo-quick-copy strong {
+  color: #143f2d;
+  font-size: 14px;
+  font-weight: 850;
+}
+
+.demo-quick-copy small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #9d4d17;
+  font-size: 10.5px;
+  font-weight: 750;
+  line-height: 1.4;
+}
+
+.demo-quick-actions {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.demo-quick-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 45px;
+  padding: 7px 9px;
+  border: 1px solid #d7eadf;
+  border-radius: 10px;
+  color: #285c43;
+  background: #fbfefc;
+  font-size: 11px;
+  font-weight: 750;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.demo-quick-btn:hover:not(:disabled) {
+  border-color: #81cba7;
+  transform: translateY(-1px);
+  box-shadow: 0 7px 16px rgba(37, 124, 83, 0.12);
+}
+
+.demo-quick-btn:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.demo-quick-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 8px;
+  color: #0d6045;
+  background: #e0f6e9;
+  font-size: 15px;
+}
+
+.demo-quick-btn.tone-teal .demo-quick-icon {
+  color: #0b5b60;
+  background: #e0f4f2;
+}
+
+.demo-quick-btn.tone-amber .demo-quick-icon {
+  color: #8a5615;
+  background: #fff0d7;
+}
+
+.demo-quick-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.demo-quick-go {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 1px;
+  color: #318563;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.demo-quick-error {
+  display: flex;
+  flex-basis: 100%;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  color: #98422c;
+  background: #fff3ed;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 .login-main {
   display: grid;
   grid-template-columns: minmax(0, 1.04fr) minmax(390px, 0.96fr);
@@ -749,38 +889,40 @@ onMounted(() => {
 
 .flow-item {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 11px;
-  padding: 12px 13px;
-  border: 1px solid rgba(174, 242, 208, 0.16);
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid rgba(174, 242, 208, 0.24);
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.075);
   backdrop-filter: blur(5px);
 }
 
 .flow-no {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid rgba(196, 255, 224, 0.18);
-  border-radius: 10px;
-  color: #baf7d6;
-  background: rgba(126, 238, 177, 0.09);
-  font-size: 10px;
-  font-weight: 800;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(196, 255, 224, 0.32);
+  border-radius: 11px;
+  color: #d8ffeb;
+  background: rgba(126, 238, 177, 0.16);
+  font-size: 13px;
+  font-weight: 850;
+  letter-spacing: 0.02em;
 }
 
 .flow-item strong {
-  color: #f3fff9;
-  font-size: 12px;
-  font-weight: 750;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.35;
 }
 
 .flow-item p {
-  margin: 3px 0 0;
-  color: rgba(216, 247, 232, 0.65);
-  font-size: 10px;
+  margin: 4px 0 0;
+  color: rgba(224, 251, 237, 0.8);
+  font-size: 11.5px;
   line-height: 1.65;
 }
 
@@ -792,10 +934,10 @@ onMounted(() => {
   gap: 6px;
   margin-top: 18px;
   padding-top: 14px;
-  border-top: 1px solid rgba(173, 239, 205, 0.14);
-  color: rgba(198, 241, 218, 0.6);
-  font-size: 9.5px;
-  line-height: 1.65;
+  border-top: 1px solid rgba(173, 239, 205, 0.26);
+  color: rgba(222, 250, 235, 0.82);
+  font-size: 11px;
+  line-height: 1.7;
 }
 
 .story-security .el-icon {
@@ -901,9 +1043,14 @@ onMounted(() => {
 
 .field-hint {
   margin: 5px 0 0;
-  color: #93a59a;
-  font-size: 9px;
-  line-height: 1.6;
+  color: #7d9487;
+  font-size: 10px;
+  line-height: 1.65;
+}
+
+.field-hint strong {
+  color: #2e7658;
+  font-weight: 800;
 }
 
 .submit-btn {
@@ -951,19 +1098,48 @@ onMounted(() => {
   color: #5eb88d;
 }
 
+.register-role-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px 10px;
+  margin-bottom: 7px;
+}
+
+.register-role-head > span {
+  color: #345d49;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.register-role-head em {
+  margin-left: 4px;
+  color: #c06a31;
+  font-size: 8.5px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.register-role-head small {
+  color: #718b7c;
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+
 .register-role {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
-  margin-bottom: 15px;
+  margin-bottom: 8px;
 }
 
 .register-role button {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
+  grid-template-columns: 13px 19px minmax(0, 1fr);
   align-items: center;
-  gap: 4px 6px;
-  padding: 9px 10px;
+  gap: 4px 5px;
+  padding: 10px 9px;
   border: 1px solid #dcebe1;
   border-radius: 10px;
   color: #456b57;
@@ -974,10 +1150,27 @@ onMounted(() => {
   cursor: pointer;
 }
 
+.role-radio {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border: 1px solid #b8d2c2;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.role-radio span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: transparent;
+}
+
 .register-role button small {
-  grid-column: 2;
-  color: #91a49a;
-  font-size: 8px;
+  grid-column: 2 / 4;
+  color: #728b7c;
+  font-size: 9.5px;
   font-weight: 500;
   line-height: 1.35;
 }
@@ -987,6 +1180,33 @@ onMounted(() => {
   color: #0e684c;
   background: #e9f9f0;
   box-shadow: inset 0 0 0 1px rgba(82, 188, 137, 0.12);
+}
+
+.register-role button.active .role-radio {
+  border-color: #3aa878;
+}
+
+.register-role button.active .role-radio span {
+  background: #2f9d6e;
+}
+
+.register-admin-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0 0 13px;
+  padding: 7px 9px;
+  border: 1px dashed #dfd5c7;
+  border-radius: 8px;
+  color: #745d44;
+  background: #fffcf6;
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.register-admin-note .el-icon {
+  flex: 0 0 auto;
+  margin-top: 1px;
 }
 
 .register-row {
@@ -1002,202 +1222,16 @@ onMounted(() => {
   gap: 8px;
   margin-top: 15px;
   padding-top: 11px;
-  border-top: 1px solid #edf3ee;
-  color: #9aaca1;
-  font-size: 8px;
+  border-top: 1px solid #e5efe8;
+  color: #657d6f;
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .panel-foot span {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-}
-
-.demo-dock {
-  max-width: 1180px;
-  margin: 20px auto 0;
-  padding: 22px 24px 20px;
-  border: 1px solid rgba(196, 226, 208, 0.9);
-  border-radius: 22px;
-  background: rgba(255, 255, 255, 0.82);
-  box-shadow: 0 16px 38px rgba(40, 88, 63, 0.07);
-  backdrop-filter: blur(8px);
-}
-
-.demo-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 18px;
-}
-
-.demo-kicker {
-  color: #72a088;
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: 0.13em;
-}
-
-.demo-head h2 {
-  margin: 5px 0 4px;
-  color: #1b4935;
-  font-size: 17px;
-  font-weight: 800;
-}
-
-.demo-head p {
-  margin: 0;
-  color: #8c9f93;
-  font-size: 9.5px;
-  line-height: 1.6;
-}
-
-.demo-gate {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 4px;
-  max-width: 300px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  color: #347658;
-  background: #edf8f1;
-  font-size: 8.5px;
-  line-height: 1.5;
-}
-
-.demo-gate.locked {
-  color: #8a7650;
-  background: #fff7e8;
-}
-
-.demo-gate .el-icon {
-  flex: 0 0 auto;
-  margin-top: 1px;
-}
-
-.demo-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 15px;
-}
-
-.demo-card {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr);
-  grid-template-rows: auto auto;
-  gap: 2px 9px;
-  padding: 12px;
-  border: 1px solid #dfede4;
-  border-radius: 13px;
-  color: #365d49;
-  background: #fbfdfb;
-  text-align: left;
-  cursor: pointer;
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.demo-card:hover:not(:disabled) {
-  transform: translateY(-2px);
-  border-color: #9fd6b8;
-  box-shadow: 0 9px 22px rgba(48, 123, 83, 0.1);
-}
-
-.demo-card:disabled {
-  cursor: wait;
-  opacity: 0.74;
-}
-
-.demo-icon {
-  display: grid;
-  grid-row: span 2;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  color: #1a8b5b;
-  background: #e4f8ec;
-  font-size: 16px;
-}
-
-.tone-teal .demo-icon {
-  color: #167c75;
-  background: #e2f7f4;
-}
-
-.tone-amber .demo-icon {
-  color: #a97724;
-  background: #fff3d9;
-}
-
-.demo-copy {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-
-.demo-copy strong {
-  color: #234d38;
-  font-size: 11.5px;
-  font-weight: 800;
-}
-
-.demo-copy small {
-  overflow: hidden;
-  color: #7c9a89;
-  font-size: 8px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.demo-copy span {
-  grid-column: 1 / -1;
-  margin-top: 4px;
-  color: #8fa196;
-  font-size: 8.5px;
-  line-height: 1.5;
-}
-
-.demo-go {
-  display: inline-flex;
-  grid-column: 2;
-  align-items: center;
-  gap: 2px;
-  margin-top: 4px;
-  color: #23845b;
-  font-size: 8.5px;
-  font-weight: 750;
-}
-
-.demo-loading {
-  color: #5f957a;
-}
-
-.demo-error,
-.demo-help {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  margin: 11px 0 0;
-  padding: 7px 9px;
-  border-radius: 8px;
-  font-size: 9px;
-  line-height: 1.55;
-}
-
-.demo-error {
-  color: #a24d36;
-  background: #fff5ef;
-}
-
-.demo-help {
-  color: #8b7a59;
-  background: #fffbf2;
-}
-
-.demo-error .el-icon {
-  flex: 0 0 auto;
-  margin-top: 1px;
 }
 
 .page-foot {
@@ -1208,8 +1242,9 @@ onMounted(() => {
   max-width: 1180px;
   margin: 0 auto;
   padding: 16px 28px 24px;
-  color: #9aada1;
-  font-size: 8.5px;
+  color: #6d8577;
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 @media (max-width: 1023px) {
@@ -1236,6 +1271,42 @@ onMounted(() => {
   }
 
   .session-pill {
+    display: none;
+  }
+
+  .demo-quick {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin: 8px 16px 0;
+    padding: 10px 12px;
+  }
+
+  .demo-quick-copy {
+    flex: 0 0 auto;
+  }
+
+  .demo-quick-actions {
+    gap: 5px;
+  }
+
+  .demo-quick-btn {
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    min-height: 54px;
+    padding: 6px 3px;
+    font-size: 10px;
+    text-align: center;
+  }
+
+  .demo-quick-icon {
+    width: 25px;
+    height: 25px;
+    font-size: 13px;
+  }
+
+  .demo-quick-go {
     display: none;
   }
 
@@ -1274,25 +1345,6 @@ onMounted(() => {
 
   .panel-head h2 {
     font-size: 22px;
-  }
-
-  .demo-dock {
-    margin: 14px 16px 0;
-    padding: 18px 16px 16px;
-    border-radius: 18px;
-  }
-
-  .demo-head {
-    flex-direction: column;
-    gap: 9px;
-  }
-
-  .demo-gate {
-    max-width: none;
-  }
-
-  .demo-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .page-foot {
