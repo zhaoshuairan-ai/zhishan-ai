@@ -100,6 +100,17 @@ let modelHalo: any = null
 let modelAura: any = null
 let modelAuraParticles: any = null
 let modelAuraTexture: any = null
+let accentGroup: any = null
+let holoMaterials: any[] = []
+let heartGlow: any = null
+let heartRing: any = null
+let heartLine: any = null
+let stomachGlow: any = null
+let metabolicNode: any = null
+let jointMotes: any[] = []
+let allergyMotes: any[] = []
+let allergyGroup: any = null
+let headRim: any = null
 let modelBaseMetrics: { minY: number; centerX: number; centerZ: number; sizeY: number } | null = null
 let modelDisplayHeight = 0
 let modelHitMeshes: any[] = []
@@ -346,6 +357,7 @@ function fitModelToViewport() {
     -modelBaseMetrics.minY * scale,
     -modelBaseMetrics.centerZ * scale,
   )
+  syncAccentScale()
   updateModelAura()
 }
 
@@ -369,6 +381,17 @@ function disposeModel() {
   modelShell = null
   modelHalo = null
   modelHitMeshes = []
+  accentGroup = null
+  holoMaterials = []
+  heartGlow = null
+  heartRing = null
+  heartLine = null
+  stomachGlow = null
+  metabolicNode = null
+  jointMotes = []
+  allergyMotes = []
+  allergyGroup = null
+  headRim = null
   if (modelAura) modelAura.visible = false
   if (modelAuraParticles) modelAuraParticles.visible = false
 }
@@ -395,7 +418,7 @@ function makeAuraTexture() {
 
 /**
  * 人物外层柔光：背后一层低透明度蓝青光晕 + 少量上升粒子。
- * 光晕始终在模型后方，避免遮挡橙色脏器、经络和五官。
+ * 光晕始终在模型后方，避免遮挡少量热区光晕和头部面罩。
  */
 function addModelAura() {
   modelAuraTexture = makeAuraTexture()
@@ -403,9 +426,9 @@ function addModelAura() {
 
   const auraMaterial = new THREE.SpriteMaterial({
     map: modelAuraTexture,
-    color: 0x64e8ff,
+    color: 0x58dcff,
     transparent: true,
-    opacity: 0.2,
+    opacity: 0.15,
     depthWrite: false,
     depthTest: true,
     blending: THREE.AdditiveBlending,
@@ -415,7 +438,7 @@ function addModelAura() {
   modelAura.frustumCulled = false
   scene?.add(modelAura)
 
-  const count = 30
+  const count = 46
   const positions = new Float32Array(count * 3)
   const states: Array<{ x: number; z: number; y: number; speed: number; phase: number }> = []
   for (let index = 0; index < count; index += 1) {
@@ -495,9 +518,437 @@ function updateAuraParticles(delta: number) {
   attribute.needsUpdate = true
 }
 
+/* -------------------------------------------------------------------------
+ * 青蓝玻璃全息人体
+ * 原始 GLB 只有一张“解剖贴图”，黄红肌肉/脏器都来自贴图。
+ * 这里直接丢弃贴图，用自定义 Shader 重绘成低饱和青蓝玻璃；
+ * 热区不再依赖贴图，而是用少量独立柔光 Sprite/细线叠加。
+ * ---------------------------------------------------------------------- */
+
+function makeSoftGlowTexture() {
+  if (typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 128
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64)
+  gradient.addColorStop(0, 'rgba(255, 255, 255, 0.96)')
+  gradient.addColorStop(0.18, 'rgba(255, 255, 255, 0.72)')
+  gradient.addColorStop(0.48, 'rgba(255, 255, 255, 0.18)')
+  gradient.addColorStop(1, 'rgba(255, 255, 255, 0)')
+  ctx.fillStyle = gradient
+  ctx.fillRect(0, 0, 128, 128)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  return texture
+}
+
+function registerHoloMaterial(material: any) {
+  holoMaterials.push(material)
+  return material
+}
+
+function makeBodyMaterial() {
+  return registerHoloMaterial(
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uDeep: { value: new THREE.Color('#031826') },
+        uCyan: { value: new THREE.Color('#44dcff') },
+      },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vView;
+        varying vec3 vLocal;
+        void main() {
+          vLocal = position;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormal = normalize(normalMatrix * normal);
+          vView = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform float uTime;
+        uniform vec3 uDeep;
+        uniform vec3 uCyan;
+        varying vec3 vNormal;
+        varying vec3 vView;
+        varying vec3 vLocal;
+
+        void main() {
+          float ndv = abs(dot(normalize(vNormal), normalize(vView)));
+          float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.15);
+          // 极细扫描线：只做一层很淡的呼吸光，不产生肌肉噪点。
+          float scanPhase = fract(vLocal.y * 21.0 - uTime * 0.14);
+          float scan = 1.0 - smoothstep(0.0, 0.032, abs(scanPhase - 0.5));
+          float lowerCool = smoothstep(0.0, 0.34, vLocal.y);
+          vec3 color = mix(uDeep, uCyan, clamp(rim * 1.05 + scan * 0.08, 0.0, 1.0));
+          color += uCyan * lowerCool * 0.018;
+          float alpha = 0.135 + rim * 0.33 + scan * 0.032;
+          gl_FragColor = vec4(color, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending,
+    }),
+  )
+}
+
+function makeHeadMaterial() {
+  return registerHoloMaterial(
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vView;
+        varying vec3 vLocal;
+        void main() {
+          vLocal = position;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormal = normalize(normalMatrix * normal);
+          vView = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform float uTime;
+        varying vec3 vNormal;
+        varying vec3 vView;
+        varying vec3 vLocal;
+        void main() {
+          float ndv = abs(dot(normalize(vNormal), normalize(vView)));
+          float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.75);
+          float visor = smoothstep(0.35, 0.82, vLocal.x) * (1.0 - smoothstep(0.48, 0.82, abs(vLocal.y)));
+          float band = 1.0 - smoothstep(0.0, 0.055, abs(fract(vLocal.y * 8.0 - uTime * 0.07) - 0.5));
+          vec3 deep = vec3(0.025, 0.13, 0.22);
+          vec3 cyan = vec3(0.22, 0.82, 1.0);
+          vec3 color = mix(deep, cyan, clamp(rim * 0.95 + visor * 0.12 + band * 0.05, 0.0, 1.0));
+          float alpha = 0.3 + rim * 0.34 + visor * 0.06 + band * 0.02;
+          gl_FragColor = vec4(color, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending,
+    }),
+  )
+}
+
+function makeHeadGlowMaterial() {
+  return registerHoloMaterial(
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vView;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormal = normalize(normalMatrix * normal);
+          vView = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform float uTime;
+        varying vec3 vNormal;
+        varying vec3 vView;
+        void main() {
+          float edge = 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vView))), 0.0, 1.0);
+          float glow = pow(edge, 1.5);
+          float pulse = 0.82 + 0.18 * sin(uTime * 1.4);
+          gl_FragColor = vec4(vec3(0.16, 0.72, 1.0) * (0.9 + glow), glow * 0.22 * pulse);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+    }),
+  )
+}
+
+function addGlowSprite(
+  parent: any,
+  texture: any,
+  color: number,
+  position: [number, number, number],
+  size: number,
+  opacity: number,
+) {
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    color,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    // 热区属于 HUD 表达，始终浮在玻璃人体表面，避免被透明人体深度遮掉。
+    depthTest: false,
+    // 热区使用普通混合，避免红/橙叠在青蓝人体上被加色洗成灰白。
+    blending: THREE.NormalBlending,
+  })
+  const sprite = new THREE.Sprite(material)
+  sprite.position.set(...position)
+  sprite.scale.set(size, size, 1)
+  sprite.renderOrder = 5
+  parent.add(sprite)
+  return sprite
+}
+
+function hasAllergyShield() {
+  return props.allergies.some((item) => String(item || '').trim().length > 0)
+}
+
+function buildHologramAccents(root: any) {
+  const group = new THREE.Group()
+  group.name = 'health-twin-hologram-accents'
+  accentGroup = group
+  root.add(group)
+
+  const glowTexture = makeSoftGlowTexture()
+  if (!glowTexture) return
+
+  // 头部：光滑的青色面罩 + 一圈很细的轮廓光，彻底盖掉骷髅眼窝/牙齿等贴图细节。
+  const head = new THREE.Group()
+  head.position.set(0.012, 0.895, 0)
+  group.add(head)
+
+  const maskGeometry = new THREE.SphereGeometry(1, 64, 48)
+  const mask = new THREE.Mesh(maskGeometry, makeHeadMaterial())
+  mask.scale.set(0.078, 0.104, 0.071)
+  mask.renderOrder = 4
+  head.add(mask)
+
+  headRim = new THREE.Mesh(maskGeometry, makeHeadGlowMaterial())
+  headRim.scale.set(0.082, 0.109, 0.075)
+  headRim.renderOrder = 3
+  head.add(headRim)
+
+  // 面罩前脸只给一层柔光，不画眼睛/嘴，避免任何“人脸恐怖谷”。
+  const visor = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 48, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x57ddff,
+      transparent: true,
+      opacity: 0.1,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    }),
+  )
+  visor.position.set(0.064, 0.004, 0)
+  visor.scale.set(0.009, 0.072, 0.056)
+  visor.renderOrder = 5
+  head.add(visor)
+
+  // 极细椭圆面罩轮廓，只做“全息显示面”的边界，不形成五官。
+  const faceRingPoints: any[] = []
+  for (let index = 0; index < 64; index += 1) {
+    const angle = (index / 64) * Math.PI * 2
+    faceRingPoints.push(
+      new THREE.Vector3(
+        0.078,
+        0.004 + Math.cos(angle) * 0.071,
+        Math.sin(angle) * 0.052,
+      ),
+    )
+  }
+  const faceRing = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(faceRingPoints),
+    new THREE.LineBasicMaterial({
+      color: 0x83ecff,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  )
+  faceRing.renderOrder = 6
+  head.add(faceRing)
+
+  // 心脏：一小团红/琥珀柔光 + 细线环 + 极小心电折线。
+  heartGlow = addGlowSprite(group, glowTexture, 0xff4f4d, [0.116, 0.682, 0.018], 0.086, 0.58)
+  heartRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.043, 0.0022, 8, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0xff9a74,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    }),
+  )
+  heartRing.position.set(0.12, 0.682, 0.018)
+  heartRing.rotation.y = Math.PI / 2
+  heartRing.renderOrder = 5
+  group.add(heartRing)
+
+  const ecgPoints: any[] = []
+  const ecgShape = [0, 0, 0.004, -0.004, 0.016, -0.011, 0.004, 0.002, 0.006, 0, 0]
+  for (let index = 0; index < 48; index += 1) {
+    const progress = index / 47
+    const shapeIndex = Math.min(ecgShape.length - 1, Math.floor(progress * ecgShape.length))
+    ecgPoints.push(
+      new THREE.Vector3(
+        0.124,
+        0.664 + (ecgShape[shapeIndex] || 0) * 1.8,
+        -0.045 + progress * 0.09,
+      ),
+    )
+  }
+  heartLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(ecgPoints),
+    new THREE.LineBasicMaterial({
+      color: 0xffb08e,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    }),
+  )
+  heartLine.renderOrder = 6
+  group.add(heartLine)
+
+  // 胃部：只有一小点橙色光晕，不铺满腹腔。
+  stomachGlow = addGlowSprite(group, glowTexture, 0xff9a3d, [0.112, 0.585, 0.044], 0.062, 0.36)
+
+  // 腹部代谢核心：小金色节点 + 很细的能量光点。
+  const metabolicGeometry = new THREE.SphereGeometry(0.0075, 16, 12)
+  metabolicNode = new THREE.Mesh(
+    metabolicGeometry,
+    new THREE.MeshBasicMaterial({
+      color: 0xffcf68,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    }),
+  )
+  metabolicNode.position.set(0.112, 0.525, -0.008)
+  metabolicNode.renderOrder = 6
+  group.add(metabolicNode)
+  addGlowSprite(group, glowTexture, 0xffc04f, [0.112, 0.525, -0.008], 0.046, 0.3)
+
+  // 膝/踝：紫红小粒子，只在关节位置点一下。
+  const jointPositions: Array<[number, number, number]> = [
+    [0.092, 0.278, 0.076],
+    [0.092, 0.278, -0.076],
+    [0.086, 0.075, 0.062],
+    [0.086, 0.075, -0.062],
+  ]
+  for (const position of jointPositions) {
+    const mote = addGlowSprite(group, glowTexture, 0xbf72ff, position, 0.022, 0.72)
+    jointMotes.push(mote)
+  }
+
+  // 过敏护盾：只在胸腹外圈撒少量红色粒子，绝不进入头部区域。
+  allergyGroup = new THREE.Group()
+  allergyGroup.visible = hasAllergyShield()
+  group.add(allergyGroup)
+
+  for (let index = 0; index < 20; index += 1) {
+    const angle = (index / 20) * Math.PI * 2
+    const position: [number, number, number] = [
+      0.098 + Math.cos(angle * 2) * 0.014,
+      0.6 + Math.sin(angle) * 0.135,
+      Math.cos(angle) * 0.265,
+    ]
+    const mote = addGlowSprite(allergyGroup, glowTexture, 0xff4f63, position, 0.016, 0.62)
+    allergyMotes.push(mote)
+  }
+
+  // 护盾粒子外圈再加一条断续的红色细弧，强调“过敏防线”但不填色。
+  const shieldPoints: any[] = []
+  for (let index = 0; index < 72; index += 1) {
+    const angle = (index / 72) * Math.PI * 2
+    shieldPoints.push(
+      new THREE.Vector3(
+         0.088,
+        0.6 + Math.sin(angle) * 0.145,
+        Math.cos(angle) * 0.27,
+      ),
+    )
+  }
+  const shieldArc = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(shieldPoints),
+    new THREE.LineBasicMaterial({
+      color: 0xff5c6d,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    }),
+  )
+  shieldArc.renderOrder = 5
+  allergyGroup.add(shieldArc)
+
+  group.scale.setScalar(modelDisplayHeight || targetModelHeight())
+}
+
+function syncAccentScale() {
+  if (accentGroup) accentGroup.scale.setScalar(modelDisplayHeight || targetModelHeight())
+}
+
+function applyHologramMaterial(root: any) {
+  const bodyMaterial = makeBodyMaterial()
+  root.traverse((object: any) => {
+    if (!object.isMesh || !object.material) return
+    const materials = Array.isArray(object.material) ? object.material : [object.material]
+    for (const material of materials) {
+      material?.map?.dispose?.()
+      if (material?.emissiveMap && material.emissiveMap !== material.map) material.emissiveMap.dispose?.()
+      material?.dispose?.()
+    }
+    object.material = bodyMaterial
+    object.renderOrder = 2
+    object.frustumCulled = false
+  })
+}
+
+function animateHologramAccents() {
+  const pulse = 0.5 + 0.5 * Math.sin(elapsed * 2.2)
+  if (heartGlow) {
+    const material = heartGlow.material
+    if (material) material.opacity = 0.44 + pulse * 0.2
+    const size = 0.084 + pulse * 0.012
+    heartGlow.scale.set(size, size, 1)
+  }
+  if (heartRing) {
+    const scale = 1 + pulse * 0.08
+    heartRing.scale.set(scale, scale, 1)
+    if (heartRing.material) heartRing.material.opacity = 0.58 + pulse * 0.2
+  }
+  if (heartLine?.material) {
+    heartLine.material.opacity = 0.58 + pulse * 0.24
+  }
+  if (stomachGlow?.material) {
+    stomachGlow.material.opacity = 0.28 + pulse * 0.12
+  }
+  if (metabolicNode?.material) {
+    metabolicNode.material.opacity = 0.68 + pulse * 0.26
+  }
+  const jointPulse = 0.52 + 0.26 * (0.5 + 0.5 * Math.sin(elapsed * 2.8 + 1.2))
+  for (const mote of jointMotes) {
+    if (mote.material) mote.material.opacity = jointPulse
+  }
+  const allergyPulse = 0.42 + 0.2 * (0.5 + 0.5 * Math.sin(elapsed * 1.4))
+  for (const mote of allergyMotes) {
+    if (mote.material) mote.material.opacity = allergyPulse
+  }
+}
+
 /**
- * 模型只保留一层很薄的青色菲涅尔壳；主体仍然使用原始 PBR 贴图，
- * 这样既不会出现黑底/灰底矩形，也能在深蓝背景上形成全息边缘光。
+ * 在玻璃人体外再叠一层很薄的青色菲涅尔边缘光。
+ * 只勾轮廓，不覆盖胸腹内部，避免把青蓝人体重新洗成暖色。
  */
 function addHoloShell(root: any, sourceMesh: any) {
   const material = new THREE.ShaderMaterial({
@@ -524,8 +975,8 @@ function addHoloShell(root: any, sourceMesh: any) {
         float rim = pow(1.0 - clamp(dot(normalize(vNormal), normalize(vView)), 0.0, 1.0), 2.6);
         float scanBand = 0.035 * smoothstep(0.035, 0.0, abs(vUv.y - fract(uTime * 0.045)));
         float pulse = 0.84 + 0.16 * sin(uTime * 1.8);
-        vec3 color = vec3(0.08, 0.62, 0.78);
-        float alpha = (rim * 0.58 + scanBand) * pulse;
+        vec3 color = vec3(0.1, 0.7, 0.92);
+        float alpha = (rim * 0.42 + scanBand * 0.7) * pulse;
         gl_FragColor = vec4(color * (0.75 + rim * 0.9), alpha);
       }
     `,
@@ -538,12 +989,12 @@ function addHoloShell(root: any, sourceMesh: any) {
   shell.position.copy(sourceMesh.position)
   shell.quaternion.copy(sourceMesh.quaternion)
   shell.scale.copy(sourceMesh.scale).multiplyScalar(1.008)
-  shell.renderOrder = 2
+  shell.renderOrder = 3
   shell.frustumCulled = false
   root.add(shell)
   modelShell = shell
 
-  // 第二层更宽的外发光只渲染背面，只在轮廓外侧形成柔和光晕，不覆盖五官和体内结构。
+  // 第二层更宽的外发光只渲染背面，只在轮廓外侧形成柔和光晕，不覆盖面罩和少量热区。
   const haloMaterial = new THREE.ShaderMaterial({
     uniforms: { uTime: { value: 0 } },
     vertexShader: `
@@ -661,28 +1112,10 @@ function loadModel() {
 
       let sourceMesh: any = null
       root.traverse((object: any) => {
-        if (!object.isMesh || !object.material) return
-        sourceMesh = sourceMesh || object
-        const materials = Array.isArray(object.material) ? object.material : [object.material]
-        for (const material of materials) {
-          if (material.map) {
-            material.map.colorSpace = THREE.SRGBColorSpace
-            material.map.anisotropy = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 1)
-          }
-          material.transparent = true
-          material.opacity = 0.94
-          material.depthWrite = true
-          material.side = THREE.DoubleSide
-          material.roughness = 0.54
-          material.metalness = 0.04
-          material.color?.set?.('#e4f5f6')
-          // 暖色自发光只抬亮贴图里偏橙黄的脏器/组织，不把整个模型洗成青色。
-          material.emissive = new THREE.Color('#452113')
-          material.emissiveMap = material.map || null
-          material.emissiveIntensity = 0.9
-          material.needsUpdate = true
-        }
+        if (object.isMesh && object.material && !sourceMesh) sourceMesh = object
       })
+      // 不再使用解剖贴图；全身统一重绘为青蓝透明玻璃材质。
+      applyHologramMaterial(root)
       if (sourceMesh) addHoloShell(root, sourceMesh)
       addModelHits(root)
 
@@ -694,6 +1127,8 @@ function loadModel() {
       modelGroup = group
       fitModelToViewport()
       applyModelTransform()
+      buildHologramAccents(group)
+      syncAccentScale()
       setModelAuraVisible(true)
       modelState.value = 'ready'
       modelProgress.value = 1
@@ -850,9 +1285,10 @@ function buildScene() {
   const frontFill = new THREE.PointLight(0x8fe8ff, 3.0, 6.5, 2)
   frontFill.position.set(0, 2.2, 2.7)
   scene.add(frontFill)
-  const organWarmth = new THREE.PointLight(0xffa35e, 4.2, 1.9, 2)
-  organWarmth.position.set(0.12, 0.55, 0.85)
-  scene.add(organWarmth)
+  // 全身只保留冷色补光；红/橙/金只由热区 Sprite 局部表达。
+  const chestFill = new THREE.PointLight(0x3fcfff, 1.8, 3.2, 2)
+  chestFill.position.set(0.3, 0.8, 1.2)
+  scene.add(chestFill)
 
   updateBaseY()
   addModelAura()
@@ -915,6 +1351,10 @@ function tick(now: number) {
   if (modelHalo?.material?.uniforms?.uTime) {
     modelHalo.material.uniforms.uTime.value = elapsed
   }
+  for (const material of holoMaterials) {
+    if (material?.uniforms?.uTime) material.uniforms.uTime.value = elapsed
+  }
+  animateHologramAccents()
   updateAuraParticles(delta)
   renderer.render(scene, camera)
 }
@@ -946,6 +1386,17 @@ function cleanup() {
   modelAura = null
   modelAuraParticles = null
   modelAuraTexture = null
+  accentGroup = null
+  holoMaterials = []
+  heartGlow = null
+  heartRing = null
+  heartLine = null
+  stomachGlow = null
+  metabolicNode = null
+  jointMotes = []
+  allergyMotes = []
+  allergyGroup = null
+  headRim = null
   modelBaseMetrics = null
   modelDisplayHeight = 0
   modelHitMeshes = []
@@ -1005,6 +1456,14 @@ watch(
   (tickValue) => {
     if (tickValue) scanBoostUntil = performance.now() + 2400
   },
+)
+
+watch(
+  () => props.allergies,
+  () => {
+    if (allergyGroup) allergyGroup.visible = hasAllergyShield()
+  },
+  { deep: true },
 )
 
 watch(webgl, (value) => {
