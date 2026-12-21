@@ -378,17 +378,81 @@ def resolve_scope_for_user(
     return SupplyScope(role="supplier", supplier=supplier, bound_stores=bound)
 
 
+def _contact_snapshot(role: str, *, store: Store | None = None, supplier: SupplySupplier | None = None) -> dict:
+    if role == "supplier" and supplier is not None:
+        return {
+            "contact_name": supplier.contact_name or "",
+            "phone": supplier.phone or "",
+            "service_hours": supplier.service_hours or "",
+            "supply_note": supplier.supply_note or "",
+        }
+    if role == "store" and store is not None:
+        return {
+            "contact_name": store.manager or "",
+            "phone": store.phone or "",
+            "business_hours": store.business_hours or "",
+            "receiving_note": store.receiving_note or "",
+            "display_note": store.display_note or "",
+        }
+    return {}
+
+
+def _unbound_identity(user, portal: str) -> dict:
+    """未绑定企业身份：只返回引导页需要的最小信息，绝不夹带默认门店/网络数据。"""
+    normalized = portal if portal in ("store", "supplier") else "store"
+    return {
+        "role": normalized,
+        "role_label": f"{SUPPLY_ROLE_LABELS[normalized]}（待绑定）",
+        "portal": normalized,
+        "account_name": getattr(user, "display_name", "") or getattr(user, "username", ""),
+        "username": getattr(user, "username", ""),
+        "user": user.to_public() if hasattr(user, "to_public") else {},
+        "store": None,
+        "supplier": None,
+        "store_id": None,
+        "store_name": "",
+        "supplier_id": None,
+        "supplier_name": "",
+        "network_name": "未绑定供货网络",
+        "bound_store_count": 0,
+        "is_bound": False,
+        "binding_status": "unbound",
+        "onboarding_required": True,
+        "binding_notice": "未绑定门店 / 未绑定供货网络",
+        "contact": {},
+        "can_edit_contact": False,
+        "unbind_requested_at": None,
+        "is_network_owner": False,
+        "can_demo_switch": bool(getattr(user, "is_demo", False)),
+        "demo_mode": bool(current_app.config.get("SUPPLY_DEMO_MODE", False)),
+        "permission_note": "未绑定账号不能查看看板、提交要货或访问其他门店数据；请输入 ST / SUP 邀请码完成绑定。",
+    }
+
+
 def identity_for_user(user) -> dict:
-    """返回前端登录后的只读身份快照，不包含其他门店 / 网络数据。"""
+    """返回前端登录后的只读身份快照，不包含其他门店 / 网络数据。
+
+    未绑定账号也返回一个 onboarding 身份，但所有企业数据接口仍会因
+    role_for_user 为空而拒绝，避免把默认测试门店当成新账号的绑定。
+    """
     role = role_for_user(user)
     if role is None:
-        raise ForbiddenError("该账号未开通企业版身份")
+        portal = str(getattr(user, "enterprise_portal", "") or "").strip().lower()
+        if portal not in ("store", "supplier"):
+            raise ForbiddenError("该账号未开通企业版身份，请先输入邀请码绑定")
+        return _unbound_identity(user, portal)
+
     store = db.session.get(Store, user.store_id) if role == "store" and user.store_id else None
     supplier = (
         db.session.get(SupplySupplier, user.supplier_id)
         if role == "supplier" and user.supplier_id
         else None
     )
+    if role == "store" and store is None:
+        return _unbound_identity(user, "store")
+    if role == "supplier" and supplier is None:
+        return _unbound_identity(user, "supplier")
+
     # 门店端只返回自身与所属网络名称，不返回供货商的绑定门店列表 / 邀请码。
     network_supplier = supplier if role == "supplier" else (store.supplier if store else None)
     if role == "admin":
@@ -402,6 +466,17 @@ def identity_for_user(user) -> dict:
             Store.query.filter_by(supplier_id=supplier.id).count() if supplier else 0
         )
         network_name = supplier.name if supplier else "未绑定供货网络"
+
+    if role == "store":
+        binding_notice = (
+            f"已绑定至{store.name}（{store.code}）"
+            + (f" · {network_supplier.name}" if network_supplier else " · 未绑定供货网络")
+        )
+    elif role == "supplier":
+        binding_notice = f"已绑定至{supplier.name}"
+    else:
+        binding_notice = "指挥台 · 全局数据权限"
+
     return {
         "role": role,
         "role_label": SUPPLY_ROLE_LABELS.get(role, role),
@@ -417,7 +492,21 @@ def identity_for_user(user) -> dict:
         "supplier_name": network_supplier.name if network_supplier else "",
         "network_name": network_name,
         "bound_store_count": bound_count,
-        "is_bound": bool(store.supplier_id) if role == "store" and store else bool(supplier),
+        "is_bound": True
+        if role == "admin"
+        else (bool(store.supplier_id) if role == "store" and store else bool(supplier)),
+        "binding_status": "bound" if (role == "admin" or network_supplier) else "network_unbound",
+        "onboarding_required": False,
+        "binding_notice": binding_notice,
+        "contact": _contact_snapshot(role, store=store, supplier=supplier),
+        "can_edit_contact": role in ("store", "supplier", "admin"),
+        "unbind_requested_at": (
+            store.unbind_requested_at.isoformat() + "Z"
+            if role == "store" and store and store.unbind_requested_at
+            else supplier.unbind_requested_at.isoformat() + "Z"
+            if role == "supplier" and supplier and supplier.unbind_requested_at
+            else None
+        ),
         "is_network_owner": bool(
             role == "supplier"
             and supplier
@@ -427,6 +516,100 @@ def identity_for_user(user) -> dict:
         "can_demo_switch": bool(getattr(user, "is_demo", False)),
         "demo_mode": bool(current_app.config.get("SUPPLY_DEMO_MODE", False)),
         "permission_note": DEMO_PERMISSION_NOTE,
+    }
+
+
+def bind_enterprise_account(user, payload: dict, *, ip: str = "") -> dict:
+    """未绑定账号通过有效 ST/SUP 邀请码建立企业身份。
+
+    - ST：为该账号创建独立门店，并立即绑定邀请码所属供货网络；
+    - SUP：把账号加入邀请码所属供货网络。
+    任何角色、绑定关系都只在这里显式写入，绝不从 query/localStorage 推断。
+    """
+    if getattr(user, "role", "") == "admin":
+        raise ForbiddenError("管理员账号不需要绑定企业身份")
+    mode = str(payload.get("mode") or payload.get("portal") or "").strip().lower()
+    if mode not in ("store", "supplier"):
+        raise ValidationError("绑定类型只能是 store 或 supplier")
+    current_role = role_for_user(user)
+    missing_target = (
+        current_role == mode
+        and ((mode == "store" and not user.store_id) or (mode == "supplier" and not user.supplier_id))
+    )
+    if current_role is not None and not missing_target:
+        raise ConflictError("该账号已完成企业绑定，请到“绑定详情”查看或申请解绑")
+    invite_code = str(payload.get("invite_code") or "").strip().upper()
+    invite_type = "store" if mode == "store" else "supplier"
+    invite = _find_invite(invite_code, invite_type)
+    supplier = invite.supplier
+    if supplier is None or supplier.status != "active":
+        raise ConflictError("邀请码所属供货网络已停用")
+
+    now = utcnow()
+    actor = actor_from_user(user)
+    actor["ip"] = ip
+    bound_store: Store | None = None
+    if mode == "store":
+        store_name = str(payload.get("store_name") or "").strip()[:80]
+        if not store_name:
+            store_name = f"{getattr(user, 'display_name', '') or getattr(user, 'username', '')}的门店"
+        contact_name = str(payload.get("contact_name") or getattr(user, "real_name", "") or getattr(user, "display_name", "") or getattr(user, "username", "")).strip()[:40]
+        phone = str(payload.get("phone") or getattr(user, "phone", "") or "").strip()[:30]
+        store = Store(
+            name=store_name,
+            code=_generate_store_code(),
+            address=str(payload.get("address") or "").strip()[:200],
+            manager=contact_name,
+            phone=phone,
+            display_note="通过 ST 邀请码绑定创建",
+            business_hours=str(payload.get("business_hours") or "08:00-20:00")[:80],
+            receiving_note=str(payload.get("receiving_note") or "")[:300],
+            status="active",
+            supplier_id=supplier.id,
+            supplier_bound_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        db.session.add(store)
+        db.session.flush()
+        bound_store = store
+        user.supply_role = "store"
+        user.store_id = store.id
+        user.supplier_id = None
+        user.enterprise_portal = "store"
+        _consume_invite(invite, role="store", store=store, supplier=supplier, actor=actor)
+        detail = f"新账号使用 ST 邀请码绑定门店「{store.name}」至「{supplier.name}」"
+        action = "join_store"
+    else:
+        user.supply_role = "supplier"
+        user.supplier_id = supplier.id
+        user.store_id = None
+        user.enterprise_portal = "supplier"
+        _consume_invite(invite, role="supplier", store=None, supplier=supplier, actor=actor)
+        detail = f"新账号使用 SUP 邀请码绑定供货网络「{supplier.name}」"
+        action = "join_supplier"
+
+    record_audit(
+        actor=actor,
+        action=action,
+        role=mode,
+        store=bound_store,
+        supplier=supplier,
+        object_type="invite",
+        object_id=invite.id,
+        object_no=invite.code,
+        detail=detail,
+        commit=False,
+    )
+    db.session.commit()
+    return {
+        "session": identity_for_user(user),
+        "user": user.to_public(),
+        "message": (
+            f"已绑定至门店「{bound_store.name}」"
+            if mode == "store" and bound_store is not None
+            else f"已绑定至供货网络「{supplier.name}」"
+        ),
     }
 
 
@@ -1216,6 +1399,232 @@ def get_collaboration(
     return collaboration_payload(
         scope or resolve_scope(role=role, store_id=store_id, supplier_id=supplier_id)
     )
+
+
+CONTACT_IMMUTABLE_FIELDS = {
+    "store_name",
+    "supplier_name",
+    "network_name",
+    "store_id",
+    "supplier_id",
+    "role",
+    "supply_role",
+    "owner_user_id",
+}
+
+
+def _contact_text(payload: dict, key: str, label: str, max_len: int, *, required: bool) -> str:
+    value = str(payload.get(key) or "").strip()
+    if required and not value:
+        raise ValidationError(f"请填写{label}")
+    if len(value) > max_len:
+        raise ValidationError(f"{label}不能超过 {max_len} 个字符")
+    return value
+
+
+def update_contact_profile(user, payload: dict, *, scope: SupplyScope) -> dict:
+    """按当前企业角色修改联系资料；名称、ID、网络与绑定关系一律拒绝。"""
+    protected = sorted(CONTACT_IMMUTABLE_FIELDS.intersection(payload.keys()))
+    if protected:
+        actor = actor_from_user(user)
+        record_audit(
+            actor=actor,
+            action="update_contact",
+            scope=scope,
+            object_type="account",
+            object_id=user.id,
+            object_no=user.username,
+            result="failed",
+            detail=f"拒绝修改企业敏感字段：{', '.join(protected)}",
+        )
+        raise ValidationError(
+            "门店/供货商名称、角色和绑定关系不能直接修改，请走管理员审批或重新邀请码绑定",
+            details={"immutable_fields": protected},
+        )
+
+    contact_name = _contact_text(payload, "contact_name", "联系人", 40, required=True)
+    phone = _contact_text(payload, "phone", "联系电话", 30, required=True)
+    if not re.search(r"\d{5,}", phone):
+        raise ValidationError("联系电话格式不正确")
+
+    if scope.role == "store":
+        store = scope.store
+        if store is None:
+            raise NotFoundError("门店不存在")
+        store.manager = contact_name
+        store.phone = phone
+        store.business_hours = _contact_text(payload, "business_hours", "营业/收货时间", 80, required=False)
+        store.receiving_note = _contact_text(
+            payload, "receiving_note", "收货注意事项", 300, required=False
+        )
+        store.display_note = _contact_text(
+            payload, "display_note", "门店展示备注", 300, required=False
+        )
+        store.updated_at = utcnow()
+        user.display_name = contact_name
+        user.phone = phone
+        detail = f"更新门店联系资料：{store.name} / {contact_name} / {phone}"
+    elif scope.role == "supplier":
+        supplier = scope.supplier
+        if supplier is None:
+            raise NotFoundError("供货网络不存在")
+        supplier.contact_name = contact_name
+        supplier.phone = phone
+        supplier.service_hours = _contact_text(
+            payload, "service_hours", "配送/客服时间", 80, required=False
+        )
+        supplier.supply_note = _contact_text(
+            payload, "supply_note", "供货备注", 300, required=False
+        )
+        supplier.updated_at = utcnow()
+        user.display_name = contact_name
+        user.phone = phone
+        detail = f"更新供货网络联系资料：{supplier.name} / {contact_name} / {phone}"
+    else:
+        email = _contact_text(payload, "email", "通知邮箱", 120, required=False)
+        if email and not re.match(r"^[^@\s]{1,64}@[^@\s]{1,120}\.[A-Za-z]{2,8}$", email):
+            raise ValidationError("通知邮箱格式不正确")
+        user.display_name = contact_name
+        user.phone = phone
+        user.email = email or None
+        detail = f"更新指挥台联系资料：{contact_name} / {phone}"
+
+    db.session.commit()
+    record_audit(
+        actor=actor_from_user(user),
+        action="update_contact",
+        scope=scope,
+        object_type="account",
+        object_id=user.id,
+        object_no=user.username,
+        detail=detail,
+    )
+    return {
+        "session": identity_for_user(user),
+        "user": user.to_public(),
+        "message": "联系资料已更新",
+    }
+
+
+def request_enterprise_unbind(user, payload: dict, *, scope: SupplyScope) -> dict:
+    """提交解绑申请并写审计；真正解绑仍由供货商/指挥台审批执行。"""
+    reason = str(payload.get("reason") or "").strip()[:300]
+    now = utcnow()
+    if scope.role == "store":
+        store = scope.store
+        if store is None:
+            raise NotFoundError("门店不存在")
+        if not store.supplier_id:
+            raise ConflictError("当前门店尚未绑定供货网络")
+        store.unbind_requested_at = now
+        store.unbind_reason = reason or "门店申请调整供货网络"
+        db.session.commit()
+        record_audit(
+            actor=actor_from_user(user),
+            action="request_unbind",
+            scope=scope,
+            object_type="store",
+            object_id=store.id,
+            object_no=store.code,
+            detail=f"门店申请解绑「{store.supplier.name if store.supplier else '当前网络'}」：{store.unbind_reason}",
+        )
+        return {
+            "message": "解绑申请已提交，请联系供货商 Owner 或指挥台审批；审批前门店仍保持只读绑定状态",
+            "session": identity_for_user(user),
+        }
+    if scope.role == "supplier":
+        supplier = scope.supplier
+        if supplier is None:
+            raise NotFoundError("供货网络不存在")
+        supplier.unbind_requested_at = now
+        supplier.unbind_reason = reason or "供货商申请调整绑定关系"
+        db.session.commit()
+        record_audit(
+            actor=actor_from_user(user),
+            action="request_unbind",
+            scope=scope,
+            object_type="supplier",
+            object_id=supplier.id,
+            object_no=supplier.invite_code,
+            detail=f"供货商申请调整绑定关系：{supplier.unbind_reason}",
+        )
+        return {
+            "message": "调整申请已提交，请联系指挥台处理；处理前供货网络与门店绑定关系不变",
+            "session": identity_for_user(user),
+        }
+    raise ForbiddenError("指挥台账号无需解绑企业关系")
+
+
+def list_unbound_accounts() -> list[dict]:
+    """指挥台可选择尚未绑定企业的普通账号进行分配。"""
+    users = (
+        User.query.filter(User.role == "user", User.supply_role.is_(None))
+        .order_by(User.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    return [user.to_public() for user in users]
+
+
+def assign_enterprise_identity(
+    *,
+    username: str,
+    target_type: str,
+    target_id: int,
+    actor: dict | None = None,
+) -> dict:
+    """指挥台显式分配门店/供货网络；这是“等待分配”落地入口，写审计。"""
+    user = User.query.filter_by(username=str(username or "").strip()).first()
+    if user is None:
+        raise NotFoundError("待分配的账号不存在")
+    if user.role == "admin":
+        raise ForbiddenError("管理员账号不能分配为企业门店/供货商")
+    if user.supply_role or user.store_id or user.supplier_id:
+        raise ConflictError("该账号已完成企业绑定，请先由指挥台解绑后再分配")
+    if target_type not in ("store", "supplier"):
+        raise ValidationError("target_type 只能是 store 或 supplier")
+
+    bound_store: Store | None = None
+    bound_supplier: SupplySupplier | None = None
+    if target_type == "store":
+        bound_store = db.session.get(Store, int(target_id))
+        if bound_store is None:
+            raise NotFoundError("门店不存在")
+        user.supply_role = "store"
+        user.store_id = bound_store.id
+        user.supplier_id = None
+        user.enterprise_portal = "store"
+    else:
+        bound_supplier = db.session.get(SupplySupplier, int(target_id))
+        if bound_supplier is None:
+            raise NotFoundError("供货网络不存在")
+        if bound_supplier.status != "active":
+            raise ConflictError("供货网络已停用，不能分配账号")
+        # 已有 Owner 时仅作为协同成员加入，不抢占 Owner 身份。
+        if bound_supplier.owner_user_id is None:
+            bound_supplier.owner_user_id = user.id
+        user.supply_role = "supplier"
+        user.supplier_id = bound_supplier.id
+        user.store_id = None
+        user.enterprise_portal = "supplier"
+
+    record_audit(
+        actor=actor or {},
+        action="assign_enterprise",
+        role="admin",
+        store=bound_store,
+        supplier=bound_supplier,
+        object_type="account",
+        object_id=user.id,
+        object_no=user.username,
+        detail=(
+            f"指挥台将账号「{user.username}」分配到"
+            f"{'门店「' + bound_store.name + '」' if bound_store else '供货网络「' + bound_supplier.name + '」'}"
+        ),
+        commit=False,
+    )
+    db.session.commit()
+    return {"user": user.to_public(), "session": identity_for_user(user)}
 
 
 def join_collaboration(

@@ -21,6 +21,8 @@ import { ApiError } from '@/api/client'
 import { formatBytes } from '@/utils/format'
 
 import AboutPanel from '@/components/AboutPanel.vue'
+import PersonalProfileDialog from '@/components/PersonalProfileDialog.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 
 
 
@@ -93,6 +95,7 @@ const assistantLabel = computed(() => {
 /* ---------------- 弹层 ---------------- */
 
 const accountOpen = ref(false)
+const profileOpen = ref(false)
 
 const serviceOpen = ref(false)
 
@@ -299,6 +302,10 @@ const savingName = ref(false)
 const pwdForm = reactive({ old_password: '', new_password: '', confirm: '' })
 
 
+
+function openProfileEditor() {
+  profileOpen.value = true
+}
 
 function startEditName() {
   displayNameDraft.value = auth.user?.display_name || auth.user?.username || ''
@@ -848,6 +855,15 @@ onMounted(async () => {
     <el-dialog v-model="accountOpen" title="账号与安全" width="min(94vw, 460px)" @closed="resetAccountDialog">
 
       <div class="info-list">
+
+        <div class="info-row profile-entry-row">
+          <span>个人资料</span>
+          <button type="button" class="profile-entry-btn" @click="openProfileEditor">
+            <UserAvatar :avatar="auth.user?.avatar" :name="auth.user?.display_name || auth.user?.username" :size="26" />
+            <strong>{{ auth.user?.display_name || '编辑头像 / 称呼 / 联系方式' }}</strong>
+            <el-icon><ArrowRight /></el-icon>
+          </button>
+        </div>
 
         <div class="info-row"><span>用户名</span><strong>{{ auth.user?.username || '—' }}</strong></div>
 
@@ -1431,6 +1447,8 @@ onMounted(async () => {
       </template>
 
     </el-dialog>
+
+    <PersonalProfileDialog v-model="profileOpen" />
 
   </div>
 
@@ -2343,6 +2361,35 @@ onMounted(async () => {
 
 
 /* ---------- 账号与安全弹窗：昵称 / 密码可见性 ---------- */
+.profile-entry-row {
+  align-items: center;
+}
+
+.profile-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 68%;
+  padding: 5px 8px;
+  border: 1px solid rgba(188, 222, 206, 0.85);
+  border-radius: 10px;
+  color: #245b47;
+  background: rgba(244, 252, 247, 0.85);
+  cursor: pointer;
+}
+
+.profile-entry-btn strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.profile-entry-btn:hover {
+  border-color: #82c5a9;
+  background: #ecfaf2;
+}
+
 .info-row--name {
   align-items: center;
 }

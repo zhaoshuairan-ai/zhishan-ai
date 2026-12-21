@@ -29,6 +29,21 @@ bp = Blueprint("auth", __name__)
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fa5]{3,20}$")
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,120}\.[A-Za-z]{2,8}$")
+PHONE_RE = re.compile(r"^\+?[0-9][0-9\-\s*()]{5,29}$")
+AVATAR_DATA_RE = re.compile(r"^data:image/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\s]+$", re.I)
+PROFILE_AVATAR_PRESETS = {"chef", "mint", "tomato", "leaf", "grain", "sun"}
+# 这些字段只能由注册、管理员或企业绑定流程维护，个人资料接口一律拒绝。
+PROFILE_IMMUTABLE_FIELDS = {
+    "username",
+    "role",
+    "supply_role",
+    "store_id",
+    "supplier_id",
+    "enterprise_portal",
+    "family_id",
+    "password_hash",
+    "is_demo",
+}
 
 # 简易登录限流（单进程内存实现，生产多实例部署建议换成 Redis）
 _FAILED: dict[str, list[float]] = {}
@@ -93,9 +108,17 @@ def register():
     user = User(
         username=username,
         display_name=display_name,
+        real_name=display_name,
         email=email or None,
         password_hash=hash_password(password),
         is_demo=False,
+        is_active=True,
+        role="user",
+        # 新注册普通账号从空白企业状态开始：没有门店/供货网络，也不预选企业角色。
+        supply_role=None,
+        enterprise_portal=None,
+        store_id=None,
+        supplier_id=None,
     )
     db.session.add(user)
     db.session.commit()
@@ -192,10 +215,142 @@ def change_password():
     )
 
 
+def _profile_payload(user: User) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name or user.username,
+        "real_name": user.real_name or user.display_name or user.username,
+        "avatar": user.avatar or "",
+        "phone": user.phone or "",
+        "email": user.email or "",
+        "default_city": user.default_city or "",
+        "family_name": user.family_name or "",
+        "note": user.note or "",
+        "role": user.role,
+        "supply_role": user.supply_role,
+        "is_demo": bool(user.is_demo),
+    }
+
+
+def _validate_phone(value: str) -> str:
+    if not value:
+        return ""
+    if not PHONE_RE.match(value):
+        raise ValidationError("手机号格式不正确，请填写 6-30 位数字，可含 +、-、空格或 *")
+    return value
+
+
+def _validate_avatar(value: str) -> str:
+    if not value:
+        return ""
+    if value in PROFILE_AVATAR_PRESETS:
+        return value
+    if not AVATAR_DATA_RE.match(value):
+        raise ValidationError("头像格式不支持，请选择预设头像或上传 JPG/PNG/WEBP 图片")
+    if len(value) > 400_000:
+        raise ValidationError("上传头像过大，请选择 2MB 以内的图片")
+    return value
+
+
+def _audit_profile_event(user: User, detail: str, *, result: str = "success") -> None:
+    """资料更新写审计；审计失败不能回滚已经成功的资料修改。"""
+    try:
+        from ..services.supply_service import actor_from_user, record_audit, role_for_user
+
+        actor = actor_from_user(user)
+        record_audit(
+            actor=actor,
+            action="update_profile",
+            role=role_for_user(user) or "user",
+            object_type="account",
+            object_id=user.id,
+            object_no=user.username,
+            result=result,
+            detail=detail,
+        )
+    except Exception:  # noqa: BLE001 - 审计降级不阻断资料保存
+        db.session.rollback()
+
+
+def _audit_profile_update(user: User, detail: str) -> None:
+    _audit_profile_event(user, detail)
+
+
+@bp.get("/auth/profile")
+@login_required
+def get_profile():
+    user: User = g.current_user
+    return ok({"user": user.to_public(), "profile": _profile_payload(user)})
+
+
+@bp.patch("/auth/profile")
+@bp.put("/auth/profile/full")
+@login_required
+def update_full_profile():
+    """更新账号本人资料；用户名、角色、健康画像和企业绑定关系不可在此修改。"""
+    payload = json_body()
+    protected = sorted(PROFILE_IMMUTABLE_FIELDS.intersection(payload.keys()))
+    if protected:
+        _audit_profile_event(
+            g.current_user,
+            f"拒绝修改个人资料敏感字段：{', '.join(protected)}",
+            result="failed",
+        )
+        raise ValidationError(
+            "用户名、账号角色、企业绑定关系不能在此修改",
+            details={"immutable_fields": protected},
+        )
+
+    user: User = g.current_user
+    display_name = clean_text(
+        payload.get("display_name", user.display_name),
+        max_len=20,
+        field="昵称",
+        allow_empty=False,
+    ).strip()
+    real_name = clean_text(
+        payload.get("real_name", user.real_name or user.display_name),
+        max_len=20,
+        field="称呼",
+        allow_empty=False,
+    ).strip()
+    phone = _validate_phone(
+        clean_text(payload.get("phone", user.phone), max_len=30, field="手机号") or ""
+    )
+    email = clean_text(payload.get("email", user.email or ""), max_len=120, field="邮箱") or ""
+    if email and not EMAIL_RE.match(email):
+        raise ValidationError("邮箱格式不正确")
+    default_city = clean_text(
+        payload.get("default_city", user.default_city), max_len=80, field="默认城市"
+    )
+    family_name = clean_text(
+        payload.get("family_name", user.family_name), max_len=80, field="家庭名称"
+    )
+    note = clean_text(payload.get("note", user.note), max_len=500, field="备注")
+    avatar = _validate_avatar(str(payload.get("avatar", user.avatar) or "").strip())
+
+    user.display_name = display_name
+    user.real_name = real_name
+    user.phone = phone
+    user.email = email or None
+    user.default_city = default_city
+    user.family_name = family_name
+    user.note = note
+    user.avatar = avatar
+    db.session.commit()
+    _audit_profile_update(user, f"更新个人资料：昵称={display_name}，称呼={real_name}")
+
+    return ok(
+        {"user": user.to_public(), "profile": _profile_payload(user)},
+        "个人资料已更新",
+    )
+
+
 @bp.put("/auth/profile")
 @login_required
 def update_profile():
-    """Update the current user's display name (nickname)."""
+    """兼容旧版仅修改昵称的调用。"""
     payload = json_body()
     display_name = clean_text(
         payload.get("display_name"),
@@ -206,7 +361,10 @@ def update_profile():
 
     user: User = g.current_user
     user.display_name = display_name
+    if not (user.real_name or "").strip():
+        user.real_name = display_name
     db.session.commit()
+    _audit_profile_update(user, f"更新昵称：{display_name}")
 
     return ok({"user": user.to_public()}, "昵称修改成功")
 

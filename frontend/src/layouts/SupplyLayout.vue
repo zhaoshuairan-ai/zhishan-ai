@@ -5,6 +5,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import { clearSupplySession } from '@/api/client'
 import SupplyAccessPanel from '@/components/SupplyAccessPanel.vue'
+import EnterpriseContactDialog from '@/components/EnterpriseContactDialog.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
 
 interface PortalNavItem {
@@ -138,8 +140,8 @@ const STORE_NAV: PortalNavItem[] = [
 ]
 
 const navItems = computed<PortalNavItem[]>(() => {
-  // 身份未完成校验前不渲染任何角色菜单，避免刷新瞬间露出默认门店导航。
-  if (!portal.identity) return []
+  // 身份未完成校验或尚未绑定门店/网络时不渲染任何角色菜单。
+  if (!portal.identity || portal.identity.onboarding_required) return []
   if (portal.role === 'admin') return ADMIN_NAV
   if (portal.role === 'supplier') return SUPPLIER_NAV
   return STORE_NAV
@@ -176,16 +178,21 @@ const roleLabel = computed(() => portal.identity?.role_label || '身份校验中
 const accountName = computed(() => portal.identity?.account_name || '企业账号')
 const accountScope = computed(() => {
   if (!portal.identity) return '正在校验 Token 与账号绑定关系'
+  if (portal.identity.onboarding_required) return '未绑定门店 / 未绑定供货网络'
   if (portal.role === 'admin') return '全局协同与审计'
   if (portal.role === 'supplier') return portal.identity.network_name || '绑定供货网络'
   return portal.identity.store_name || '本店'
 })
+const canEditContact = computed(
+  () => Boolean(portal.identity && !portal.identity.onboarding_required),
+)
 const canDemoSwitch = computed(
   () => Boolean(portal.identity?.can_demo_switch && portal.identity?.demo_mode),
 )
-const identityBadge = computed(() =>
-  canDemoSwitch.value ? `当前：${roleLabel.value}演示` : `当前：${roleLabel.value}`,
-)
+const identityBadge = computed(() => {
+  if (portal.identity?.onboarding_required) return '当前：待绑定'
+  return canDemoSwitch.value ? `当前：${roleLabel.value}演示` : `当前：${roleLabel.value}`
+})
 const currentStoreLabel = computed(() => {
   if (portal.storeId === 'all') return '全部门店'
   return portal.storeOptions.find((store) => store.id === portal.storeId)?.name || '选择门店'
@@ -198,12 +205,14 @@ const boundStoresLabel = computed(() => {
 })
 const storeCountLabel = computed(() => {
   if (!portal.identity) return '身份校验中'
+  if (portal.identity.onboarding_required) return '尚未绑定企业身份'
   if (portal.role === 'admin') return `${portal.scope?.bound_store_count ?? 0} 家网络门店`
   if (portal.role === 'supplier') return `${portal.scope?.bound_store_count ?? 0} 家绑定门店`
   return '本店数据'
 })
 const scopeLabel = computed(() => {
   if (!portal.identity) return '正在校验账号身份…'
+  if (portal.identity.onboarding_required) return '企业引导 · 等待绑定门店或供货网络'
   if (portal.role === 'admin') {
     if (activeView.value === 'audit') return '审计日志 · 全量角色与对象'
     if (activeView.value === 'command-invites') return '双邀请码 · 门店 ST / 供货商 SUP'
@@ -311,6 +320,10 @@ function goView(view: SupplyPortalView) {
     const element = document.querySelector(selectors[view]) as HTMLElement | null
     element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, 220)
+}
+
+function handleContactSaved() {
+  portal.requestRefresh()
 }
 
 async function logoutSupply() {
@@ -437,6 +450,12 @@ onMounted(() => {
 
         <div class="topbar-actions">
           <div class="account-card">
+            <UserAvatar
+              v-if="portal.identity"
+              :avatar="portal.identity.user?.avatar"
+              :name="accountName"
+              :size="34"
+            />
             <span class="identity-lock">
               <el-icon><Lock /></el-icon>
               {{ identityBadge }}
@@ -445,6 +464,16 @@ onMounted(() => {
               <strong>{{ accountName }}</strong>
               <small>{{ accountScope }}</small>
             </span>
+            <button
+              v-if="canEditContact"
+              type="button"
+              class="contact-entry-btn"
+              title="个人与联系资料 / 绑定详情"
+              @click="portal.openContact()"
+            >
+              <el-icon><UserFilled /></el-icon>
+              资料与绑定
+            </button>
             <button v-if="canDemoSwitch" type="button" class="demo-entry-btn" @click="accessOpen = true">
               <el-icon><SwitchButton /></el-icon>
               切换演示身份
@@ -455,7 +484,7 @@ onMounted(() => {
           </div>
 
           <div
-            v-if="portal.identity"
+            v-if="portal.identity && !portal.identity.onboarding_required"
             class="bound-stores-chip"
             :title="portal.role === 'admin' ? '指挥台可见全局网络' : portal.role === 'supplier' ? '供货商只能查看已绑定网络门店' : '门店账号只能查看本店'"
           >
@@ -550,6 +579,15 @@ onMounted(() => {
           <strong>{{ accountName }}</strong>
           <small>{{ accountScope }}</small>
           <button
+            v-if="canEditContact"
+            type="button"
+            class="mobile-contact-btn"
+            @click="mobileMenuOpen = false; portal.openContact()"
+          >
+            <el-icon><UserFilled /></el-icon>
+            资料与绑定详情
+          </button>
+          <button
             v-if="canDemoSwitch"
             type="button"
             class="mobile-demo-switch"
@@ -568,6 +606,12 @@ onMounted(() => {
     </el-drawer>
 
     <SupplyAccessPanel v-model="accessOpen" :current-role="portal.identity?.role || null" />
+
+    <EnterpriseContactDialog
+      v-model="portal.contactOpen"
+      :identity="portal.identity"
+      @saved="handleContactSaved"
+    />
   </div>
 </template>
 
@@ -910,6 +954,40 @@ onMounted(() => {
 .account-copy small {
   color: #70887a;
   font-size: 8px;
+}
+
+.contact-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 7px;
+  border: 1px solid #c8ddcf;
+  border-radius: 7px;
+  color: #376b54;
+  background: #f7fcf9;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.contact-entry-btn:hover {
+  border-color: #8ec9ab;
+  background: #eefaf3;
+}
+
+.mobile-contact-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 7px;
+  padding: 6px 9px;
+  border: 1px solid rgba(162, 208, 186, 0.9);
+  border-radius: 8px;
+  color: #2e6b51;
+  background: rgba(241, 252, 246, 0.9);
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .demo-entry-btn,

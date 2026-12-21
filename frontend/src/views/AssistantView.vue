@@ -6,6 +6,7 @@ import RecipeDetailDrawer from '@/components/RecipeDetailDrawer.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { assistantApi, favoriteApi, pantryApi } from '@/api'
 import { ApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import type {
   AssistantAnswer,
   AssistantMessage,
@@ -36,6 +37,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const route = useRoute()
+const auth = useAuthStore()
 const overview = ref<AssistantOverview | null>(null)
 const sessions = ref<AssistantSession[]>([])
 
@@ -147,6 +149,15 @@ function remainingText(days: unknown, statusText?: string) {
   return `还有${Math.round(value)}天`
 }
 
+const chefAddress = computed(() => {
+  const user = auth.user
+  return String(user?.real_name || user?.display_name || user?.username || '').trim()
+})
+
+function withChefAddress(text: string): string {
+  return chefAddress.value ? `${chefAddress.value}，${text}` : text
+}
+
 const kitchenGreeting = computed(() => {
   const total = Number(kitchenInventory.value.total || 0)
   const expiring = Number(kitchenInventory.value.expiring || 0)
@@ -172,7 +183,9 @@ const kitchenGreeting = computed(() => {
 
   if (!total) {
     return {
-      text: `${profileText}家庭库存还是空的。可以先录入食材，也可以直接问我配料安全或食材相克。`,
+      text: withChefAddress(
+        `${profileText}家庭库存还是空的。可以先录入食材，也可以直接问我配料安全或食材相克。`,
+      ),
       weatherText,
       contextChips: [
         { label: '库存待录入', tone: 'muted' },
@@ -193,7 +206,9 @@ const kitchenGreeting = computed(() => {
     : '今天想先安排一餐，还是查配料安全？'
   const detailSeparator = urgentText && profileText ? '；' : '。'
   return {
-    text: `${stockLine.join('、')}${urgentLine}${expiredLine}${detailSeparator}${profileText}${question}`,
+    text: withChefAddress(
+      `${stockLine.join('、')}${urgentLine}${expiredLine}${detailSeparator}${profileText}${question}`,
+    ),
     weatherText,
     contextChips: [
       { label: `${total} 项库存`, tone: 'fresh' },

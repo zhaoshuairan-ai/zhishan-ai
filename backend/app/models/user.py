@@ -19,7 +19,14 @@ class User(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    # 个人资料：只允许账号本人修改昵称/称呼/联系方式，角色、用户名和绑定关系不在此列。
+    real_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    avatar: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
     email: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    default_city: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    family_name: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -27,6 +34,8 @@ class User(db.Model):
     # 企业版账号身份：门店 / 供货商；管理员使用 role=admin，不写入 supply_role。
     # 这三个字段由指挥台或邀请码绑定流程维护，前端 query 参数不能覆盖。
     supply_role: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    # 尚未完成企业绑定时，仅记录用户主动选择的入口（store/supplier），不等于企业角色。
+    enterprise_portal: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     store_id: Mapped[int | None] = mapped_column(
         ForeignKey("stores.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -51,11 +60,18 @@ class User(db.Model):
             "id": self.id,
             "username": self.username,
             "display_name": self.display_name or self.username,
+            "real_name": self.real_name or self.display_name or self.username,
+            "avatar": self.avatar or "",
+            "phone": self.phone or "",
             "email": self.email,
+            "default_city": self.default_city or "",
+            "family_name": self.family_name or "",
+            "note": self.note or "",
             "is_demo": bool(self.is_demo),
             "is_active": bool(self.is_active),
             "role": self.role,
             "supply_role": self.supply_role,
+            "enterprise_portal": self.enterprise_portal,
             "store_id": self.store_id,
             "supplier_id": self.supplier_id,
             "family_id": self.family_id,

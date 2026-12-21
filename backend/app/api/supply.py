@@ -114,19 +114,19 @@ def _login_payload(user, *, demo_detail: str = "") -> dict:
 
 
 def _assert_portal_role(user: User, portal: str) -> None:
+    """校验入口与账号角色；尚未绑定企业身份的普通账号允许进入引导页。"""
     if portal == "admin":
         if user.role != "admin":
             raise ForbiddenError("该账号不是管理员账号，不能进入指挥台")
         return
-    if portal == "store":
-        if user.supply_role != "store" or not user.store_id:
-            raise ForbiddenError("该账号不是门店企业账号，请先在登录页注册门店或使用门店账号登录")
-        return
-    if portal == "supplier":
-        if user.supply_role != "supplier" or not user.supplier_id:
-            raise ForbiddenError("该账号不是供货商企业账号，请先在登录页注册供货商网络")
-        return
-    raise ValidationError("portal 只能是 store、supplier 或 admin")
+    if portal not in ("store", "supplier"):
+        raise ValidationError("portal 只能是 store、supplier 或 admin")
+    if user.role == "admin":
+        raise ForbiddenError("管理员账号只能进入指挥台，不能切换为企业门店/供货商身份")
+    if user.supply_role and user.supply_role != portal:
+        raise ForbiddenError(
+            f"该账号已绑定为「{supply_service.SUPPLY_ROLE_LABELS.get(user.supply_role, user.supply_role)}」，不能从其他入口进入"
+        )
 
 
 @bp.get("/supply/auth/config")
@@ -175,27 +175,60 @@ def supply_login():
         raise ForbiddenError("该账号已被停用")
 
     invite_code = str(payload.get("invite_code") or "").strip()
-    if (
-        portal == "supplier"
-        and user.role != "admin"
-        and (user.supply_role != "supplier" or not user.supplier_id)
-    ):
-        # 新供货商账号凭有效 SUP 邀请码完成入网，再签发该供货商会话。
-        if not invite_code:
-            raise ForbiddenError("该账号尚未绑定供货网络，请输入有效的 SUP 邀请码")
-        joined = supply_service.join_supplier_network(
-            invite_code=invite_code,
-            scope=None,
-            actor=supply_service.actor_from_user(user),
-        )
+    _assert_portal_role(user, portal)
+
+    if portal == "admin":
+        if invite_code:
+            raise ValidationError("指挥台不需要邀请码，请使用管理员账号登录")
+        return ok(_login_payload(user), "已进入指挥台")
+
+    # 账号尚未拥有企业角色：这是“未绑定”入口，不能自动分配默认门店/网络。
+    # 只有用户主动提交有效 ST/SUP 邀请码时才写入企业角色和绑定关系。
+    if not user.supply_role:
+        if invite_code:
+            result = supply_service.bind_enterprise_account(
+                user,
+                {
+                    "mode": portal,
+                    "invite_code": invite_code,
+                    "store_name": str(payload.get("store_name") or "").strip(),
+                    "contact_name": str(payload.get("contact_name") or "").strip(),
+                    "phone": str(payload.get("phone") or "").strip(),
+                },
+                ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+            )
+            return ok(
+                {**_login_payload(user), "session": result["session"], "binding_message": result["message"]},
+                result["message"],
+            )
         from ..extensions import db
 
-        user.supply_role = "supplier"
-        user.supplier_id = joined["supplier_id"]
+        user.enterprise_portal = portal
         db.session.commit()
-        invite_code = ""
+        return ok(
+            _login_payload(user, demo_detail="未绑定企业账号进入引导页"),
+            f"已进入{ {'store': '门店端', 'supplier': '供货商端'}[portal] }，请先绑定门店/供货网络",
+        )
 
-    _assert_portal_role(user, portal)
+    # 已绑定角色但缺少 ID（历史脏数据）：仍走引导，且不签发任何数据权限。
+    if portal == "store" and not user.store_id:
+        if invite_code:
+            result = supply_service.bind_enterprise_account(
+                user,
+                {"mode": "store", "invite_code": invite_code},
+                ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+            )
+            return ok({**_login_payload(user), "session": result["session"]}, result["message"])
+        return ok(_login_payload(user), "该账号尚未绑定门店，请先输入 ST 邀请码")
+    if portal == "supplier" and not user.supplier_id:
+        if invite_code:
+            result = supply_service.bind_enterprise_account(
+                user,
+                {"mode": "supplier", "invite_code": invite_code},
+                ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+            )
+            return ok({**_login_payload(user), "session": result["session"]}, result["message"])
+        return ok(_login_payload(user), "该账号尚未绑定供货网络，请先输入 SUP 邀请码")
 
     if invite_code:
         if portal == "store":
@@ -223,8 +256,6 @@ def supply_login():
                 scope=scope,
                 actor=supply_service.actor_from_user(user),
             )
-        else:
-            raise ValidationError("指挥台不需要邀请码，请使用管理员账号登录")
 
     return ok(_login_payload(user), f"已进入{ {'store': '门店端', 'supplier': '供货商端', 'admin': '指挥台'}[portal] }")
 
@@ -233,6 +264,50 @@ def supply_login():
 @login_required
 def supply_session():
     return ok(supply_service.identity_for_user(g.current_user))
+
+
+@bp.post("/supply/onboarding/bind")
+@login_required
+def supply_onboarding_bind():
+    """未绑定账号使用 ST/SUP 邀请码完成企业绑定。"""
+    result = supply_service.bind_enterprise_account(
+        g.current_user,
+        json_body(),
+        ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+    )
+    return ok(result, result["message"])
+
+
+@bp.patch("/supply/profile/contact")
+@login_required
+def supply_contact_profile():
+    """按当前角色更新联系人/电话/时间/备注；敏感字段由服务层拒绝并审计。"""
+    scope = _scope_arg()
+    result = supply_service.update_contact_profile(g.current_user, json_body(), scope=scope)
+    return ok(result, "联系资料已更新")
+
+
+@bp.post("/supply/binding/request-unbind")
+@login_required
+def supply_request_unbind():
+    scope = _scope_arg()
+    result = supply_service.request_enterprise_unbind(g.current_user, json_body(), scope=scope)
+    return ok(result, result["message"])
+
+
+@bp.get("/supply/binding/details")
+@login_required
+def supply_binding_details():
+    session = supply_service.identity_for_user(g.current_user)
+    return ok(
+        {
+            "session": session,
+            "store_immutable": ["门店名称", "门店ID", "绑定供货网络"],
+            "supplier_immutable": ["供货网络ID", "绑定门店关系"],
+            "admin_immutable": ["角色", "指挥台权限"],
+            "unbind_supported": session.get("role") in ("store", "supplier"),
+        }
+    )
 
 
 @bp.post("/supply/auth/demo-session")
@@ -693,6 +768,36 @@ def remove_supply_bound_store(store_id: int):
         actor=_actor(),
     )
     return ok(result, "门店绑定已移除")
+
+
+@bp.get("/supply/admin/unbound-accounts")
+@login_required
+def supply_unbound_accounts():
+    if g.current_user.role != "admin":
+        raise ForbiddenError("只有指挥台可以查看待分配账号")
+    return ok({"accounts": supply_service.list_unbound_accounts()})
+
+
+@bp.post("/supply/admin/assign-account")
+@login_required
+def supply_assign_account():
+    if g.current_user.role != "admin":
+        raise ForbiddenError("只有指挥台可以分配企业身份")
+    payload = json_body()
+    try:
+        target_id = int(payload.get("target_id") or 0)
+    except (TypeError, ValueError):
+        raise ValidationError("target_id 必须是整数") from None
+    result = supply_service.assign_enterprise_identity(
+        username=str(payload.get("username") or ""),
+        target_type=str(payload.get("target_type") or ""),
+        target_id=target_id,
+        actor=_actor(),
+    )
+    return ok(
+        result,
+        f"已将账号分配给{'门店' if payload.get('target_type') == 'store' else '供货网络'}",
+    )
 
 
 @bp.post("/supply/demo-reset")
