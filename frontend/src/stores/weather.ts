@@ -58,6 +58,7 @@ export const WEATHER_CITIES: WeatherCity[] = [
 const CACHE_KEY = 'fsai_system_weather_v3'
 const SELECTION_KEY = 'fsai_weather_city_v1'
 const SNAPSHOT_KEY = 'fsai_weather_city_snapshots_v1'
+const LEGACY_CACHE_KEYS = ['fsai_system_weather_v2']
 const CACHE_TTL = 15 * 60 * 1000
 const AMAP_KEY = String(import.meta.env.VITE_AMAP_KEY || '').trim()
 const DEFAULT_CITY: WeatherCity = { name: '北京', adcode: '110000' }
@@ -211,6 +212,17 @@ export const useWeatherStore = defineStore('weather', () => {
   const errorMessage = ref('')
   const notice = ref<WeatherNotice | null>(null)
 
+  // 升级后不再读取旧版天气缓存，顺手清掉，避免旧城市/旧温度残留在 localStorage。
+  if (typeof window !== 'undefined') {
+    for (const key of LEGACY_CACHE_KEYS) {
+      try {
+        window.localStorage.removeItem(key)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   let inflight: Promise<void> | null = null
   let requestSeq = 0
   let noticeSeq = 0
@@ -262,6 +274,7 @@ export const useWeatherStore = defineStore('weather', () => {
     if (typeof window === 'undefined') return
     try {
       window.localStorage.removeItem(CACHE_KEY)
+      for (const key of LEGACY_CACHE_KEYS) window.localStorage.removeItem(key)
     } catch {
       /* ignore */
     }
