@@ -2929,6 +2929,8 @@ def create_request(
     if urgency not in URGENCY_LABELS:
         urgency = "normal"
     expected_at = _parse_datetime(payload.get("expected_at"), "期望到货时间")
+    if expected_at <= utcnow().replace(tzinfo=None):
+        raise ValidationError("期望到货时间必须晚于当前时间")
     note = str(payload.get("note") or "").strip()[:500]
     stock_status, shortage_reason, inventory = _stock_for(store_id, ingredient_name, quantity)
 
@@ -3001,6 +3003,8 @@ def update_request(
     if urgency not in URGENCY_LABELS:
         urgency = "normal"
     expected_at = _parse_datetime(payload.get("expected_at", item.expected_at), "期望到货时间")
+    if expected_at <= utcnow().replace(tzinfo=None):
+        raise ValidationError("期望到货时间必须晚于当前时间")
     note = str(payload.get("note", item.note) or "").strip()[:500]
     stock_status, shortage_reason, inventory = _stock_for(store_id, ingredient_name, quantity)
 
@@ -3237,6 +3241,8 @@ def ship_request(
     )
     if estimated_arrival_at is None:
         estimated_arrival_at = utcnow() + timedelta(hours=12)
+    if estimated_arrival_at <= utcnow().replace(tzinfo=None):
+        raise ValidationError("预计到达时间必须晚于当前时间")
     batch_no = str(data.get("batch_no") or item.batch_no or "").strip()[:80]
     if batch_no:
         item.batch_no = batch_no

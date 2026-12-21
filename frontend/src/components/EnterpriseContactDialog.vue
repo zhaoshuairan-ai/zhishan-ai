@@ -15,6 +15,7 @@ import { supplyApi } from '@/api'
 import { ApiError } from '@/api/client'
 import { useSupplyPortalStore } from '@/stores/supplyPortal'
 import type { SupplySession } from '@/api/types'
+import { formatSupplyTime } from '@/utils/supply'
 
 const props = defineProps<{ modelValue: boolean; identity?: SupplySession | null }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
@@ -53,6 +54,16 @@ const bindingTitle = computed(() => {
   if (isStore.value) return props.identity?.store_name || props.identity?.binding_notice || '当前门店'
   return props.identity?.supplier_name || props.identity?.network_name || '当前供货网络'
 })
+
+const storeCode = computed(() => props.identity?.store?.code || '—')
+const boundAt = computed(() =>
+  props.identity?.store?.supplier_bound_at
+    ? formatSupplyTime(props.identity.store.supplier_bound_at)
+    : '待同步',
+)
+const canRequestUnbind = computed(
+  () => !isAdmin.value && (Boolean(props.identity?.is_bound) || Boolean(props.identity?.supplier_id)),
+)
 
 function fillForm() {
   const identity = props.identity
@@ -179,9 +190,11 @@ async function requestUnbind() {
         <div class="binding-copy">
           <span class="binding-kicker"><el-icon><Connection /></el-icon> 当前绑定关系</span>
           <strong>{{ bindingTitle }}</strong>
-          <p v-if="isStore">
-            门店 ID：{{ identity?.store?.code || '—' }} · 绑定网络：{{ identity?.supplier_name || '未绑定供货网络' }}
-          </p>
+          <template v-if="isStore">
+            <p>门店码 {{ storeCode }} · 绑定供货商 {{ identity?.supplier_name || '未绑定供货网络' }}</p>
+            <p>绑定时间 {{ boundAt }} · 联系人 {{ form.contact_name || identity?.account_name || '—' }} · {{ form.phone || '电话待补充' }}</p>
+            <p>收货时间 {{ form.business_hours || '未设置' }} · 数据范围仅本店，不展示其他门店与供货商库存。</p>
+          </template>
           <p v-else-if="isSupplier">
             网络 ID：SUP-{{ String(identity?.supplier_id || '—').padStart(4, '0') }} · 绑定门店：{{ identity?.bound_store_count || 0 }} 家
           </p>
@@ -256,7 +269,7 @@ async function requestUnbind() {
       </section>
 
       <section
-        v-if="!isAdmin"
+        v-if="canRequestUnbind"
         class="release-card"
         :class="{ pending: unbindPending }"
       >
@@ -266,7 +279,7 @@ async function requestUnbind() {
             {{ unbindPending ? '解绑 / 调整申请已提交' : '需要更换绑定关系？' }}
           </strong>
           <p v-if="unbindPending">
-            申请时间：{{ identity?.unbind_requested_at || '已提交' }}。审批前不会自动解除绑定，也不会清空历史审计。
+            申请时间：{{ identity?.unbind_requested_at ? formatSupplyTime(identity.unbind_requested_at) : '已提交' }}。审批前不会自动解除绑定，也不会清空历史审计。
           </p>
           <p v-else>
             {{ isStore ? '可申请解绑当前供货网络，或请供货商调整协同范围。' : '可申请指挥台调整供货网络与门店绑定关系。' }}

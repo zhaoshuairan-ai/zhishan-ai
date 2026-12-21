@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -18,6 +18,7 @@ import type {
 } from '@/api/types'
 import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
 import { switchSupplyDemo } from '@/utils/supplySession'
+import { localDateTimeToIso } from '@/utils/supply'
 import SupplyAuditPanel from './supply/SupplyAuditPanel.vue'
 import SupplyCommandOverviewPanel from './supply/SupplyCommandOverviewPanel.vue'
 import SupplyInviteManagerPanel from './supply/SupplyInviteManagerPanel.vue'
@@ -312,7 +313,7 @@ const detailTimeline = computed(() => {
       label: '供货接单',
       desc:
         item.status === 'pending'
-          ? '等待供货商确认接单'
+          ? '等待供货商接单'
           : `${item.supplier_name || '供货商'} 已接单，进入备货队列`,
       time: item.accepted_at,
       done: item.status !== 'pending',
@@ -345,6 +346,20 @@ const detailTimeline = computed(() => {
   return steps
 })
 
+const STORE_VIEWS: SupplyPortalView[] = ['overview', 'store', 'receipt', 'trace']
+
+/**
+ * 门店端切换视图时强制回顶：先释放搜索框/输入框焦点，再同步复位滚动容器，
+ * 避免 Element Plus 下拉或日期面板把页面自动带到下方。
+ */
+function resetViewport(): void {
+  const active = document.activeElement
+  if (active instanceof HTMLElement) active.blur()
+  document.documentElement.scrollTop = 0
+  document.body.scrollTop = 0
+  window.scrollTo({ top: 0, behavior: 'auto' })
+}
+
 function openView(view: SupplyPortalView) {
   if (!canAccess(view)) {
     ElMessage.warning('当前登录账号无权访问该端功能')
@@ -355,6 +370,10 @@ function openView(view: SupplyPortalView) {
   nextQuery.view = view
   delete nextQuery.store
   void router.replace({ name: 'supply', query: nextQuery })
+  if (role.value === 'store' && STORE_VIEWS.includes(view)) {
+    void nextTick(() => resetViewport())
+    return
+  }
   window.setTimeout(() => {
     if (view === 'overview') {
       window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -582,11 +601,17 @@ async function submitCreate() {
     ElMessage.warning('请选择期望到货时间')
     return
   }
+  const expected = new Date(createForm.expected_at)
+  if (Number.isNaN(expected.getTime()) || expected.getTime() <= Date.now()) {
+    ElMessage.warning('期望到货时间必须晚于当前时间')
+    return
+  }
   creating.value = true
   try {
     const result = await supplyApi.createRequest({
       ...createForm,
       ingredient_name: createForm.ingredient_name.trim(),
+      expected_at: localDateTimeToIso(createForm.expected_at),
       note: createForm.note.trim(),
     })
     createOpen.value = false
@@ -596,7 +621,7 @@ async function submitCreate() {
         `要货单 ${result.request.request_no} 已提交；当前库存存在缺口，供货商将给出替代方案。`,
       )
     } else {
-      ElMessage.success(`要货单 ${result.request.request_no} 已提交，等待供货商确认`)
+      ElMessage.success(`要货单 ${result.request.request_no} 已提交，等待供货商接单`)
     }
     openDetail(result.request)
   } catch (error) {
@@ -810,6 +835,12 @@ function isOverdue(item: SupplyRequest): boolean {
   return new Date(item.expected_at).getTime() < Date.now()
 }
 
+function disabledPastDate(date: Date): boolean {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return date.getTime() < today.getTime()
+}
+
 function formatTime(value: string | null | undefined): string {
   if (!value) return '—'
   const date = new Date(value)
@@ -854,6 +885,13 @@ watch(
   () => route.query.view,
   () => {
     portal.setView(activeView.value)
+    if (role.value === 'store' && STORE_VIEWS.includes(activeView.value)) {
+      void nextTick(() => {
+        resetViewport()
+        // 路由切换后组件可能刚挂载，再用一帧兜底，确保没有被输入框滚动锚点带偏。
+        window.requestAnimationFrame(() => resetViewport())
+      })
+    }
     if (sessionReady.value && !canAccess(activeView.value)) {
       void router.replace({ name: 'supply', query: { ...route.query, view: defaultViewForRole() } })
     }
@@ -930,7 +968,8 @@ onUnmounted(() => {
     />
 
     <div v-else class="supply-bound-content">
-      <div v-if="portal.identity?.binding_notice" class="binding-notice">
+      <!-- 门店端的绑定主提示统一放在概览/要货的绑定卡片与各视图小字中，避免顶部绿条重复。 -->
+      <div v-if="portal.identity?.binding_notice && role !== 'store'" class="binding-notice">
         <span class="binding-notice-dot" aria-hidden="true" />
         <span class="binding-notice-text">
           <strong>{{ portal.identity.binding_notice }}</strong>
@@ -1104,7 +1143,7 @@ onUnmounted(() => {
         </div>
       </template>
       <div class="dialog-note">
-        提交后进入「待确认」，供货商确认配货量并回传批次后，门店可跟踪到货与签收。
+        提交后进入「待接单」，供货商确认配货量并回传批次后，门店可跟踪到货与签收。
       </div>
       <el-form label-position="top" class="supply-form">
         <div class="form-grid">
@@ -1140,7 +1179,8 @@ onUnmounted(() => {
               type="datetime"
               format="YYYY-MM-DD HH:mm"
               value-format="YYYY-MM-DDTHH:mm:ss"
-              placeholder="选择日期与时间"
+              placeholder="选择未来日期与时间"
+              :disabled-date="disabledPastDate"
               class="full-width"
             />
           </el-form-item>

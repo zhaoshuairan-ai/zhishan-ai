@@ -16,6 +16,17 @@ import {
   findSupplyIngredient,
   groupSupplyIngredients,
 } from '@/data/supplyIngredients'
+import {
+  copyText,
+  countSupplyStatuses,
+  localDateTimeToIso,
+  logisticsSummary,
+  shippedEtaLabel,
+  supplyStandardLabels,
+  SUPPLY_STATUS_LABELS,
+  SUPPLY_STATUS_ORDER,
+} from '@/utils/supply'
+import SupplyLogisticsDialog from './SupplyLogisticsDialog.vue'
 import SupplyStoreBindingCard from './SupplyStoreBindingCard.vue'
 import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
 
@@ -46,6 +57,12 @@ const traceBatchNo = ref('')
 const traceBatchExpiry = ref<string | null>(null)
 const traceOrigin = ref('')
 const traceCode = ref('')
+const logisticsOpen = ref(false)
+const logisticsItem = ref<SupplyRequest | null>(null)
+const traceRecord = ref<SupplyRequest | null>(null)
+const traceStandards = computed(() =>
+  traceRecord.value ? supplyStandardLabels(traceRecord.value.category) : [],
+)
 
 const UNIT_OPTIONS = ['kg', '箱', '袋', '桶', '份', '盒', '瓶', '个', '把', '斤']
 
@@ -108,6 +125,13 @@ const storeStock = computed(() =>
     (row) => row.store_id === currentStoreId.value && row.ingredient_name === form.ingredient_name,
   ),
 )
+const referenceSupplier = computed(
+  () =>
+    storeStock.value?.supplier_name ||
+    storeCollaboration.value?.supplier?.name ||
+    currentStore.value?.supplier_name ||
+    '待绑定供货商',
+)
 const aiInsights = computed(() => props.dashboard?.ai)
 const aiFormGroup = computed<SupplyAiGroup | null>(() => {
   if (!form.ingredient_name) return null
@@ -130,56 +154,34 @@ const aiFormHint = computed(() => {
   return `${suggestion}；历史日均 ${formatQty(group.history_daily, group.unit)}，按 ${group.coverage_days} 天覆盖并结合${context?.weather || '天气'}、${context?.festival || '节日'}场景因子评估。`
 })
 
-const storeCounts = computed(() => {
-  const counts: Record<SupplyRequestStatus, number> = {
-    pending: 0,
-    accepted: 0,
-    allocating: 0,
-    shipped: 0,
-    received: 0,
-  }
-  for (const item of storeRequests.value) counts[item.status] += 1
-  return counts
-})
+const storeCounts = computed(() => countSupplyStatuses(storeRequests.value))
 
 const statusTabs = computed(() => [
   { key: 'all' as const, label: '全部需求', count: storeRequests.value.length },
-  { key: 'pending' as const, label: '待确认', count: storeCounts.value.pending },
-  { key: 'allocating' as const, label: '配货中', count: storeCounts.value.allocating },
-  { key: 'shipped' as const, label: '已发货', count: storeCounts.value.shipped },
-  { key: 'received' as const, label: '已签收', count: storeCounts.value.received },
+  ...SUPPLY_STATUS_ORDER.map((key) => ({
+    key,
+    label: SUPPLY_STATUS_LABELS[key],
+    count: storeCounts.value[key],
+  })),
 ])
 
-const kpis = computed(() => [
-  {
-    key: 'pending' as const,
-    label: '待确认需求',
-    value: storeCounts.value.pending,
-    hint: '等待供货商确认',
-    tone: 'amber',
-  },
-  {
-    key: 'allocating' as const,
-    label: '配货中',
-    value: storeCounts.value.allocating,
-    hint: '供方已锁定库存',
-    tone: 'blue',
-  },
-  {
-    key: 'shipped' as const,
-    label: '已发货',
-    value: storeCounts.value.shipped,
-    hint: '在途批次待签收',
-    tone: 'indigo',
-  },
-  {
-    key: 'received' as const,
-    label: '已签收',
-    value: storeCounts.value.received,
-    hint: '本店累计完成',
-    tone: 'green',
-  },
-])
+const KPI_META: Record<SupplyRequestStatus, { hint: string; tone: string }> = {
+  pending: { hint: '等待供货商接单', tone: 'amber' },
+  accepted: { hint: '供货商已接单，待锁定批次', tone: 'teal' },
+  allocating: { hint: '已锁定库存，等待发货', tone: 'blue' },
+  shipped: { hint: '在途批次待签收', tone: 'indigo' },
+  received: { hint: '本店累计完成', tone: 'green' },
+}
+
+const kpis = computed(() =>
+  SUPPLY_STATUS_ORDER.map((key) => ({
+    key,
+    label: SUPPLY_STATUS_LABELS[key],
+    value: storeCounts.value[key],
+    hint: KPI_META[key].hint,
+    tone: KPI_META[key].tone,
+  })),
+)
 
 const filteredRequests = computed(() => {
   const keyword = query.value.trim().toLowerCase()
@@ -276,10 +278,27 @@ function formatQty(value: number, unit: string): string {
 }
 
 function stockHint(): string {
-  if (!form.ingredient_name) return '选择食材后，系统会带出本店可配库存供参考。'
-  if (!storeStock.value) return '本店暂无该品库存，提交后由供货商确认配货或安排替代。'
-  if (storeStock.value.available_quantity <= 0) return '本店该品暂时缺货，提交后供方会优先安排替代或调拨。'
-  return `本店可配 ${formatQty(storeStock.value.available_quantity, storeStock.value.unit)}，库存状态：${storeStock.value.stock_status_label}。`
+  if (!form.ingredient_name) return '选择食材后，系统会带出可供库存与参考供货商。'
+  if (!storeStock.value) return `暂无「${form.ingredient_name}」的可供库存记录，提交后由 ${referenceSupplier.value} 确认配货或安排替代。`
+  if (storeStock.value.available_quantity <= 0) {
+    return `可供库存 0${storeStock.value.unit}，${referenceSupplier.value} 将优先安排替代或调拨。`
+  }
+  return `可供库存 ${formatQty(storeStock.value.available_quantity, storeStock.value.unit)} · 参考供货商 ${referenceSupplier.value} · 批次 ${storeStock.value.batch_no || '待生成'}。`
+}
+
+function disabledPastDate(date: Date): boolean {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return date.getTime() < today.getTime()
+}
+
+function openLogistics(item: SupplyRequest): void {
+  logisticsItem.value = item
+  logisticsOpen.value = true
+}
+
+function copyTracking(item: SupplyRequest): void {
+  void copyText(item.tracking_no, '物流单号已复制')
 }
 
 function resetForm() {
@@ -308,11 +327,7 @@ function startEdit(item: SupplyRequest) {
 }
 
 function normalizeExpectedAt(): string {
-  if (!form.expected_at) return ''
-  // date-picker 返回本地时间字符串；接口统一按 UTC 存储，提交前显式转成带 Z 的 ISO。
-  const localValue = form.expected_at.length === 16 ? `${form.expected_at}:00` : form.expected_at
-  const date = new Date(localValue)
-  return Number.isNaN(date.getTime()) ? localValue : date.toISOString()
+  return localDateTimeToIso(form.expected_at)
 }
 
 async function submitForm() {
@@ -336,6 +351,15 @@ async function submitForm() {
     ElMessage.warning('请选择期望到货时间')
     return
   }
+  const expected = new Date(form.expected_at)
+  if (Number.isNaN(expected.getTime())) {
+    ElMessage.warning('期望到货时间格式不正确，请重新选择')
+    return
+  }
+  if (expected.getTime() <= Date.now()) {
+    ElMessage.warning('期望到货时间必须晚于当前时间')
+    return
+  }
 
   submitting.value = true
   try {
@@ -357,7 +381,7 @@ async function submitForm() {
       ElMessage.success(
         result.request.stock_status === 'shortage'
           ? '要货需求已提交，供货商将优先确认替代方案'
-          : '要货需求已提交，等待供货商确认',
+          : '要货需求已提交，等待供货商接单',
       )
     }
     resetForm()
@@ -430,6 +454,7 @@ function expiryText(days?: number | null): string {
 function openSuggestionTrace() {
   const group = aiFormGroup.value
   if (!group) return
+  traceRecord.value = null
   traceRefs.value = group.knowledge_refs
   traceTitle.value = `${group.ingredient_name} · AI 补货依据`
   traceSubtitle.value = group.explanation
@@ -441,6 +466,7 @@ function openSuggestionTrace() {
 }
 
 function openTrace(item: SupplyRequest) {
+  traceRecord.value = item
   traceRefs.value = item.knowledge_refs || []
   traceTitle.value = `${item.ingredient_name} · 批次溯源`
   traceSubtitle.value = `${item.store_name} · ${item.request_no}${item.substitute_name ? ` · 替代 ${item.substitute_name}` : ''}`
@@ -458,7 +484,7 @@ function openTrace(item: SupplyRequest) {
       <div>
         <span class="section-kicker">STORE WORKSPACE · 01</span>
         <h2>门店要货协同</h2>
-        <p>选择常见食材提报要货，待供方确认后实时查看配货量与预计发货时间。</p>
+        <p>选择食材并核对可供库存，提交后查看供货商接单、配货与预计发货时间。</p>
       </div>
       <div class="sync-line">
         <span class="scope-badge">本店口径 · {{ currentStore?.name || '门店工作台' }}</span>
@@ -528,8 +554,8 @@ function openTrace(item: SupplyRequest) {
             <p>
               {{
                 editingId
-                  ? '仅待确认需求可修改；保存后重新进入需求列表并同步供货商端。'
-                  : '提交后进入本店需求列表，供货商端同步可见并确认配货。'
+                  ? '仅待接单需求可修改；保存后重新进入需求列表并同步供货商端。'
+                  : '选择食材后可核对可供库存与参考供货商；提交后进入本店需求列表，供货商端同步可见并接单配货。'
               }}
             </p>
           </div>
@@ -568,6 +594,20 @@ function openTrace(item: SupplyRequest) {
               <span class="field-hint ingredient-hint">
                 {{ selectedIngredient ? `${selectedIngredient.categoryLabel} · 常见菜品食材` : '复用常见配料与菜品食材分类' }}
               </span>
+              <div v-if="form.ingredient_name" class="stock-reference">
+                <span>
+                  <i>可供库存</i>
+                  <b>{{ storeStock ? formatQty(storeStock.available_quantity, storeStock.unit) : '0' }}</b>
+                </span>
+                <span>
+                  <i>参考供货商</i>
+                  <b>{{ referenceSupplier }}</b>
+                </span>
+                <span>
+                  <i>参考批次</i>
+                  <b>{{ storeStock?.batch_no || '待配货生成' }}</b>
+                </span>
+              </div>
             </el-form-item>
 
             <el-form-item label="数量" class="field-quantity">
@@ -593,7 +633,8 @@ function openTrace(item: SupplyRequest) {
                 type="datetime"
                 format="YYYY-MM-DD HH:mm"
                 value-format="YYYY-MM-DDTHH:mm:ss"
-                placeholder="选择日期与时间"
+                placeholder="选择未来日期与时间"
+                :disabled-date="disabledPastDate"
                 class="full-width"
               />
             </el-form-item>
@@ -652,7 +693,7 @@ function openTrace(item: SupplyRequest) {
           <div>
             <span class="section-kicker">PURCHASE REQUESTS</span>
             <h2>本店需求列表</h2>
-            <p>待确认需求可修改或撤回；已发货可确认签收，其余状态只读。</p>
+            <p>仅「待接单」需求可修改或撤回；「已发货」可确认签收，其余状态只读。</p>
           </div>
           <div class="board-tools">
             <el-input v-model="query" class="search-input" placeholder="搜索单号 / 食材" clearable>
@@ -686,7 +727,7 @@ function openTrace(item: SupplyRequest) {
               <span>期望到货</span>
               <span>紧急程度</span>
               <span>状态</span>
-              <span>供方配货 / 预计发货</span>
+              <span>配货 / 物流批次</span>
               <span>操作</span>
             </div>
 
@@ -724,15 +765,28 @@ function openTrace(item: SupplyRequest) {
                   <i />{{ item.status_label }}
                 </span>
               </div>
-              <div class="cell cell-supplier" data-label="供方配货 / 预计发货">
+              <div class="cell cell-supplier" data-label="配货 / 物流批次">
                 <template v-if="item.status === 'pending'">
-                  <span class="supplier-wait">待供方确认</span>
+                  <span class="supplier-wait">待供货商接单</span>
                 </template>
                 <template v-else-if="item.supplier_quantity !== null">
                   <b>{{ formatQty(item.supplier_quantity, item.unit) }}</b>
-                  <small>预计发货 {{ formatDateTime(item.expected_ship_at) }}</small>
-                  <span v-if="item.near_expiry" class="row-expiry-badge">
-                    {{ expiryText(item.days_to_expiry) }} · 临期优先
+                  <small v-if="item.status === 'accepted'">已接单 · 预计发货 {{ formatDateTime(item.expected_ship_at) }}</small>
+                  <small v-else-if="item.status === 'allocating'">配货中 · 预计发货 {{ formatDateTime(item.expected_ship_at) }}</small>
+                  <small v-else>发货 {{ formatDateTime(item.shipped_at) }} · 预计 {{ shippedEtaLabel(item) }}</small>
+
+                  <span v-if="item.carrier || item.tracking_no" class="logistics-line">
+                    <el-icon><Van /></el-icon>
+                    {{ logisticsSummary(item) }}
+                  </span>
+                  <div v-if="item.status === 'shipped' || item.status === 'received'" class="row-logistics-actions">
+                    <button type="button" @click="openLogistics(item)">查看物流</button>
+                    <button v-if="item.tracking_no" type="button" @click="copyTracking(item)">
+                      复制单号
+                    </button>
+                  </div>
+                  <span v-if="item.days_to_expiry !== null" class="row-expiry-badge">
+                    {{ expiryText(item.days_to_expiry) }}<template v-if="item.near_expiry"> · 临期优先</template>
                   </span>
                   <button
                     v-if="item.batch_no"
@@ -743,7 +797,7 @@ function openTrace(item: SupplyRequest) {
                     批次 {{ item.batch_no }} · 溯源引用
                   </button>
                 </template>
-                <span v-else class="supplier-wait">—</span>
+                <span v-else class="supplier-wait">已接单，等待锁定批次</span>
               </div>
               <div class="cell cell-actions" data-label="操作">
                 <template v-if="item.status === 'pending'">
@@ -791,6 +845,12 @@ function openTrace(item: SupplyRequest) {
       </section>
     </template>
 
+    <SupplyLogisticsDialog
+      v-model="logisticsOpen"
+      :item="logisticsItem"
+      title="本店物流与批次"
+    />
+
     <SupplyTraceDrawer
       v-model="traceOpen"
       :title="traceTitle"
@@ -800,6 +860,10 @@ function openTrace(item: SupplyRequest) {
       :batch-expiry="traceBatchExpiry"
       :trace-origin="traceOrigin"
       :trace-code="traceCode"
+      :supplier-name="traceRecord?.supplier_name || ''"
+      :store-names="traceRecord?.store_name || ''"
+      :status-label="traceRecord?.status_label || ''"
+      :standards="traceStandards"
     />
   </div>
 </template>
@@ -892,7 +956,7 @@ function openTrace(item: SupplyRequest) {
 
 .store-kpis {
   display: grid;
-  grid-template-columns: minmax(220px, 1.3fr) repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(210px, 1.25fr) repeat(5, minmax(112px, 1fr));
   gap: 12px;
 }
 
@@ -1019,6 +1083,7 @@ function openTrace(item: SupplyRequest) {
 }
 
 .status-kpi.tone-amber::before,
+.status-kpi.tone-teal::before,
 .status-kpi.tone-blue::before,
 .status-kpi.tone-indigo::before,
 .status-kpi.tone-green::before {
@@ -1032,6 +1097,7 @@ function openTrace(item: SupplyRequest) {
 }
 
 .status-kpi.tone-amber::before { background: #d49318; }
+.status-kpi.tone-teal::before { background: #239978; }
 .status-kpi.tone-blue::before { background: #3d7fc4; }
 .status-kpi.tone-indigo::before { background: #5b6fc9; }
 .status-kpi.tone-green::before { background: #1c9b6d; }
@@ -1262,8 +1328,10 @@ function openTrace(item: SupplyRequest) {
 }
 
 .request-table-wrap {
-  overflow-x: auto;
+  max-height: min(58vh, 560px);
+  overflow: auto;
   border-top: 1px solid #edf2ef;
+  overscroll-behavior: contain;
 }
 
 .request-table {
@@ -1280,6 +1348,9 @@ function openTrace(item: SupplyRequest) {
 }
 
 .request-thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   min-height: 36px;
   background: #f8fbf9;
   color: #899790;
@@ -1387,11 +1458,78 @@ function openTrace(item: SupplyRequest) {
 }
 
 .supply-status-pill.tone-pending { background: #fff6e6; color: #a56c18; }
+.supply-status-pill.tone-accepted { background: #e8f7f1; color: #1d7657; }
 .supply-status-pill.tone-allocating { background: #edf5ff; color: #2f6ca8; }
 .supply-status-pill.tone-shipped { background: #eef1ff; color: #4b5caf; }
 .supply-status-pill.tone-received { background: #eaf8f0; color: #19845c; }
 
 .supplier-wait { color: #a2aea8; font-size: 11.5px; }
+
+.logistics-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  margin-top: 3px;
+  color: #39715a;
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-logistics-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.row-logistics-actions button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #1b7658;
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.row-logistics-actions button:hover {
+  text-decoration: underline;
+}
+
+.stock-reference {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 7px;
+  padding: 7px 9px;
+  border: 1px solid #dcece3;
+  border-radius: 9px;
+  background: #f7fcf9;
+}
+
+.stock-reference span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10px;
+}
+
+.stock-reference i {
+  color: #879d90;
+  font-style: normal;
+}
+
+.stock-reference b {
+  overflow: hidden;
+  max-width: 190px;
+  color: #286149;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .row-expiry-badge {
   display: inline-block;

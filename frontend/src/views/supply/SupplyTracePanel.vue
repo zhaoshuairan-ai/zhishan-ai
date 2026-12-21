@@ -1,13 +1,28 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, ref } from 'vue'
 import type {
   SupplyDashboard,
   SupplyKnowledgeRef,
+  SupplyRequest,
   SupplyRequestStatus,
 } from '@/api/types'
 import { formatDate } from '@/utils/format'
+import {
+  copyText,
+  countSupplyStatuses,
+  downloadCsv,
+  formatSupplyTime,
+  logisticsSummary,
+  pad2,
+  shippedEtaLabel,
+  supplyStandardLabels,
+  SUPPLY_STATUS_LABELS,
+  SUPPLY_STATUS_ORDER,
+  SUPPLY_STATUS_TONES,
+} from '@/utils/supply'
 import { supplyApi } from '@/api'
 import { useSupplyPortalStore } from '@/stores/supplyPortal'
+import SupplyLogisticsDialog from './SupplyLogisticsDialog.vue'
 import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
 
 const portal = useSupplyPortalStore()
@@ -49,6 +64,7 @@ interface TraceBatch {
   status: SupplyRequestStatus | 'inventory'
   status_label: string
   knowledge_refs: SupplyKnowledgeRef[]
+  logistics: SupplyRequest[]
 }
 
 const STATUS_RANK: Record<SupplyRequestStatus | 'inventory', number> = {
@@ -60,28 +76,100 @@ const STATUS_RANK: Record<SupplyRequestStatus | 'inventory', number> = {
   inventory: 5,
 }
 
-const STANDARD_REFS: SupplyKnowledgeRef[] = [
-  {
-    entry_id: null,
-    id: null,
-    slug: 'gb2760',
-    title: 'GB 2760 食品安全国家标准 食品添加剂使用标准',
-    summary: '规定食品添加剂的允许使用品种、使用范围和最大使用量；用于核对加工食材的配料与添加剂边界。',
-    source_name: '国家卫生健康委员会',
-    source_url: null,
-    reason: '批次食安标准引用',
+interface StandardMeta {
+  label: string
+  ref: SupplyKnowledgeRef
+}
+
+const STANDARD_LIBRARY: Record<string, StandardMeta> = {
+  gb2707: {
+    label: 'GB 2707',
+    ref: {
+      entry_id: null,
+      id: null,
+      slug: 'gb2707',
+      title: 'GB 2707 食品安全国家标准 鲜（冻）畜、禽产品',
+      summary: '规定鲜、冻畜禽产品的感官、理化、污染物与微生物等要求，是生鲜鸡胸肉等肉禽批次优先引用的产品标准。',
+      source_name: '国家卫生健康委员会',
+      source_url: null,
+      reason: '生鲜肉禽批次产品标准',
+    },
   },
-  {
-    entry_id: null,
-    id: null,
-    slug: 'china-food-composition',
-    title: '中国食物成分表',
-    summary: '提供食材能量、蛋白质、脂肪、碳水化合物及矿物质等基础营养数据，用于营养解释与配餐参考。',
-    source_name: '中国疾病预防控制中心营养与健康所',
-    source_url: null,
-    reason: '批次营养与食材属性引用',
+  gb2762: {
+    label: 'GB 2762',
+    ref: {
+      entry_id: null,
+      id: null,
+      slug: 'gb2762',
+      title: 'GB 2762 食品安全国家标准 食品中污染物限量',
+      summary: '规定食品中铅、镉、汞、砷等污染物限量，用于核对食材与产地批次的重金属风险边界。',
+      source_name: '国家卫生健康委员会',
+      source_url: null,
+      reason: '批次污染物限量引用',
+    },
   },
-]
+  gb2760: {
+    label: 'GB 2760',
+    ref: {
+      entry_id: null,
+      id: null,
+      slug: 'gb2760',
+      title: 'GB 2760 食品安全国家标准 食品添加剂使用标准',
+      summary: '规定食品添加剂的允许使用品种、使用范围和最大使用量；主要用于调味料、加工食品等添加剂场景。',
+      source_name: '国家卫生健康委员会',
+      source_url: null,
+      reason: '添加剂场景标准引用',
+    },
+  },
+  gb7718: {
+    label: 'GB 7718',
+    ref: {
+      entry_id: null,
+      id: null,
+      slug: 'gb7718',
+      title: 'GB 7718 食品安全国家标准 预包装食品标签通则',
+      summary: '规定预包装食品标签的标示要求，用于核对调味料、主粮等预包装食材的标签信息。',
+      source_name: '国家卫生健康委员会',
+      source_url: null,
+      reason: '预包装食材标签引用',
+    },
+  },
+  chinaFoodComposition: {
+    label: '中国食物成分表',
+    ref: {
+      entry_id: null,
+      id: null,
+      slug: 'china-food-composition',
+      title: '中国食物成分表',
+      summary: '提供食材能量、蛋白质、脂肪、碳水化合物及矿物质等基础营养数据，用于营养解释与配餐参考。',
+      source_name: '中国疾病预防控制中心营养与健康所',
+      source_url: null,
+      reason: '批次营养与食材属性引用',
+    },
+  },
+}
+
+function standardsFor(category: string): StandardMeta[] {
+  // 生鲜鸡胸肉等肉禽批次优先产品标准 + 污染物限量 + 食物成分表；GB 2760 不主动挂到生鲜肉上。
+  if (category === 'meat') {
+    return [
+      STANDARD_LIBRARY.gb2707,
+      STANDARD_LIBRARY.gb2762,
+      STANDARD_LIBRARY.chinaFoodComposition,
+    ]
+  }
+  if (category === 'condiment') {
+    return [
+      STANDARD_LIBRARY.gb2760,
+      STANDARD_LIBRARY.gb7718,
+      STANDARD_LIBRARY.chinaFoodComposition,
+    ]
+  }
+  if (category === 'staple') {
+    return [STANDARD_LIBRARY.gb7718, STANDARD_LIBRARY.chinaFoodComposition]
+  }
+  return [STANDARD_LIBRARY.gb2762, STANDARD_LIBRARY.chinaFoodComposition]
+}
 
 const batchQuery = ref('')
 const ingredientFilter = ref('all')
@@ -102,6 +190,8 @@ const traceStandards = ref<string[]>([])
 
 const consultOpen = ref(false)
 const consultBatch = ref<TraceBatch | null>(null)
+const logisticsOpen = ref(false)
+const logisticsItem = ref<SupplyRequest | null>(null)
 
 const requests = computed(() => props.dashboard?.requests || [])
 const inventory = computed(() => props.dashboard?.inventory || [])
@@ -111,7 +201,13 @@ const scopeStoreName = computed(() => props.dashboard?.scope?.store_name || '当
 const scopeStoreNames = computed(() => props.dashboard?.scope?.bound_store_names || [])
 
 function isNear(days?: number | null, explicit?: boolean): boolean {
+  // 已过期（days < 0）单独统计，不能混进「临期」。
+  if (typeof days === 'number' && days < 0) return false
   return Boolean(explicit) || (typeof days === 'number' && days <= nearExpiryDays.value)
+}
+
+function isExpired(batch: TraceBatch): boolean {
+  return typeof batch.days_to_expiry === 'number' && batch.days_to_expiry < 0
 }
 
 function earliest(left?: string | null, right?: string | null): string | null {
@@ -128,7 +224,7 @@ function mergeRefs(target: SupplyKnowledgeRef[], refs?: SupplyKnowledgeRef[]): v
 
 function statusLabelFor(status: SupplyRequestStatus | 'inventory'): string {
   if (status === 'inventory') return '在库待发'
-  return { pending: '待接单', accepted: '已接单', allocating: '配货中', shipped: '已发货', received: '已签收' }[status]
+  return SUPPLY_STATUS_LABELS[status]
 }
 
 function statusFor(batch: TraceBatch): SupplyRequestStatus | 'inventory' {
@@ -147,20 +243,64 @@ function batchStatusLabel(batch: TraceBatch): string {
 }
 
 function standardLabelsFor(category: string): string[] {
-  const labels = ['GB 2760', '中国食物成分表']
-  if (category === 'condiment' || category === 'staple') labels.splice(1, 0, 'GB 7718')
-  if (category === 'meat' || category === 'seafood' || category === 'egg_dairy') {
-    labels.splice(1, 0, 'GB 2762')
-  }
-  return labels
+  return supplyStandardLabels(category)
 }
 
 function knowledgeRefsFor(batch: TraceBatch): SupplyKnowledgeRef[] {
   const refs: SupplyKnowledgeRef[] = []
-  mergeRefs(refs, STANDARD_REFS)
+  mergeRefs(
+    refs,
+    standardsFor(batch.category).map((item) => item.ref),
+  )
   mergeRefs(refs, batch.knowledge_refs)
   return refs
 }
+
+function logisticsFor(batch: TraceBatch): SupplyRequest | null {
+  return batch.logistics.find((item) => item.tracking_no) || batch.logistics[0] || null
+}
+
+function openLogistics(item: SupplyRequest) {
+  logisticsItem.value = item
+  logisticsOpen.value = true
+}
+
+function copyTracking(item: SupplyRequest) {
+  void copyText(item.tracking_no, '物流单号已复制')
+}
+
+const statusCounts = computed(() => countSupplyStatuses(requests.value))
+const totalRequests = computed(() => requests.value.length)
+const supplierSummary = computed(
+  () =>
+    requests.value.find((item) => item.supplier_name)?.supplier_name ||
+    batches.value.find((batch) => batch.supplier_name)?.supplier_name ||
+    '待绑定供货商',
+)
+const inTransitCount = computed(
+  () => batches.value.filter((batch) => ['allocating', 'shipped'].includes(batch.status)).length,
+)
+const primaryInTransitBatch = computed(
+  () =>
+    batches.value.find((batch) => batch.status === 'shipped') ||
+    batches.value.find((batch) => batch.status === 'allocating') ||
+    null,
+)
+const primaryInTransitLogistics = computed(() =>
+  inTransitCount.value && primaryInTransitBatch.value
+    ? logisticsFor(primaryInTransitBatch.value)
+    : null,
+)
+const latestReceivedBatch = computed(() => {
+  const rows = batches.value
+    .flatMap((batch) =>
+      batch.logistics
+        .filter((item) => item.received_at)
+        .map((item) => ({ batch, item })),
+    )
+    .sort((left, right) => String(right.item.received_at || '').localeCompare(String(left.item.received_at || '')))
+  return rows[0] || null
+})
 
 const batches = computed<TraceBatch[]>(() => {
   const map = new Map<string, TraceBatch>()
@@ -188,9 +328,11 @@ const batches = computed<TraceBatch[]>(() => {
         status: item.status,
         status_label: item.status_label,
         knowledge_refs: [],
+        logistics: [],
       }
       map.set(item.batch_no, batch)
     }
+    batch.logistics.push(item)
     batch.stores.push({
       id: item.store_id,
       name: item.store_name,
@@ -234,6 +376,7 @@ const batches = computed<TraceBatch[]>(() => {
         status: 'inventory',
         status_label: '在库待发',
         knowledge_refs: [],
+        logistics: [],
       }
       map.set(row.batch_no, batch)
     }
@@ -264,6 +407,9 @@ const batches = computed<TraceBatch[]>(() => {
       return batch
     })
     .sort((left, right) => {
+      const leftExpired = isExpired(left) ? 1 : 0
+      const rightExpired = isExpired(right) ? 1 : 0
+      if (leftExpired !== rightExpired) return rightExpired - leftExpired
       if (left.near_expiry !== right.near_expiry) return left.near_expiry ? -1 : 1
       return new Date(right.produced_at || 0).getTime() - new Date(left.produced_at || 0).getTime()
     })
@@ -296,11 +442,43 @@ const filteredBatches = computed(() => {
   })
 })
 
-const nearCount = computed(() => batches.value.filter((batch) => batch.near_expiry).length)
+const nearCount = computed(
+  () => batches.value.filter((batch) => !isExpired(batch) && batch.near_expiry).length,
+)
+const expiredCount = computed(() => batches.value.filter((batch) => isExpired(batch)).length)
 const receivedBatchCount = computed(
   () => batches.value.filter((batch) => batch.stores.some((store) => store.status === 'received')).length,
 )
 const coveredStoreCount = computed(() => storeOptions.value.length)
+
+function exportBatches() {
+  if (!filteredBatches.value.length) return
+  const now = new Date()
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`
+  downloadCsv(
+    `本店批次溯源_${stamp}.csv`,
+    ['批次号', '追溯码', '食材', '分类', '供货商', '产地/仓储', '生产/入仓', '到期日', '临期/过期', '签收状态', '物流公司', '运单号', '发货时间', '预计到货'],
+    filteredBatches.value.map((batch) => {
+      const logistics = logisticsFor(batch)
+      return [
+        batch.batch_no,
+        batch.trace_code,
+        batch.ingredient_name,
+        batch.category_label,
+        batch.supplier_name,
+        batch.trace_origin,
+        productionLabel(batch),
+        formatSupplyTime(batch.expiry_at),
+        expiryLabel(batch),
+        batchStatusLabel(batch),
+        logistics?.carrier || '',
+        logistics?.tracking_no || '',
+        logistics?.shipped_at ? formatSupplyTime(logistics.shipped_at) : '',
+        logistics ? shippedEtaLabel(logistics) : '',
+      ]
+    }),
+  )
+}
 
 const hasFilter = computed(
   () => Boolean(batchQuery.value.trim()) || ingredientFilter.value !== 'all' || storeFilter.value !== 'all',
@@ -445,7 +623,8 @@ function consultContext(batch: TraceBatch | null): string {
         </p>
         <div class="trace-hero-stats">
           <span><b>{{ batches.length }}</b> 个批次</span>
-          <span><b>{{ nearCount }}</b> 个临期/过期</span>
+          <span><b>{{ nearCount }}</b> 个临期</span>
+          <span><b>{{ expiredCount }}</b> 个过期</span>
           <span><b>{{ receivedBatchCount }}</b> 个已签收</span>
           <span v-if="isStoreScope"><b>1</b> 家本店</span>
           <span v-else><b>{{ coveredStoreCount }}</b> 家绑定门店</span>
@@ -468,6 +647,60 @@ function consultContext(batch: TraceBatch | null): string {
       </div>
     </header>
 
+    <div class="trace-status-strip" aria-label="本店需求状态合计">
+      <span>本店需求状态</span>
+      <span
+        v-for="key in SUPPLY_STATUS_ORDER"
+        :key="key"
+        class="trace-status-chip"
+        :class="`tone-${SUPPLY_STATUS_TONES[key]}`"
+      >
+        {{ SUPPLY_STATUS_LABELS[key] }} <b>{{ statusCounts[key] }}</b>
+      </span>
+      <em>合计 {{ totalRequests }} 单</em>
+    </div>
+
+    <div class="trace-quick-cards">
+      <article>
+        <span class="quick-icon"><el-icon><Connection /></el-icon></span>
+        <div>
+          <span>绑定供货商</span>
+          <strong>{{ supplierSummary }}</strong>
+          <small>{{ isStoreScope ? scopeStoreName : '绑定门店范围' }} · 仅本店数据可见</small>
+        </div>
+      </article>
+      <article>
+        <span class="quick-icon"><el-icon><Van /></el-icon></span>
+        <div>
+          <span>在途 / 待签收批次</span>
+          <strong>{{ inTransitCount }} 个</strong>
+          <small v-if="primaryInTransitLogistics">
+            {{ logisticsSummary(primaryInTransitLogistics) }}
+          </small>
+          <small v-else>{{ inTransitCount ? '在途批次待填写物流' : '暂无在途批次，签收后可查本店物流' }}</small>
+        </div>
+      </article>
+      <article>
+        <span class="quick-icon"><el-icon><CircleCheck /></el-icon></span>
+        <div>
+          <span>最近签收批次</span>
+          <strong>{{ latestReceivedBatch?.batch.batch_no || '暂无' }}</strong>
+          <small v-if="latestReceivedBatch">
+            {{ latestReceivedBatch.item.ingredient_name }} · {{ formatSupplyTime(latestReceivedBatch.item.received_at) }}
+          </small>
+          <small v-else>完成签收后自动记录</small>
+        </div>
+      </article>
+      <article>
+        <span class="quick-icon"><el-icon><Timer /></el-icon></span>
+        <div>
+          <span>效期提醒</span>
+          <strong>临期 {{ nearCount }}、过期 {{ expiredCount }}</strong>
+          <small>临期按 {{ nearExpiryDays }} 天内计算，过期单独标识</small>
+        </div>
+      </article>
+    </div>
+
     <div class="trace-toolbar">
       <div class="trace-filters">
         <el-input
@@ -488,7 +721,13 @@ function consultContext(batch: TraceBatch | null): string {
         </el-select>
         <button v-if="hasFilter" type="button" class="clear-filter" @click="clearFilters">清空筛选</button>
       </div>
-      <span class="trace-count">当前显示 {{ filteredBatches.length }} / {{ batches.length }} 个批次</span>
+      <div class="trace-toolbar-side">
+        <span class="trace-count">当前显示 {{ filteredBatches.length }} / {{ batches.length }} 个批次</span>
+        <button type="button" class="trace-export" :disabled="!filteredBatches.length" @click="exportBatches">
+          <el-icon><Download /></el-icon>
+          导出批次
+        </button>
+      </div>
     </div>
 
     <div v-if="loading && !dashboard" class="trace-skeleton">
@@ -519,7 +758,11 @@ function consultContext(batch: TraceBatch | null): string {
         v-for="batch in filteredBatches"
         :key="batch.key"
         class="batch-card"
-        :class="{ 'is-near': batch.near_expiry, 'is-received': batch.stores.some((store) => store.status === 'received') }"
+        :class="{
+          'is-near': batch.near_expiry && !isExpired(batch),
+          'is-expired': isExpired(batch),
+          'is-received': batch.stores.some((store) => store.status === 'received'),
+        }"
       >
         <header class="batch-head">
           <div class="batch-identity">
@@ -528,7 +771,11 @@ function consultContext(batch: TraceBatch | null): string {
             <small>{{ batch.trace_code || '追溯码待登记' }}</small>
           </div>
           <div class="batch-badges">
-            <span v-if="batch.near_expiry" class="batch-badge near">
+            <span v-if="isExpired(batch)" class="batch-badge expired">
+              <el-icon><Warning /></el-icon>
+              {{ expiryLabel(batch) }}
+            </span>
+            <span v-else-if="batch.near_expiry" class="batch-badge near">
               <el-icon><AlarmClock /></el-icon>
               {{ expiryLabel(batch) }}
             </span>
@@ -559,8 +806,8 @@ function consultContext(batch: TraceBatch | null): string {
           </div>
           <div class="batch-field">
             <span>到期日</span>
-            <b :class="{ 'field-warn': batch.near_expiry }">{{ formatDate(batch.expiry_at) }}</b>
-            <small :class="{ 'field-warn': batch.near_expiry }">{{ expiryLabel(batch) }}</small>
+            <b :class="{ 'field-warn': batch.near_expiry || isExpired(batch) }">{{ formatDate(batch.expiry_at) }}</b>
+            <small :class="{ 'field-warn': batch.near_expiry, 'field-expired': isExpired(batch) }">{{ expiryLabel(batch) }}</small>
           </div>
           <div class="batch-field">
             <span>签收状态</span>
@@ -581,6 +828,30 @@ function consultContext(batch: TraceBatch | null): string {
               {{ store.name }}
               <small>{{ store.status_label }}<template v-if="store.received_at"> · {{ formatDate(store.received_at) }}</template></small>
             </span>
+          </div>
+        </div>
+
+        <div v-if="batch.logistics.length" class="batch-logistics">
+          <span class="batch-section-label">物流信息</span>
+          <div class="batch-logistics-list">
+            <div
+              v-for="item in batch.logistics.slice(0, 2)"
+              :key="`${batch.key}-logistics-${item.id}`"
+              class="batch-logistics-item"
+            >
+              <span class="logistics-carrier">
+                <el-icon><Van /></el-icon>
+                {{ item.carrier || '待填写物流' }}
+                <b v-if="item.tracking_no">{{ item.tracking_no }}</b>
+              </span>
+              <small v-if="item.shipped_at">发货 {{ formatSupplyTime(item.shipped_at) }}</small>
+              <small v-if="item.status === 'shipped'">预计 {{ shippedEtaLabel(item) }}</small>
+              <small v-else-if="item.received_at">签收 {{ formatSupplyTime(item.received_at) }}</small>
+              <span class="logistics-actions">
+                <button v-if="item.tracking_no" type="button" @click="copyTracking(item)">复制单号</button>
+                <button type="button" @click="openLogistics(item)">查看物流</button>
+              </span>
+            </div>
           </div>
         </div>
 
@@ -622,6 +893,12 @@ function consultContext(batch: TraceBatch | null): string {
       </span>
       <span>批次、追溯码与知识引用为追溯线索；检测结论以官方报告/实验室结果为准</span>
     </footer>
+
+    <SupplyLogisticsDialog
+      v-model="logisticsOpen"
+      :item="logisticsItem"
+      title="本店物流与批次"
+    />
 
     <SupplyTraceDrawer
       v-model="traceOpen"
@@ -810,6 +1087,105 @@ function consultContext(batch: TraceBatch | null): string {
   cursor: not-allowed;
 }
 
+.trace-status-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid #e2ece6;
+  border-radius: 12px;
+  background: #fbfdfb;
+}
+
+.trace-status-strip > span:first-child {
+  color: #8b9f93;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.trace-status-strip > em {
+  margin-left: auto;
+  color: #5f7d6d;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.trace-status-chip {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 9px;
+}
+
+.trace-status-chip b {
+  margin-left: 3px;
+  font-size: 10px;
+}
+
+.trace-status-chip.tone-amber { background: #fff5e3; color: #9a6b26; }
+.trace-status-chip.tone-teal { background: #e4f6ef; color: #23755c; }
+.trace-status-chip.tone-indigo { background: #eef0fb; color: #555fa8; }
+.trace-status-chip.tone-blue { background: #eaf3fb; color: #396f9d; }
+.trace-status-chip.tone-green { background: #e8f7ee; color: #2a7c59; }
+
+.trace-quick-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.trace-quick-cards article {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid #e2ece6;
+  border-radius: 13px;
+  background: #fff;
+}
+
+.quick-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 9px;
+  background: #eaf7f0;
+  color: #2a7d5c;
+}
+
+.trace-quick-cards article > div {
+  min-width: 0;
+}
+
+.trace-quick-cards article > div span {
+  color: #8b9f93;
+  font-size: 8px;
+}
+
+.trace-quick-cards strong {
+  display: block;
+  overflow: hidden;
+  margin-top: 2px;
+  color: #2b5542;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-quick-cards small {
+  display: block;
+  overflow: hidden;
+  margin-top: 2px;
+  color: #9aaca1;
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .trace-toolbar {
   display: flex;
   align-items: center;
@@ -845,9 +1221,36 @@ function consultContext(batch: TraceBatch | null): string {
   cursor: pointer;
 }
 
+.trace-toolbar-side {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
 .trace-count {
   color: #95a79d;
   font-size: 9px;
+}
+
+.trace-export {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border: 1px solid #d5e6db;
+  border-radius: 8px;
+  background: #fff;
+  color: #2f7358;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.trace-export:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .trace-skeleton {
@@ -859,7 +1262,11 @@ function consultContext(batch: TraceBatch | null): string {
 
 .batch-list {
   display: grid;
+  max-height: min(68vh, 760px);
   gap: 11px;
+  overflow-y: auto;
+  padding-right: 4px;
+  overscroll-behavior: contain;
 }
 
 .batch-card {
@@ -873,6 +1280,11 @@ function consultContext(batch: TraceBatch | null): string {
 .batch-card.is-near {
   border-color: #ead9ba;
   background: linear-gradient(180deg, #fffdf8, #fff 32%);
+}
+
+.batch-card.is-expired {
+  border-color: #e7c5bd;
+  background: linear-gradient(180deg, #fff9f7, #fff 32%);
 }
 
 .batch-head {
@@ -940,9 +1352,19 @@ function consultContext(batch: TraceBatch | null): string {
   color: #9b6a1e;
 }
 
+.batch-badge.expired {
+  background: #fdebe7;
+  color: #ad4f3e;
+}
+
 .batch-badge.tone-pending {
   background: #f1f3f0;
   color: #7d8b82;
+}
+
+.batch-badge.tone-teal {
+  background: #e8f7f1;
+  color: #23755c;
 }
 
 .batch-badge.tone-allocating {
@@ -1020,13 +1442,77 @@ function consultContext(batch: TraceBatch | null): string {
   color: #aa6e1b !important;
 }
 
+.field-expired {
+  color: #ad4f3e !important;
+}
+
 .batch-stores,
-.batch-standards {
+.batch-standards,
+.batch-logistics {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 8px 0;
   border-top: 1px dashed #edf3ef;
+}
+
+.batch-logistics-list {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.batch-logistics-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid #e0ece5;
+  border-radius: 9px;
+  background: #f8fcfa;
+  font-size: 9px;
+}
+
+.logistics-carrier {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #356e56;
+  font-weight: 700;
+}
+
+.logistics-carrier b {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+}
+
+.batch-logistics-item small {
+  color: #8ba094;
+  font-size: 8px;
+}
+
+.logistics-actions {
+  display: inline-flex;
+  gap: 7px;
+}
+
+.logistics-actions button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #1d7c5c;
+  font: inherit;
+  font-size: 8.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.logistics-actions button:hover {
+  text-decoration: underline;
 }
 
 .batch-section-label {
@@ -1298,6 +1784,10 @@ function consultContext(batch: TraceBatch | null): string {
   .batch-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .trace-quick-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 760px) {
@@ -1344,9 +1834,14 @@ function consultContext(batch: TraceBatch | null): string {
   }
 
   .batch-stores,
-  .batch-standards {
+  .batch-standards,
+  .batch-logistics {
     flex-direction: column;
     gap: 5px;
+  }
+
+  .trace-quick-cards {
+    grid-template-columns: 1fr;
   }
 
   .batch-section-label {
