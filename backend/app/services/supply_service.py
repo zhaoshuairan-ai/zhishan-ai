@@ -704,6 +704,18 @@ def register_enterprise_account(payload: dict, *, ip: str = "") -> dict:
     phone = _require_text(payload, "phone", "联系电话", max_len=30)
     address = str(payload.get("address") or "").strip()[:200]
     display_name = str(payload.get("display_name") or "").strip()[:20] or contact_name
+    invite_code = str(payload.get("invite_code") or "").strip().upper()
+    if invite_code and portal == "supplier":
+        raise ValidationError("供货商注册默认创建自己的供货网络，无需填写 SUP 邀请码")
+
+    registration_invite = None
+    if portal == "store" and invite_code:
+        probe = SupplyInvite.query.filter_by(code=invite_code).first()
+        if probe is None:
+            raise ValidationError("邀请码不正确，请核对后重试")
+        if probe.code_type not in ("store", "supplier"):
+            raise ValidationError("邀请码类型不支持当前绑定入口")
+        registration_invite = _find_invite(invite_code, probe.code_type)
 
     if portal == "supplier":
         network_name = _require_text(payload, "company_name", "供货网络名称", max_len=100)
@@ -802,6 +814,68 @@ def register_enterprise_account(payload: dict, *, ip: str = "") -> dict:
         db.session.flush()
         scope = SupplyScope(role="store", store=store, bound_stores=[])
         detail = f"门店自助注册「{store_name}」，等待 ST 绑定或供货商审批"
+
+        # 注册表单可选填 ST / SUP：ST 直接绑定，SUP 创建待审批申请。
+        if registration_invite is not None:
+            supplier = registration_invite.supplier
+            actor = actor_from_user(user)
+            actor["ip"] = ip
+            if registration_invite.code_type == "store":
+                store.supplier_id = supplier.id
+                store.supplier_bound_at = utcnow()
+                store.updated_at = utcnow()
+                _consume_invite(
+                    registration_invite,
+                    role="store",
+                    store=store,
+                    supplier=supplier,
+                    actor=actor,
+                )
+                record_audit(
+                    actor=actor,
+                    action="join_store",
+                    scope=scope,
+                    role="store",
+                    store=store,
+                    supplier=supplier,
+                    object_type="invite",
+                    object_id=registration_invite.id,
+                    object_no=registration_invite.code,
+                    detail=f"门店「{store_name}」注册时使用 ST 码直接绑定供货网络「{supplier.name}」",
+                    commit=False,
+                )
+                detail += f"，使用 {registration_invite.code} 直接绑定供货网络「{supplier.name}」"
+            else:
+                now_application = utcnow()
+                application = SupplyStoreApplication(
+                    store_id=store.id,
+                    supplier_id=supplier.id,
+                    invite_id=registration_invite.id,
+                    status="pending",
+                    message="门店注册时使用 SUP 邀请码提交绑定申请",
+                    applied_by_user_id=user.id,
+                    created_at=now_application,
+                    updated_at=now_application,
+                )
+                db.session.add(application)
+                db.session.flush()
+                record_audit(
+                    actor=actor,
+                    action="apply_store_binding",
+                    scope=scope,
+                    role="store",
+                    store=store,
+                    supplier=supplier,
+                    object_type="store_application",
+                    object_id=application.id,
+                    object_no=store.code,
+                    detail=(
+                        f"门店「{store_name}」注册时使用 {registration_invite.code} "
+                        f"申请加入供货网络「{supplier.name}」，等待对方审批"
+                    ),
+                    commit=False,
+                )
+                detail += f"，使用 {registration_invite.code} 提交供货网络「{supplier.name}」绑定申请"
 
     actor = actor_from_user(user)
     actor["ip"] = ip

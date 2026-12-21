@@ -426,6 +426,8 @@ export const supplyApi = {
       review_note: reviewNote,
     }),
   logout: () => api.post<{ logged_out: boolean }>('/auth/logout', {}),
+  demoLogin: (portal: 'store' | 'supplier' | 'admin') =>
+    api.post<SupplyLoginResult>('/supply/auth/demo-login', { portal }),
   demoSession: (
     portal: 'store' | 'supplier' | 'admin',
     options?: { store_id?: number },

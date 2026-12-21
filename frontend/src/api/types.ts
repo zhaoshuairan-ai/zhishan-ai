@@ -1338,6 +1338,7 @@ export interface SupplyRegisterPayload {
   phone: string
   address?: string
   display_name?: string
+  invite_code?: string
 }
 
 export interface SupplyLoginResult extends AuthResult {
