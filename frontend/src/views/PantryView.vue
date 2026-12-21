@@ -9,7 +9,7 @@ import type { RecipeSeed } from '@/data/recipeCatalog'
 import PantrySmartImport from '@/components/PantrySmartImport.vue'
 import FavoritesView from '@/views/FavoritesView.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
-import { useWeatherStore, type SystemWeather } from '@/stores/weather'
+import { useWeatherStore } from '@/stores/weather'
 import OfflineShoppingMemo from '@/components/OfflineShoppingMemo.vue'
 import HealthTwin2D from '@/components/HealthTwin2D.vue'
 import HealthProfileEmptyGuide from '@/components/HealthProfileEmptyGuide.vue'
@@ -982,48 +982,27 @@ const planOptions = reactive({ meals: 3, max_minutes: 30, servings: 2, budget: 3
 const planBudgetText = computed(() => (planOptions.budget ? `单餐预算 ¥${planOptions.budget} 内` : '不限预算'))
 
 const weatherStore = useWeatherStore()
-// 与首页 / 食材管家共用同一个全局天气源，健康画像页即使不渲染 WeatherWidget 也能拿到当前位置天气。
-const weather = reactive<SystemWeather>({ ...weatherStore.current })
-watch(
-  () => weatherStore.current,
-  (next) => {
-    Object.assign(weather, next)
-  },
-  { deep: true, immediate: true },
-)
+// 只读全局天气 store；健康画像、3D 厨房、食谱和摘要都直接订阅这一份。
+const weather = computed(() => weatherStore.current)
 
 const weatherLoading = ref(false)
 
 /** 3D 场景的天气展示类型不接收 null；未取到温度时按缺省处理，不影响食谱生成。 */
 const kitchenWeatherProp = computed(() => ({
-  ...weather,
-  temperature: weather.temperature ?? undefined,
+  ...weather.value,
+  temperature: weather.value.temperature ?? undefined,
 }))
 
-// 健康驾驶舱顶部与底部统一使用全局天气源；进入健康画像时再尝试浏览器精确定位，
-// 避免沿用首页缓存城市或写死城市，确保“地区 + 天气”跟随当前所在地。
+// 健康驾驶舱顶部与底部统一使用全局天气源。
+// 进入健康画像不再自动做浏览器定位，否则会把用户手选的城市覆盖回定位城市。
 const healthTwinWeather = computed(() => ({
-  city: weather.city || '当前位置',
-  temperature: weather.temperature,
-  description: weather.description || '天气平稳',
-  condition: weather.condition || '',
-  severe: weather.severe,
-  emoji: weather.emoji,
+  city: weather.value.city || '当前位置',
+  temperature: weather.value.temperature,
+  description: weather.value.description || '天气平稳',
+  condition: weather.value.condition || '',
+  severe: weather.value.severe,
+  emoji: weather.value.emoji,
 }))
-
-let healthLocationRequested = false
-watch(
-  isHealthProfilePage,
-  (active) => {
-    if (!active || healthLocationRequested) return
-    healthLocationRequested = true
-    // 先让全局天气源给出缓存/IP 结果，再请求浏览器精确定位；避免页面空白等待授权。
-    void Promise.resolve(weatherStore.ensureLoaded()).finally(() => {
-      if (isHealthProfilePage.value) void weatherStore.locate()
-    })
-  },
-  { immediate: true },
-)
 
 const healthTwinInventory = computed(() => ({
   total: items.value.length,
@@ -1041,6 +1020,8 @@ const isFatLossMode = computed(
 const planning = ref(false)
 const plan = ref<RecipePlan | null>(null)
 const planError = ref('')
+const planWeatherAdcode = ref('')
+const planWeatherRefreshPending = ref(false)
 const history = ref<RecipeHistoryItem[]>([])
 const smartImport = ref<InstanceType<typeof PantrySmartImport> | null>(null)
 const rescuePlan = ref<RecipePlan | null>(null)
@@ -1160,10 +1141,10 @@ function kitchenDetailRemainingText(item: PantryItem): string {
 
 const aiKitchenContext = computed(() => ({
   weather: {
-    city: weather.city,
-    condition: weather.condition,
-    temperature: weather.temperature,
-    description: weather.description,
+    city: weather.value.city,
+    condition: weather.value.condition,
+    temperature: weather.value.temperature,
+    description: weather.value.description,
   },
   inventory: {
     total: stats.value.total,
@@ -1767,6 +1748,8 @@ async function removeItem(item: PantryItem) {
 
 function scheduleHealthTip() {
   window.clearTimeout(healthTipTimer)
+  // 等全局天气进入同步中之外的状态再请求，避免先发一次“当前位置”的无效 AI 调用。
+  if (weatherStore.current.source === 'pending') return
   const hasProfile =
     profileForm.conditions.length || profileForm.goals.length || profileForm.allergies.length || profileForm.notes.trim()
   if (!hasProfile) {
@@ -1788,7 +1771,19 @@ async function refreshHealthTip() {
       goals: profileForm.goals,
       allergies: profileForm.allergies,
       notes: profileForm.notes,
-    } as { conditions: string[]; goals: string[]; allergies: string[]; notes: string })
+      weather: {
+        city: weather.value.city,
+        condition: weather.value.condition,
+        temperature: weather.value.temperature,
+        description: weather.value.description,
+      },
+    } as {
+      conditions: string[]
+      goals: string[]
+      allergies: string[]
+      notes: string
+      weather?: Record<string, unknown>
+    })
     // 只采用最后一次请求的结果，避免快速连续勾选/取消时旧响应覆盖新画像。
     if (requestId !== healthTipRequestId) return
     healthTip.value = result.tip
@@ -1803,6 +1798,12 @@ async function refreshHealthTip() {
 
 // 健康画像任何勾选/输入变化时刷新 RAG 膳食建议，并同步到底部 AI 洞察。
 watch(profileForm, () => scheduleHealthTip(), { deep: true })
+
+// 城市或实时天气变化后重新请求画像提示，避免底部 RAG 洞察仍引用旧天气。
+watch(
+  () => `${weatherStore.current.adcode}:${weatherStore.current.updatedAt}`,
+  () => scheduleHealthTip(),
+)
 
 async function saveProfile(successMessage = '健康画像已保存并同步'): Promise<boolean> {
   if (!addAllergy()) return false
@@ -2083,7 +2084,19 @@ async function handleRecipeBookAddToPlan(payload: { recipe: RecipeSeed; meal: Re
 }
 
 async function generatePlan() {
-  if (!hasHealthProfile.value) {
+  return requestPlan(false)
+}
+
+/**
+ * 统一的配餐入口。
+ * auto=true 表示用户切换了城市，静默按新天气重算，不弹画像确认、不自动翻书/庆祝。
+ */
+async function requestPlan(auto: boolean) {
+  if (auto && planning.value) {
+    planWeatherRefreshPending.value = true
+    return
+  }
+  if (!auto && !hasHealthProfile.value) {
     try {
       await ElMessageBox.confirm(
         '还没有完善健康画像。补充后，食谱会更贴合你的健康状况与忌口。',
@@ -2107,36 +2120,67 @@ async function generatePlan() {
       servings: planOptions.servings,
       budget: planOptions.budget,
       weather: {
-        city: weather.city,
-        condition: weather.condition,
-        temperature: weather.temperature ?? undefined,
-        description: weather.description,
+        city: weather.value.city,
+        adcode: weather.value.adcode,
+        condition: weather.value.condition,
+        temperature: weather.value.temperature ?? undefined,
+        description: weather.value.description,
       },
       preference: planOptions.preference.trim(),
     })
 
     await loadHistory()
     applyBestPlan(generated)
-    // 生成方案只翻开书确认，不触发灶台烹饪；厨师只有在用户点“开始烹饪”时才转身开火。
-    openRecipeBook(0)
-    await nextTick()
-    kitchenCelebrateTick.value += 1
-  } catch (error) {
-    const fallback = latestUsablePlan()
-    if (fallback) {
-      plan.value = fallback
+    planWeatherAdcode.value = weather.value.adcode
+    if (!auto) {
+      // 生成方案只翻开书确认，不触发灶台烹饪；厨师只有在用户点“开始烹饪”时才转身开火。
       openRecipeBook(0)
       await nextTick()
       kitchenCelebrateTick.value += 1
-      ElMessage.warning('实时配餐失败，已载入最近一次可用食谱')
     } else {
-      planError.value = (error as ApiError).message || '生成失败，请稍后重试'
-      ElMessage.error(planError.value)
+      recipeBookPlanTick.value += 1
+      ElMessage.success(`已按${weather.value.city}天气重新生成食谱`)
+    }
+  } catch (error) {
+    if (auto) {
+      planWeatherAdcode.value = weather.value.adcode
+      ElMessage.warning('天气已切换，但食谱同步失败，已保留当前方案并更新天气摘要')
+    } else {
+      const fallback = latestUsablePlan()
+      if (fallback) {
+        plan.value = fallback
+        planWeatherAdcode.value = String(
+          (fallback.weather as Record<string, unknown> | null | undefined)?.adcode || '',
+        )
+        openRecipeBook(0)
+        await nextTick()
+        kitchenCelebrateTick.value += 1
+        ElMessage.warning('实时配餐失败，已载入最近一次可用食谱')
+      } else {
+        planError.value = (error as ApiError).message || '生成失败，请稍后重试'
+        ElMessage.error(planError.value)
+      }
     }
   } finally {
     planning.value = false
+    if (planWeatherRefreshPending.value) {
+      planWeatherRefreshPending.value = false
+      void requestPlan(true)
+    }
   }
 }
+
+// 城市切换后食谱不能只换标题：如果已有方案，静默按新天气重新请求一次。
+watch(
+  () => weatherStore.current.adcode,
+  (next, previous) => {
+    // previous 为空表示首次定位/缓存恢复，不触发热门食谱重算；
+    // 只有用户实际切换城市（非空 -> 另一个城市）才静默重算。
+    if (!next || !previous || next === previous || !plan.value) return
+    if (planWeatherAdcode.value === next) return
+    void requestPlan(true)
+  },
+)
 
 async function loadHistory() {
   try {
@@ -2149,6 +2193,10 @@ async function loadHistory() {
 function openHistory(item: RecipeHistoryItem) {
   completedMeals.value = new Set()
   plan.value = item.result
+  planWeatherAdcode.value = String(
+    (item.result.weather as Record<string, unknown> | null | undefined)?.adcode ||
+      weather.value.adcode,
+  )
   activeTab.value = 'plan'
   drawerOpen.value = true
 }
@@ -2869,7 +2917,7 @@ function mealExerciseTip(meal: RecipeMeal) {
   if (!calories) return ''
 
   const minutes = Math.max(1, Math.round(calories / 10))
-  return weatherExerciseTip(weather, minutes)
+  return weatherExerciseTip(weather.value, minutes)
 }
 
 function normalizeStapleName(name: string): string {
@@ -2924,13 +2972,13 @@ const planSummaryText = computed(() => {
   const raw = translateAllergenText(String(plan.value.summary || '').trim())
   // 兼容历史方案中偏说明书的旧文案
   if (!raw || raw.startsWith('当前方案共')) {
-    return sanitizePlanSummary(`🍄 为您生成了 ${count} 道菜的方案，记得按时吃饭哦~`, weather)
+    return sanitizePlanSummary(`🍄 为您生成了 ${count} 道菜的方案，记得按时吃饭哦~`, weather.value)
   }
-  return sanitizePlanSummary(raw, weather)
+  return sanitizePlanSummary(raw, weather.value)
 })
 
 /** 底部一行摘要固定复用 planSummaryText（内部使用当前全局天气），与顶部 WeatherWidget 同源。 */
-const kitchenSummaryLine = computed(() => planSummaryText.value || sanitizePlanSummary('', weather))
+const kitchenSummaryLine = computed(() => planSummaryText.value || sanitizePlanSummary('', weather.value))
 
 const planAgentTrace = computed(() => {
   const lines = (plan.value?.agent_trace || []).filter((line) => {
@@ -2949,7 +2997,7 @@ const planAgentTrace = computed(() => {
     baseLines = [emptyLine, ...cleaned]
   }
   // 训练 / 历史方案里的天气描述统一以当前天气快照为准，只保留一条 canonical 天气步骤
-  return sanitizeWeatherTrace(baseLines.map((line) => translateAllergenText(String(line))), weather)
+  return sanitizeWeatherTrace(baseLines.map((line) => translateAllergenText(String(line))), weather.value)
 })
 
 const traceExpanded = ref(false)
@@ -2998,7 +3046,7 @@ function highlightNutrition(text: string): string {
   )
 }
 
-const weatherGuardianTip = computed(() => buildWeatherGuardianTip(weather))
+const weatherGuardianTip = computed(() => buildWeatherGuardianTip(weather.value))
 
 const planWarnings = computed(() =>
   (plan.value?.warnings || [])

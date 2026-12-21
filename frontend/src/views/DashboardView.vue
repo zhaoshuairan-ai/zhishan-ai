@@ -1,6 +1,6 @@
 <script setup lang="ts">
 
-import { computed, defineAsyncComponent, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onMounted, ref } from 'vue'
 
 import { useRouter } from 'vue-router'
 
@@ -60,15 +60,8 @@ const familyInfo = ref<FamilyInfo | null>(null)
 const pantryReminder = ref<PantryReminder | null>(null)
 
 const weatherStore = useWeatherStore()
-const weather = ref<SystemWeather>({ ...weatherStore.current })
-
-watch(
-  () => weatherStore.current,
-  (next) => {
-    weather.value = { ...next }
-  },
-  { deep: true, immediate: true },
-)
+// 只读全局天气 store，切换城市后首页提示与天气胶囊同时更新。
+const weather = computed<SystemWeather>(() => weatherStore.current)
 
 const { width } = useBreakpoint()
 const showTwin3D = computed(() => width.value >= 768)

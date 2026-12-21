@@ -4,9 +4,11 @@ import { defineStore } from 'pinia'
 /**
  * 全站唯一的天气数据源。
  *
- * 首页、食材管家、健康画像大屏都必须读取这里，而不是各自维护一份演示数据。
- * 首次进入时优先用高德 IP 定位拿到当前城市，再拉取实时天气；用户点击“定位当前城市”
- * 时再用浏览器精确定位。所有页面共享同一份结果，并通过 localStorage 跨路由/刷新复用。
+ * 约定：
+ * 1. 只有这个 store 可以请求、选择、降级和持久化城市天气；
+ * 2. 页面只读 current / cityWeather，不再各自维护城市或温度；
+ * 3. 用户主动选中的城市会写入 localStorage，刷新、返回其他页面都保持不变；
+ * 4. 天气接口失败时统一回落到 DEFAULT_CITY，并只发一条轻提示。
  */
 export interface SystemWeather {
   city: string
@@ -16,14 +18,49 @@ export interface SystemWeather {
   description: string
   condition: string
   severe: boolean
+  /** 数据来源：高德实时、本地缓存、同步中、暂不可用。 */
   source: 'amap' | 'cache' | 'pending' | 'unavailable'
+  /** 城市选择来源：用户主动切换、定位、默认降级或缓存恢复。 */
+  origin: 'user' | 'auto' | 'fallback' | 'cache'
   updatedAt: number
 }
 
-const CACHE_KEY = 'fsai_system_weather_v2'
+export interface WeatherCity {
+  name: string
+  adcode: string
+}
+
+export interface CityWeatherSnapshot {
+  city: string
+  adcode: string
+  emoji: string
+  temperature: number | null
+  description: string
+  condition: string
+  severe: boolean
+  updatedAt: number
+}
+
+export interface WeatherNotice {
+  id: number
+  text: string
+}
+
+/** 下拉里的固定城市；如果定位到列表外城市，组件会自动补一项当前城市。 */
+export const WEATHER_CITIES: WeatherCity[] = [
+  { name: '北京', adcode: '110000' },
+  { name: '上海', adcode: '310000' },
+  { name: '广州', adcode: '440100' },
+  { name: '成都', adcode: '510100' },
+  { name: '唐山', adcode: '130200' },
+]
+
+const CACHE_KEY = 'fsai_system_weather_v3'
+const SELECTION_KEY = 'fsai_weather_city_v1'
+const SNAPSHOT_KEY = 'fsai_weather_city_snapshots_v1'
 const CACHE_TTL = 15 * 60 * 1000
 const AMAP_KEY = String(import.meta.env.VITE_AMAP_KEY || '').trim()
-const DEFAULT_CITY = { name: '唐山', adcode: '130200' }
+const DEFAULT_CITY: WeatherCity = { name: '北京', adcode: '110000' }
 
 const PLACEHOLDER_WEATHER: SystemWeather = {
   city: '当前位置',
@@ -34,33 +71,18 @@ const PLACEHOLDER_WEATHER: SystemWeather = {
   condition: '',
   severe: false,
   source: 'pending',
+  origin: 'auto',
   updatedAt: 0,
 }
 
-function readCache(): SystemWeather | null {
-  if (typeof window === 'undefined') return null
-  try {
-    const raw = window.localStorage.getItem(CACHE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<SystemWeather>
-    if (!parsed || !parsed.city || !parsed.description) return null
-    const temperature = parsed.temperature === null || parsed.temperature === undefined
-      ? null
-      : Number(parsed.temperature)
-    return {
-      city: String(parsed.city),
-      adcode: String(parsed.adcode || ''),
-      emoji: String(parsed.emoji || '🌤️'),
-      temperature: Number.isFinite(temperature as number) ? temperature : null,
-      description: String(parsed.description || ''),
-      condition: String(parsed.condition || ''),
-      severe: Boolean(parsed.severe),
-      source: 'cache',
-      updatedAt: Number(parsed.updatedAt || 0),
-    }
-  } catch {
-    return null
-  }
+function normalizeCityName(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .replace(/市$/, '')
+}
+
+function isFresh(updatedAt: number): boolean {
+  return Boolean(updatedAt) && Date.now() - updatedAt < CACHE_TTL
 }
 
 function weatherMeta(description: string) {
@@ -72,6 +94,79 @@ function weatherMeta(description: string) {
   if (/云/.test(text)) return { emoji: '🌤️', condition: 'cloudy', severe: false }
   if (/风/.test(text)) return { emoji: '💨', condition: 'windy', severe: false }
   return { emoji: '☀️', condition: 'sunny', severe: false }
+}
+
+function parseTemperature(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function readCache(): SystemWeather | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SystemWeather>
+    if (!parsed || !parsed.city || !parsed.description) return null
+    return {
+      city: normalizeCityName(parsed.city) || '当前位置',
+      adcode: String(parsed.adcode || ''),
+      emoji: String(parsed.emoji || '🌤️'),
+      temperature: parseTemperature(parsed.temperature),
+      description: String(parsed.description || ''),
+      condition: String(parsed.condition || ''),
+      severe: Boolean(parsed.severe),
+      source: 'cache',
+      origin: 'cache',
+      updatedAt: Number(parsed.updatedAt || 0),
+    }
+  } catch {
+    return null
+  }
+}
+
+function readSelection(): WeatherCity | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(SELECTION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<WeatherCity>
+    if (!parsed?.adcode) return null
+    return {
+      name: normalizeCityName(parsed.name) || '当前位置',
+      adcode: String(parsed.adcode),
+    }
+  } catch {
+    return null
+  }
+}
+
+function readSnapshots(): Record<string, CityWeatherSnapshot> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(SNAPSHOT_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, Partial<CityWeatherSnapshot>>
+    if (!parsed || typeof parsed !== 'object') return {}
+    const result: Record<string, CityWeatherSnapshot> = {}
+    for (const [adcode, item] of Object.entries(parsed)) {
+      if (!item || !item.description) continue
+      result[adcode] = {
+        city: normalizeCityName(item.city) || '',
+        adcode: String(item.adcode || adcode),
+        emoji: String(item.emoji || '🌤️'),
+        temperature: parseTemperature(item.temperature),
+        description: String(item.description || ''),
+        condition: String(item.condition || ''),
+        severe: Boolean(item.severe),
+        updatedAt: Number(item.updatedAt || 0),
+      }
+    }
+    return result
+  } catch {
+    return {}
+  }
 }
 
 async function fetchJson(url: string, timeout = 8000) {
@@ -86,19 +181,54 @@ async function fetchJson(url: string, timeout = 8000) {
   }
 }
 
+function initialWeather(): SystemWeather {
+  const cached = readCache()
+  const selected = readSelection()
+
+  if (cached && (!selected || cached.adcode === selected.adcode)) {
+    return cached
+  }
+  if (selected) {
+    return {
+      ...PLACEHOLDER_WEATHER,
+      city: selected.name,
+      adcode: selected.adcode,
+      description: '正在同步实时天气',
+    }
+  }
+  return { ...PLACEHOLDER_WEATHER }
+}
+
 export const useWeatherStore = defineStore('weather', () => {
   const cached = readCache()
-  const current = ref<SystemWeather>(cached ? { ...cached, source: 'cache' } : { ...PLACEHOLDER_WEATHER })
+  const current = ref<SystemWeather>(initialWeather())
+  const selection = ref<WeatherCity | null>(readSelection())
+  const cityWeather = ref<Record<string, CityWeatherSnapshot>>(readSnapshots())
   const loading = ref(false)
   const locating = ref(false)
-  const initialized = ref(false)
+  const snapshotsLoading = ref(false)
+  const initialized = ref(Boolean(cached?.updatedAt))
   const errorMessage = ref('')
+  const notice = ref<WeatherNotice | null>(null)
 
   let inflight: Promise<void> | null = null
+  let requestSeq = 0
+  let noticeSeq = 0
+  const snapshotInflight = new Map<string, Promise<void>>()
 
-  const ready = computed(() => current.value.temperature !== null && current.value.source !== 'pending')
-  const stale = computed(() => !current.value.updatedAt || Date.now() - current.value.updatedAt > CACHE_TTL)
+  const ready = computed(
+    () => current.value.temperature !== null && current.value.source !== 'pending',
+  )
+  const stale = computed(
+    () => !current.value.updatedAt || Date.now() - current.value.updatedAt > CACHE_TTL,
+  )
   const isConfigured = computed(() => Boolean(AMAP_KEY))
+
+  function pushNotice(text: string) {
+    if (!text) return
+    if (notice.value?.text === text && Date.now() - (notice.value.id || 0) < 30000) return
+    notice.value = { id: Date.now() + ++noticeSeq, text }
+  }
 
   function persist(next: SystemWeather) {
     if (typeof window === 'undefined') return
@@ -109,6 +239,41 @@ export const useWeatherStore = defineStore('weather', () => {
     }
   }
 
+  function persistSelection(next: WeatherCity | null) {
+    if (typeof window === 'undefined') return
+    try {
+      if (next) window.localStorage.setItem(SELECTION_KEY, JSON.stringify(next))
+      else window.localStorage.removeItem(SELECTION_KEY)
+    } catch {
+      /* 忽略隐私模式写入失败 */
+    }
+  }
+
+  function persistSnapshots() {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(cityWeather.value))
+    } catch {
+      /* 忽略隐私模式写入失败 */
+    }
+  }
+
+  function clearCurrentCache() {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.removeItem(CACHE_KEY)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function setSelection(city: WeatherCity) {
+    const next = { name: normalizeCityName(city.name), adcode: String(city.adcode) }
+    selection.value = next
+    persistSelection(next)
+    return next
+  }
+
   function applyWeather(
     next: Omit<Partial<SystemWeather>, 'temperature'> & {
       city: string
@@ -116,138 +281,239 @@ export const useWeatherStore = defineStore('weather', () => {
       temperature: number | string | null
     },
     source: SystemWeather['source'] = 'amap',
+    origin: SystemWeather['origin'] = 'auto',
   ) {
-    const rawTemp = next.temperature
-    const temperature = rawTemp === null || rawTemp === '' ? null : Number(rawTemp)
+    const temperature = parseTemperature(next.temperature)
     const meta = weatherMeta(next.description)
     const merged: SystemWeather = {
-      city: String(next.city || current.value.city || '当前位置'),
+      city: normalizeCityName(next.city || current.value.city || '当前位置') || '当前位置',
       adcode: String(next.adcode || current.value.adcode || ''),
       emoji: String(next.emoji || meta.emoji),
-      temperature: Number.isFinite(temperature as number) ? (temperature as number) : null,
+      temperature,
       description: String(next.description || '').trim(),
       condition: String(next.condition || meta.condition),
       severe: typeof next.severe === 'boolean' ? next.severe : meta.severe,
       source,
+      origin,
       updatedAt: Date.now(),
     }
     current.value = merged
-    persist(merged)
     errorMessage.value = ''
+    persist(merged)
+
+    if (merged.adcode) {
+      cityWeather.value = {
+        ...cityWeather.value,
+        [merged.adcode]: {
+          city: merged.city,
+          adcode: merged.adcode,
+          emoji: merged.emoji,
+          temperature: merged.temperature,
+          description: merged.description,
+          condition: merged.condition,
+          severe: merged.severe,
+          updatedAt: merged.updatedAt,
+        },
+      }
+      persistSnapshots()
+    }
   }
 
-  async function loadCity(adcode: string, cityName: string) {
-    if (!AMAP_KEY) {
-      if (!ready.value) errorMessage.value = '当前环境未配置天气服务，稍后将自动重试'
+  function setPending(city: WeatherCity, origin: SystemWeather['origin']) {
+    const snapshot = cityWeather.value[city.adcode]
+    if (snapshot && isFresh(snapshot.updatedAt)) {
+      current.value = {
+        ...snapshot,
+        source: 'cache',
+        origin,
+      }
       return
     }
+    current.value = {
+      ...PLACEHOLDER_WEATHER,
+      city: normalizeCityName(city.name) || '当前位置',
+      adcode: city.adcode,
+      description: '正在同步实时天气',
+      source: 'pending',
+      origin,
+      updatedAt: 0,
+    }
+  }
+
+  async function fetchCityWeather(adcode: string, cityName: string): Promise<CityWeatherSnapshot> {
+    if (!AMAP_KEY) throw new Error('weather key missing')
     const data = await fetchJson(
       `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(AMAP_KEY)}&city=${encodeURIComponent(adcode)}&extensions=base`,
     )
     const live = data?.lives?.[0]
     if (!live) throw new Error('empty weather')
-    applyWeather({
-      city: cityName,
+    const description = String(live.weather || '').trim()
+    const meta = weatherMeta(description)
+    return {
+      city: normalizeCityName(cityName) || '当前位置',
       adcode,
-      temperature: live.temperature,
-      description: String(live.weather || ''),
-      condition: weatherMeta(String(live.weather || '')).condition,
-    })
+      emoji: meta.emoji,
+      temperature: parseTemperature(live.temperature),
+      description,
+      condition: meta.condition,
+      severe: meta.severe,
+      updatedAt: Date.now(),
+    }
   }
 
-  async function loadByAmapIp() {
+  async function loadCity(
+    adcode: string,
+    cityName: string,
+    options: { origin?: SystemWeather['origin']; requestId?: number } = {},
+  ): Promise<boolean> {
+    const requestId = options.requestId ?? ++requestSeq
+    if (!AMAP_KEY) throw new Error('weather key missing')
+    const snapshot = await fetchCityWeather(adcode, cityName)
+    if (requestId !== requestSeq) return false
+    applyWeather(snapshot, 'amap', options.origin || 'auto')
+    return true
+  }
+
+  async function fallbackToDefault(message: string) {
+    const requestId = ++requestSeq
+    const fallback = setSelection(DEFAULT_CITY)
+    clearCurrentCache()
+    setPending(fallback, 'fallback')
+    loading.value = true
+    errorMessage.value = message
+    pushNotice(message)
+    try {
+      if (AMAP_KEY) {
+        await loadCity(fallback.adcode, fallback.name, {
+          origin: 'fallback',
+          requestId,
+        })
+      } else {
+        throw new Error('weather key missing')
+      }
+    } catch {
+      if (requestId === requestSeq) {
+        current.value = {
+          ...PLACEHOLDER_WEATHER,
+          city: fallback.name,
+          adcode: fallback.adcode,
+          description: '天气暂不可用',
+          source: 'unavailable',
+          origin: 'fallback',
+          updatedAt: Date.now(),
+        }
+        persist(current.value)
+      }
+    } finally {
+      if (requestId === requestSeq) loading.value = false
+    }
+  }
+
+  async function selectCity(city: WeatherCity): Promise<boolean> {
+    const target = setSelection(city)
+    const requestId = ++requestSeq
+    clearCurrentCache()
+    setPending(target, 'user')
+    loading.value = true
+    errorMessage.value = ''
+    try {
+      return await loadCity(target.adcode, target.name, {
+        origin: 'user',
+        requestId,
+      })
+    } catch {
+      if (requestId === requestSeq) {
+        await fallbackToDefault(`「${target.name}」天气获取失败，已统一回到${DEFAULT_CITY.name}`)
+      }
+      return false
+    } finally {
+      if (requestId === requestSeq) loading.value = false
+    }
+  }
+
+  async function resolveByAmapIp(): Promise<WeatherCity | null> {
     const data = await fetchJson(
       `https://restapi.amap.com/v3/ip?key=${encodeURIComponent(AMAP_KEY)}`,
     )
     const adcode = String(data?.adcode || '').trim()
     const rawCity = Array.isArray(data?.city) ? data.city[0] : data?.city
-    const city = String(rawCity || data?.province || '').trim()
-    if (!adcode || !city) return false
-    await loadCity(adcode, city)
-    return true
+    const city = normalizeCityName(rawCity || data?.province || '')
+    if (!adcode || !city) return null
+    return { name: city, adcode }
   }
 
-  /** 浏览器/公开 IP 拿到的经纬度统一走高德逆地理编码，再查实时天气。 */
-  async function loadByCoordinates(latitude: number, longitude: number) {
+  async function resolveByCoordinates(
+    latitude: number,
+    longitude: number,
+  ): Promise<WeatherCity | null> {
     const geo = await fetchJson(
       `https://restapi.amap.com/v3/geocode/regeo?key=${encodeURIComponent(AMAP_KEY)}&location=${longitude},${latitude}&extensions=base`,
     )
     const component = geo?.regeocode?.addressComponent || {}
     const adcode = String(component.adcode || '').trim()
     const rawCity = Array.isArray(component.city) ? component.city[0] : component.city
-    const city = String(rawCity || component.province || component.district || '').trim()
-    if (!adcode || !city) return false
-    await loadCity(adcode, city)
-    return true
+    const city = normalizeCityName(rawCity || component.province || component.district || '')
+    if (!adcode || !city) return null
+    return { name: city, adcode }
   }
 
-  /**
-   * 高德 IP 定位在部分网络/机房出口会返回空 adcode。
-   * 这里用多个公开 IP 经纬度源依次兜底，避免只依赖单一服务被限流后直接落到默认城市。
-   */
-  async function loadByPublicIp() {
-    const providers: Array<() => Promise<boolean>> = [
+  async function resolveByPublicIp(): Promise<WeatherCity | null> {
+    const providers: Array<() => Promise<WeatherCity | null>> = [
       async () => {
         const data = await fetchJson('https://ipinfo.io/json')
-        if (String(data?.country || '').toUpperCase() !== 'CN') return false
+        if (String(data?.country || '').toUpperCase() !== 'CN') return null
         const [rawLat, rawLng] = String(data?.loc || '').split(',')
         const latitude = Number(rawLat)
         const longitude = Number(rawLng)
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false
-        return loadByCoordinates(latitude, longitude)
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
+        return resolveByCoordinates(latitude, longitude)
       },
       async () => {
         const data = await fetchJson('https://api.ip.sb/geoip')
-        if (String(data?.country_code || '').toUpperCase() !== 'CN') return false
+        if (String(data?.country_code || '').toUpperCase() !== 'CN') return null
         const latitude = Number(data?.latitude)
         const longitude = Number(data?.longitude)
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false
-        return loadByCoordinates(latitude, longitude)
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
+        return resolveByCoordinates(latitude, longitude)
       },
       async () => {
         const data = await fetchJson('https://ipwho.is/')
-        if (!data?.success || data?.country_code !== 'CN') return false
+        if (!data?.success || data?.country_code !== 'CN') return null
         const latitude = Number(data?.latitude)
         const longitude = Number(data?.longitude)
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false
-        return loadByCoordinates(latitude, longitude)
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
+        return resolveByCoordinates(latitude, longitude)
       },
     ]
     for (const provider of providers) {
       try {
-        if (await provider()) return true
+        const resolved = await provider()
+        if (resolved) return resolved
       } catch {
         /* 单个 IP 服务不可用时继续尝试下一个 */
       }
     }
-    return false
+    return null
   }
 
-  /** 用户没有授予浏览器定位时，先尝试高德 IP，再尝试公开 IP 经纬度，最后用默认真实城市。 */
-  async function loadByIp() {
-    if (!AMAP_KEY) throw new Error('weather key missing')
-    let located = false
+  async function resolveByIp(): Promise<WeatherCity | null> {
+    if (!AMAP_KEY) return null
     try {
-      located = await loadByAmapIp()
+      const byAmap = await resolveByAmapIp()
+      if (byAmap) return byAmap
     } catch {
-      located = false
+      /* 继续尝试公开 IP 服务 */
     }
-    if (!located) {
-      try {
-        located = await loadByPublicIp()
-      } catch {
-        located = false
-      }
-    }
-    if (!located) {
-      // 不配置假温度：仍然调用高德实时天气，只是城市兜底为唐山。
-      await loadCity(DEFAULT_CITY.adcode, DEFAULT_CITY.name)
+    try {
+      return await resolveByPublicIp()
+    } catch {
+      return null
     }
   }
 
-  async function locateByBrowser() {
-    if (!AMAP_KEY) return false
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return false
+  async function locateByBrowser(): Promise<WeatherCity | null> {
+    if (!AMAP_KEY) return null
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return null
     try {
       const position = await new Promise<GeolocationPosition>((resolve, reject) => {
         navigator.geolocation.getCurrentPosition(resolve, reject, {
@@ -257,9 +523,9 @@ export const useWeatherStore = defineStore('weather', () => {
         })
       })
       const { latitude, longitude } = position.coords
-      return loadByCoordinates(latitude, longitude)
+      return resolveByCoordinates(latitude, longitude)
     } catch {
-      return false
+      return null
     }
   }
 
@@ -269,46 +535,120 @@ export const useWeatherStore = defineStore('weather', () => {
     if (!force && !ready.value && !AMAP_KEY) {
       initialized.value = true
       errorMessage.value = '当前环境未配置天气服务'
+      await fallbackToDefault(`天气服务未配置，已统一显示默认城市${DEFAULT_CITY.name}`)
       return
     }
     if (typeof window === 'undefined') return
-    if (force && /^https?:/.test(window.location.protocol) && !AMAP_KEY) return
 
     initialized.value = true
     loading.value = true
     inflight = (async () => {
+      const requestId = ++requestSeq
       try {
-        await loadByIp()
+        const selected = selection.value
+        if (selected) {
+          setPending(selected, current.value.origin === 'user' ? 'user' : 'auto')
+          await loadCity(selected.adcode, selected.name, {
+            origin: current.value.origin === 'user' ? 'user' : 'auto',
+            requestId,
+          })
+          return
+        }
+
+        const resolved = await resolveByIp()
+        if (requestId !== requestSeq) return
+        if (resolved) {
+          const target = setSelection(resolved)
+          setPending(target, 'auto')
+          await loadCity(target.adcode, target.name, { origin: 'auto', requestId })
+          return
+        }
+        await fallbackToDefault(`定位失败，已统一显示默认城市${DEFAULT_CITY.name}`)
       } catch {
-        if (!ready.value) {
-          errorMessage.value = '实时天气暂时不可用，正在使用最近一次定位结果'
-          if (!cached) current.value = { ...PLACEHOLDER_WEATHER, description: '实时天气暂不可用', source: 'unavailable' }
+        if (requestId === requestSeq) {
+          await fallbackToDefault(`实时天气暂不可用，已统一显示默认城市${DEFAULT_CITY.name}`)
         }
       } finally {
-        loading.value = false
+        // 降级会递增 requestSeq，这里必须无条件释放 inflight，否则之后永远返回旧 Promise。
         inflight = null
+        if (requestId === requestSeq) loading.value = false
       }
     })()
     return inflight
   }
 
-  /** 精确定位（城市选择器里的“定位当前城市”）。定位失败时退回 IP 定位。 */
+  /** 精确定位（城市选择器里的“定位当前城市”）。 */
   async function locate() {
     if (locating.value) return
     locating.value = true
     loading.value = true
+    const requestId = ++requestSeq
     try {
-      const ok = await locateByBrowser()
-      if (!ok) await loadByIp()
+      const resolved = (await locateByBrowser()) || (await resolveByIp())
+      if (requestId !== requestSeq) return
+      if (!resolved) {
+        await fallbackToDefault(`定位失败，已统一显示默认城市${DEFAULT_CITY.name}`)
+        return
+      }
+      const target = setSelection(resolved)
+      clearCurrentCache()
+      setPending(target, 'auto')
+      await loadCity(target.adcode, target.name, { origin: 'auto', requestId })
     } catch {
-      try {
-        await loadByIp()
-      } catch {
-        errorMessage.value = '定位失败，请检查位置权限或稍后重试'
+      if (requestId === requestSeq) {
+        await fallbackToDefault(`定位失败，已统一显示默认城市${DEFAULT_CITY.name}`)
       }
     } finally {
+      if (requestId === requestSeq) loading.value = false
       locating.value = false
-      loading.value = false
+    }
+  }
+
+  function snapshotFor(adcode: string): CityWeatherSnapshot | null {
+    return cityWeather.value[adcode] || null
+  }
+
+  async function loadCitySnapshot(city: WeatherCity): Promise<void> {
+    const existing = cityWeather.value[city.adcode]
+    if (existing && isFresh(existing.updatedAt)) return
+    const running = snapshotInflight.get(city.adcode)
+    if (running) return running
+    const task = (async () => {
+      try {
+        const snapshot = await fetchCityWeather(city.adcode, city.name)
+        cityWeather.value = { ...cityWeather.value, [city.adcode]: snapshot }
+        persistSnapshots()
+      } catch {
+        /* 单个城市失败不阻塞其他城市，也不触发全局降级 */
+      } finally {
+        snapshotInflight.delete(city.adcode)
+      }
+    })()
+    snapshotInflight.set(city.adcode, task)
+    return task
+  }
+
+  /** 下拉打开时预取各城市天气，替代旧版无意义的 adcode 后两位。 */
+  async function hydrateCityWeather(force = false) {
+    if (!AMAP_KEY || snapshotsLoading.value) return
+    const targets = WEATHER_CITIES.filter((city) => {
+      const snapshot = cityWeather.value[city.adcode]
+      return force || !snapshot || !isFresh(snapshot.updatedAt)
+    })
+    if (!targets.length) return
+    snapshotsLoading.value = true
+    try {
+      await Promise.allSettled(targets.map((city) => loadCitySnapshot(city)))
+      // 个别城市可能被限流或超时，失败项再补一次；仍失败则保持“待同步”，不影响当前城市。
+      const retry = targets.filter((city) => {
+        const snapshot = cityWeather.value[city.adcode]
+        return !snapshot || !isFresh(snapshot.updatedAt)
+      })
+      if (retry.length) {
+        await Promise.allSettled(retry.map((city) => loadCitySnapshot(city)))
+      }
+    } finally {
+      snapshotsLoading.value = false
     }
   }
 
@@ -316,21 +656,25 @@ export const useWeatherStore = defineStore('weather', () => {
     return ensureLoaded(true)
   }
 
-  if (cached && cached.updatedAt > 0) {
-    initialized.value = true
-  }
-
   return {
     current,
+    cityWeather,
+    selection,
     loading,
     locating,
+    snapshotsLoading,
     initialized,
     ready,
+    stale,
     errorMessage,
+    notice,
     isConfigured,
     applyWeather,
     loadCity,
+    selectCity,
     ensureLoaded,
+    hydrateCityWeather,
+    snapshotFor,
     locate,
     refresh,
   }

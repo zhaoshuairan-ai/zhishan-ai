@@ -71,13 +71,11 @@ onMounted(() => {
     auth.fetchMe().catch(() => undefined)
   }
   app.loadSettings().catch(() => undefined)
-  // 天气只在这里初始化一次，首页、食材管家、健康画像大屏共享同一份实时结果。
+  // 天气只在这里初始化一次，所有页面共享同一份实时结果。
+  // refresh 会刷新当前选中的城市，而不是重新做 IP 定位覆盖用户选择。
   void weatherStore.ensureLoaded()
   weatherRefreshTimer = window.setInterval(() => {
-    // 健康画像使用页面内的浏览器定位结果，避免 15 分钟后被 IP 兜底城市覆盖。
-    if (document.visibilityState === 'visible' && route.name !== 'health-profile') {
-      void weatherStore.refresh()
-    }
+    if (document.visibilityState === 'visible') void weatherStore.refresh()
   }, 15 * 60 * 1000)
 })
 
@@ -85,6 +83,14 @@ onMounted(() => {
 watch(
   () => route.fullPath,
   () => refreshSession()
+)
+
+// 天气降级统一由 store 发一条轻提示，避免不同页面各自提示或显示不同城市。
+watch(
+  () => weatherStore.notice,
+  (next) => {
+    if (next?.text) ElMessage.warning(next.text)
+  },
 )
 
 onBeforeUnmount(() => {

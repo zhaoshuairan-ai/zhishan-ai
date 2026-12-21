@@ -254,10 +254,16 @@ export const pantryApi = {
   reminders: () => api.get<PantryReminder>('/pantry/reminders'),
   estimateShelfLife: (name: string) => api.get<PantryShelfEstimate>('/pantry/lookup/shelf-life', { name }),
   profile: () => api.get<HealthProfile>('/health-profile'),
-  healthTip: (payload: { conditions: string[]; goals: string[]; allergies: string[]; notes: string }) =>
+  healthTip: (payload: {
+    conditions: string[]
+    goals: string[]
+    allergies: string[]
+    notes: string
+    weather?: Record<string, unknown>
+  }) =>
     api.post<{ tip: string; source: string }>('/health-profile/tip', payload, { timeout: 60000 }),
   saveProfile: (payload: Record<string, unknown>) => api.put<{ profile: HealthProfile }>('/health-profile', payload),
-  plan: (payload: { meals: number; max_minutes: number; servings: number; budget?: number; preference?: string; weather?: { city?: string; condition?: string; temperature?: number; description?: string } }) =>
+  plan: (payload: { meals: number; max_minutes: number; servings: number; budget?: number; preference?: string; weather?: { city?: string; adcode?: string; condition?: string; temperature?: number; description?: string } }) =>
     api.post<RecipePlan>('/recipes/plan', payload, { timeout: 180000 }),
   history: (limit = 5) => api.get<{ items: RecipeHistoryItem[] }>('/recipes/history', { limit }),
   batch: (items: Record<string, unknown>[]) => api.post<{ count: number }>('/pantry/batch', { items }),
