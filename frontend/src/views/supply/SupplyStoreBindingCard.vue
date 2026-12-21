@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { supplyApi } from '@/api'
 import type { SupplyStoreCollaboration, SupplySupplierSearchItem } from '@/api/types'
+import { formatSupplyTime } from '@/utils/supply'
 
 const props = defineProps<{
   collaboration: SupplyStoreCollaboration | null
@@ -28,6 +29,10 @@ const applyMessage = ref('')
 
 const bound = computed(() => Boolean(props.collaboration?.bound))
 const supplier = computed(() => props.collaboration?.supplier || null)
+const boundStore = computed(() => props.collaboration?.store || null)
+const boundAtLabel = computed(() =>
+  boundStore.value?.supplier_bound_at ? formatSupplyTime(boundStore.value.supplier_bound_at) : '绑定时间待同步',
+)
 const pendingApplication = computed(() => props.collaboration?.pending_application || null)
 const latestApplication = computed(() => props.collaboration?.application || null)
 const showRejected = computed(
@@ -262,13 +267,12 @@ async function cancelApplication() {
   <section v-else class="bound-banner" aria-label="本店企业协同状态">
     <span class="bound-icon"><el-icon><CircleCheck /></el-icon></span>
     <div>
-      <strong>已加入 {{ supplier?.name || '供货商' }} 企业协同</strong>
+      <strong>已绑定至 {{ supplier?.name || '供货商' }}</strong>
       <p>
-        本店数据已隔离：只能查看本店 KPI、要货、配货签收与本店批次溯源。
-        <template v-if="supplier?.contact_name">联系人 {{ supplier.contact_name }} · {{ supplier.phone }}</template>
+        门店码 {{ boundStore?.code || '—' }} · 绑定于 {{ boundAtLabel }} · 仅本店数据可见
+        <template v-if="supplier?.contact_name"> · 供货商联系人 {{ supplier.contact_name }} {{ supplier.phone }}</template>
       </p>
     </div>
-    <span class="bound-tag">本店已绑定</span>
   </section>
 </template>
 

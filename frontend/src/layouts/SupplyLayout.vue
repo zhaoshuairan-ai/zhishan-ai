@@ -277,6 +277,16 @@ function viewQuery(view: SupplyPortalView, includeStore = false): Record<string,
   return query
 }
 
+const STORE_VIEWS: SupplyPortalView[] = ['overview', 'store', 'receipt', 'trace']
+
+function resetViewport(): void {
+  const active = document.activeElement
+  if (active instanceof HTMLElement) active.blur()
+  document.documentElement.scrollTop = 0
+  document.body.scrollTop = 0
+  window.scrollTo({ top: 0, behavior: 'auto' })
+}
+
 function goView(view: SupplyPortalView) {
   mobileMenuOpen.value = false
   const roleViews: Record<string, SupplyPortalView[]> = {
@@ -298,6 +308,11 @@ function goView(view: SupplyPortalView) {
   }
   portal.setView(view)
   router.replace({ name: 'supply', query: viewQuery(view) })
+  if (portal.role === 'store' && STORE_VIEWS.includes(view)) {
+    // 门店端四个视图统一强制回顶，不再滚动到某个 section 锚点。
+    window.setTimeout(() => resetViewport(), 0)
+    return
+  }
   window.setTimeout(() => {
     if (view === 'overview') {
       window.scrollTo({ top: 0, behavior: 'smooth' })

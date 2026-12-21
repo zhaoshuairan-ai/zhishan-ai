@@ -1,7 +1,13 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed } from 'vue'
 import type { SupplyDashboard } from '@/api/types'
 import type { SupplyPortalView } from '@/stores/supplyPortal'
+import {
+  countSupplyStatuses,
+  SUPPLY_STATUS_LABELS,
+  SUPPLY_STATUS_ORDER,
+  SUPPLY_STATUS_TONES,
+} from '@/utils/supply'
 import SupplyStoreBindingCard from './SupplyStoreBindingCard.vue'
 
 const props = defineProps<{
@@ -24,68 +30,43 @@ const requests = computed(() =>
   ),
 )
 const recent = computed(() => requests.value.slice(0, 5))
-const statusBreakdown = computed(() => [
-  { key: 'pending', label: '待接单', value: metrics.value?.pending ?? 0, tone: 'amber' },
-  { key: 'accepted', label: '已接单', value: metrics.value?.accepted ?? 0, tone: 'teal' },
-  { key: 'allocating', label: '配货中', value: metrics.value?.allocating ?? 0, tone: 'indigo' },
-  { key: 'shipped', label: '已发货', value: metrics.value?.shipped ?? 0, tone: 'blue' },
-  { key: 'received', label: '已签收', value: metrics.value?.received ?? 0, tone: 'green' },
-])
-
-const flowSteps = computed(() => {
-  const pending = metrics.value?.pending ?? 0
-  const accepted = metrics.value?.accepted ?? 0
-  const allocating = metrics.value?.allocating ?? 0
-  const shipped = metrics.value?.shipped ?? 0
-  const received = metrics.value?.received ?? 0
-  const total = metrics.value?.requests ?? 0
-  return [
-    {
-      key: 'created',
-      label: '门店要货',
-      hint: `${total} 单累计`,
-      done: total > 0,
-      active: false,
-    },
-    {
-      key: 'accepted',
-      label: '供货商接单',
-      hint: accepted + allocating + shipped + received > 0
-        ? `${accepted + allocating + shipped + received} 单已接单`
-        : `${pending} 单等待接单`,
-      done: accepted + allocating + shipped + received > 0,
-      active: pending > 0,
-    },
-    {
-      key: 'allocating',
-      label: '配货中',
-      hint: allocating + shipped + received > 0
-        ? `${allocating + shipped + received} 单进入配货`
-        : `${accepted} 单待配货`,
-      done: allocating + shipped + received > 0,
-      active: accepted > 0,
-    },
-    {
-      key: 'shipped',
-      label: '已发货',
-      hint: shipped + received > 0 ? `${shipped + received} 单已发出` : `${allocating} 单待发货`,
-      done: shipped + received > 0,
-      active: allocating > 0,
-    },
-    {
-      key: 'received',
-      label: '已签收',
-      hint: `${received} 单完成验收`,
-      done: received > 0,
-      active: shipped > 0,
-    },
-  ]
-})
-const fulfillment = computed(() => metrics.value?.fulfillment_rate ?? 0)
-const pendingReceipts = computed(
-  () => requests.value.filter((item) => item.status === 'shipped').length,
+// 所有门店端数字都从同一份 dashboard.requests 计算，杜绝 KPI / 步骤条 / 列表三套口径。
+const counts = computed(() => countSupplyStatuses(requests.value))
+const totalRequests = computed(() => requests.value.length)
+const statusBreakdown = computed(() =>
+  SUPPLY_STATUS_ORDER.map((key) => ({
+    key,
+    label: SUPPLY_STATUS_LABELS[key],
+    value: counts.value[key],
+    tone: SUPPLY_STATUS_TONES[key],
+  })),
 )
-const openRequests = computed(() => metrics.value?.open_requests ?? 0)
+
+const flowSteps = computed(() =>
+  SUPPLY_STATUS_ORDER.map((key) => ({
+    key,
+    label: SUPPLY_STATUS_LABELS[key],
+    count: counts.value[key],
+    hint:
+      key === 'pending'
+        ? '等待供货商接单'
+        : key === 'accepted'
+          ? '供货商已接单，待锁定批次'
+          : key === 'allocating'
+            ? '已锁定批次，等待发货'
+            : key === 'shipped'
+              ? '在途，等待门店签收'
+              : '本店验收完成，可查批次',
+  })),
+)
+const flowSum = computed(() => SUPPLY_STATUS_ORDER.reduce((sum, key) => sum + counts.value[key], 0))
+const fulfillment = computed(() =>
+  totalRequests.value ? Math.round((counts.value.received / totalRequests.value) * 1000) / 10 : 0,
+)
+const pendingReceipts = computed(() => counts.value.shipped)
+const openRequests = computed(() =>
+  counts.value.pending + counts.value.accepted + counts.value.allocating + counts.value.shipped,
+)
 
 const statusTone: Record<string, string> = {
   pending: 'amber',
@@ -139,7 +120,7 @@ function shortDate(value: string | null): string {
           <div class="hero-main">
             <span class="kpi-label">今日新需求</span>
             <strong>{{ metrics?.today_requests ?? 0 }} <em>单</em></strong>
-            <small>累计需求 {{ metrics?.requests ?? 0 }} 单</small>
+            <small>累计需求 {{ totalRequests }} 单</small>
           </div>
           <div class="hero-side">
             <span v-for="item in statusBreakdown" :key="item.key" class="hero-chip" :class="`tone-${item.tone}`">
@@ -147,16 +128,16 @@ function shortDate(value: string | null): string {
             </span>
           </div>
           <p class="hero-formula">
-            累计 {{ metrics?.requests ?? 0 }} 单 = 待接单 {{ metrics?.pending ?? 0 }} + 已接单
-            {{ metrics?.accepted ?? 0 }} + 配货中 {{ metrics?.allocating ?? 0 }} + 已发货
-            {{ metrics?.shipped ?? 0 }} + 已签收 {{ metrics?.received ?? 0 }}
+            累计 {{ totalRequests }} 单 = 待接单 {{ counts.pending }} + 已接单
+            {{ counts.accepted }} + 配货中 {{ counts.allocating }} + 已发货
+            {{ counts.shipped }} + 已签收 {{ counts.received }}
           </p>
         </article>
 
         <article class="overview-kpi">
           <span class="kpi-label">履约完成率</span>
           <strong>{{ fulfillment }}<em>%</em></strong>
-          <small>已签收 {{ metrics?.received ?? 0 }} / 累计 {{ metrics?.requests ?? 0 }}</small>
+          <small>已签收 {{ counts.received }} / 累计 {{ totalRequests }}</small>
           <div class="mini-bar"><i :style="{ width: `${Math.min(fulfillment, 100)}%` }" /></div>
         </article>
 
@@ -169,7 +150,7 @@ function shortDate(value: string | null): string {
         <article class="overview-kpi">
           <span class="kpi-label">未完成需求</span>
           <strong>{{ openRequests }}<em>单</em></strong>
-          <small>待确认/配货中/已发货，不含已签收</small>
+          <small>待接单/已接单/配货中/已发货，不含已签收</small>
         </article>
       </section>
 
@@ -189,13 +170,18 @@ function shortDate(value: string | null): string {
               v-for="(step, index) in flowSteps"
               :key="step.key"
               class="flow-step"
-              :class="{ done: step.done, active: step.active && !step.done }"
+              :class="{ done: step.count > 0 }"
             >
               <span>{{ String(index + 1).padStart(2, '0') }}</span>
               <strong>{{ step.label }}</strong>
+              <em>{{ step.count }} 单</em>
               <small>{{ step.hint }}</small>
             </div>
           </div>
+          <p class="flow-total">
+            五个状态合计 <b>{{ flowSum }}</b> 单 = 累计需求 <b>{{ totalRequests }}</b> 单
+            <span>（待接单 + 已接单 + 配货中 + 已发货 + 已签收，不重复累计）</span>
+          </p>
           <div class="quick-actions">
             <button type="button" @click="emit('navigate', 'store')">
               <el-icon><Shop /></el-icon> 新增本店要货
@@ -500,6 +486,35 @@ function shortDate(value: string | null): string {
   margin-top: 2px;
   color: #476a57;
   font-size: 9px;
+}
+
+.flow-step em {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  color: #2d7e5e;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+}
+
+.flow-step.done em {
+  color: #176f51;
+}
+
+.flow-total {
+  margin: 9px 0 0;
+  color: #6d8879;
+  font-size: 9px;
+  line-height: 1.6;
+}
+
+.flow-total b {
+  color: #1b664c;
+}
+
+.flow-total span {
+  color: #9aada2;
 }
 
 .flow-step small {

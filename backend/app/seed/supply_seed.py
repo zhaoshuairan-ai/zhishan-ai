@@ -643,6 +643,10 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             else None
         )
         has_logistics = spec["status"] in {"shipped", "received"}
+        # 已发货的预计到货必须是未来时间；重置演示数据时以当前时刻重新计算。
+        logistics_eta = spec["expected_at"]
+        if spec["status"] == "shipped" and logistics_eta <= now:
+            logistics_eta = now + timedelta(hours=2)
         item = SupplyRequest(
             request_no=f"{prefix}-{index:03d}",
             store_id=stores[spec["store"]].id,
@@ -668,7 +672,7 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             stock_status="shortage" if spec.get("substitute_name") else "sufficient",
             carrier="顺丰冷链" if has_logistics else "",
             tracking_no=f"SF{now:%y%m%d}{index:04d}" if has_logistics else "",
-            estimated_arrival_at=spec["expected_at"] if has_logistics else None,
+            estimated_arrival_at=logistics_eta if has_logistics else None,
             shipping_note=(
                 "全程 0-4℃ 冷链，到店后请核对批次与温度记录"
                 if has_logistics
@@ -816,16 +820,23 @@ def ensure_supply_accounts() -> dict:
     from ..models import User
     from ..utils.security import hash_password
 
-    stores = Store.query.order_by(Store.id.asc()).all()
     supplier = SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
-    if not stores or supplier is None:
+    # 按门店码固定演示账号，避免重置后自注册门店插入导致账号串店。
+    stores_by_code = {
+        store.code: store
+        for store in Store.query.filter(Store.code.in_(["ST-EAST-01", "ST-WEST-02", "ST-COMM-03"])).all()
+    }
+    east = stores_by_code.get("ST-EAST-01")
+    west = stores_by_code.get("ST-WEST-02") or east
+    community = stores_by_code.get("ST-COMM-03") or east
+    if not east or supplier is None:
         return {"created": 0, "accounts": []}
 
     password = str(current_app.config.get("DEMO_PASSWORD", "demo123456"))
     specs = [
-        ("store_demo", "城东店店长", "store", stores[0].id, None),
-        ("store_west", "城西店店长", "store", stores[1].id if len(stores) > 1 else stores[0].id, None),
-        ("store_community", "社区店店长", "store", stores[2].id if len(stores) > 2 else stores[0].id, None),
+        ("store_demo", "城东店店长", "store", east.id, None),
+        ("store_west", "城西店店长", "store", west.id, None),
+        ("store_community", "社区店店长", "store", community.id, None),
         ("supplier_demo", "华北优鲜供货商", "supplier", None, supplier.id),
     ]
     created = 0

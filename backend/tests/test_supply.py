@@ -1,6 +1,7 @@
 """企业版「智膳云供」供应链协同接口测试。"""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -21,6 +22,11 @@ from app.models import (
 )
 from app.seed.supply_seed import seed_supply_demo
 from app.utils.security import issue_session
+
+
+def future_time(hours: int = 24) -> str:
+    """接口测试中的期望到货/预计到达使用相对当前时间，避免日期过期。"""
+    return (datetime.now() + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 @pytest.fixture()
@@ -668,7 +674,7 @@ def test_supply_request_lifecycle(client, auth, supply_data):
             "category": "egg_dairy",
             "quantity": 6,
             "unit": "箱",
-            "expected_at": "2026-12-20T09:00:00",
+            "expected_at": future_time(),
             "urgency": "normal",
             "note": "接口测试要货",
         },
@@ -713,7 +719,7 @@ def test_supply_request_lifecycle(client, auth, supply_data):
         json={
             "carrier": "顺丰冷链",
             "tracking_no": "SF-TEST-0001",
-            "estimated_arrival_at": "2026-12-21T09:00:00",
+            "estimated_arrival_at": future_time(36),
             "batch_no": "B-TEST-001",
             "note": "0-4℃ 冷链",
         },
@@ -744,7 +750,7 @@ def test_store_can_edit_and_withdraw_pending_request(client, auth, supply_data):
         "category": "egg_dairy",
         "quantity": 6,
         "unit": "箱",
-        "expected_at": "2026-12-20T09:00:00",
+        "expected_at": future_time(),
         "urgency": "normal",
         "note": "待修改",
     }
@@ -844,7 +850,7 @@ def test_supplier_batch_confirm_normal_uses_substitute_and_batch_ship(client, au
             "request_ids": [item["id"] for item in result["allocated"]],
             "carrier": "京东冷链",
             "tracking_no": "JD-BATCH-001",
-            "estimated_arrival_at": "2026-12-21T08:00:00",
+            "estimated_arrival_at": future_time(36),
             "note": "批量冷链发运",
         },
     )
@@ -1069,7 +1075,7 @@ def test_store_scope_cannot_cross_store_or_allocate(client, auth, supply_data):
             "category": "egg_dairy",
             "quantity": 2,
             "unit": "箱",
-            "expected_at": "2026-12-20T09:00:00",
+            "expected_at": future_time(),
             "urgency": "normal",
             "note": "跨店越权测试",
         },
@@ -1085,7 +1091,7 @@ def test_store_scope_cannot_cross_store_or_allocate(client, auth, supply_data):
             "category": "egg_dairy",
             "quantity": 2,
             "unit": "箱",
-            "expected_at": "2026-12-20T09:00:00",
+            "expected_at": future_time(),
             "urgency": "normal",
             "note": "供货商越权测试",
         },
@@ -1115,7 +1121,7 @@ def test_unbound_store_must_join_with_invite_before_requesting(client, auth, sup
         "category": "egg_dairy",
         "quantity": 2,
         "unit": "箱",
-        "expected_at": "2026-12-20T09:00:00",
+        "expected_at": future_time(),
         "urgency": "normal",
         "note": "绑定前不能提交",
     }
@@ -1211,7 +1217,7 @@ def test_invite_refresh_revoke_and_store_unbind(client, auth, supply_data, app):
             "category": "egg_dairy",
             "quantity": 2,
             "unit": "箱",
-            "expected_at": "2026-12-20T09:00:00",
+            "expected_at": future_time(),
             "urgency": "normal",
             "note": "解绑后不能提交",
         },
@@ -1362,7 +1368,7 @@ def test_admin_global_scope_and_supplier_store_isolation(client, auth, supply_da
                 "category": "egg_dairy",
                 "quantity": 2,
                 "unit": "箱",
-                "expected_at": "2026-12-20T09:00:00",
+                "expected_at": future_time(),
                 "urgency": "normal",
             },
         ).status_code
@@ -1597,7 +1603,7 @@ def test_store_self_registration_direct_st_binding_and_full_fulfillment(app):
             "category": "vegetable",
             "quantity": 8,
             "unit": "kg",
-            "expected_at": "2026-12-22T09:00:00",
+            "expected_at": future_time(48),
             "urgency": "normal",
             "note": "自注册直连要货",
         },
@@ -1619,7 +1625,7 @@ def test_store_self_registration_direct_st_binding_and_full_fulfillment(app):
         json={
             "carrier": "直连冷链",
             "tracking_no": "DIRECT-0001",
-            "estimated_arrival_at": "2026-12-23T09:00:00",
+            "estimated_arrival_at": future_time(60),
             "note": "乡镇直配",
         },
     )
