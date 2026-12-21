@@ -2545,7 +2545,276 @@ function animateRecipeBook(t: number) {
 /* -------------------------------------------------------------------------- */
 /* Q 版厨师                                                                   */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * 厨师躯干轮廓：[高度, 半径]。
+ * 用 Lathe 旋转成圆润的梨形，而不是两截圆柱/雪人球。
+ */
+const CHEF_TORSO_PROFILE: Array<[number, number]> = [
+  [0.38, 0.18],
+  [0.42, 0.25],
+  [0.48, 0.30],
+  [0.56, 0.335],
+  [0.68, 0.355],
+  [0.80, 0.375],
+  [0.94, 0.395],
+  [1.04, 0.395],
+  [1.12, 0.365],
+  [1.20, 0.30],
+  [1.27, 0.20],
+]
+
+function chefTorsoRadiusAt(y: number) {
+  const profile = CHEF_TORSO_PROFILE
+  if (y <= profile[0][0]) return profile[0][1]
+  for (let i = 0; i < profile.length - 1; i += 1) {
+    const [y0, r0] = profile[i]
+    const [y1, r1] = profile[i + 1]
+    if (y > y1) continue
+    const t = (y - y0) / (y1 - y0)
+    return r0 + (r1 - r0) * t
+  }
+  return profile[profile.length - 1][1]
+}
+
+function chefCapsule(
+  radius: number,
+  length: number,
+  material: any,
+  x = 0,
+  y = 0,
+  z = 0,
+  radialSegments = 16,
+) {
+  const mesh = new THREE.Mesh(
+    new THREE.CapsuleGeometry(radius, length, 8, radialSegments),
+    material,
+  )
+  mesh.position.set(x, y, z)
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  return mesh
+}
+
+function chefTube(
+  points: Array<[number, number, number]>,
+  radius: number,
+  material: any,
+  closed = false,
+) {
+  const curve = new THREE.CatmullRomCurve3(
+    points.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+    closed,
+    'centripetal',
+  )
+  const mesh = new THREE.Mesh(
+    new THREE.TubeGeometry(curve, closed ? 120 : 56, radius, 8, closed),
+    material,
+  )
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  return mesh
+}
+
+/**
+ * 立体曲面围裙：
+ * - 前片从腰部包到身体两侧，胸片向上收窄，整体跟随躯干椭圆曲面；
+ * - 双层顶点做出真实厚度，四周用浅色滚边管收口；
+ * - 表面有极轻微褶皱起伏，避免像一块平板。
+ * 没有使用 Plane / ExtrudeGeometry 贴片。
+ */
+function buildChefApron(apronMaterial: any, trimMaterial: any) {
+  const group = new THREE.Group()
+  group.name = 'chef-apron'
+
+  const bottom = 0.50
+  const top = 1.105
+  const cols = 40
+  const rows = 16
+  const thickness = 0.034
+  const smooth = (value: number) => {
+    const x = Math.max(0, Math.min(1, value))
+    return x * x * (3 - 2 * x)
+  }
+
+  const halfAngleAt = (v: number) => {
+    if (v <= 0.58) return 1.23 - 0.06 * smooth(v / 0.58)
+    return 1.17 - 0.77 * smooth((v - 0.58) / 0.42)
+  }
+
+  const surfacePoint = (v: number, u: number, inset = 0) => {
+    const y = bottom + (top - bottom) * v
+    const half = halfAngleAt(v)
+    const theta = -half + 2 * half * u
+    const fold = Math.sin(u * Math.PI * 5.2 + v * 1.8) * 0.0035 * (0.35 + v)
+    const radius = chefTorsoRadiusAt(y) + 0.036 - inset + fold
+    return new THREE.Vector3(
+      Math.sin(theta) * radius,
+      y,
+      Math.cos(theta) * radius * 0.82,
+    )
+  }
+
+  const vertices: number[] = []
+  const indices: number[] = []
+  const outerCount = (rows + 1) * (cols + 1)
+  for (let iv = 0; iv <= rows; iv += 1) {
+    for (let iu = 0; iu <= cols; iu += 1) {
+      const point = surfacePoint(iv / rows, iu / cols)
+      vertices.push(point.x, point.y, point.z)
+    }
+  }
+  for (let iv = 0; iv <= rows; iv += 1) {
+    for (let iu = 0; iu <= cols; iu += 1) {
+      const point = surfacePoint(iv / rows, iu / cols, thickness)
+      vertices.push(point.x, point.y, point.z)
+    }
+  }
+
+  for (let iv = 0; iv < rows; iv += 1) {
+    for (let iu = 0; iu < cols; iu += 1) {
+      const a = iv * (cols + 1) + iu
+      const b = a + 1
+      const c = (iv + 1) * (cols + 1) + iu
+      const d = c + 1
+      indices.push(a, b, c, b, d, c)
+      const ia = outerCount + a
+      const ib = outerCount + b
+      const ic = outerCount + c
+      const id = outerCount + d
+      indices.push(ia, ic, ib, ib, ic, id)
+    }
+  }
+
+  // 左右侧边、上下边缘补成实体，保证侧视也有厚度。
+  for (let iv = 0; iv < rows; iv += 1) {
+    const a = iv * (cols + 1)
+    const c = (iv + 1) * (cols + 1)
+    const ia = outerCount + a
+    const ic = outerCount + c
+    indices.push(a, ia, c, ia, ic, c)
+    const b = a + cols
+    const d = c + cols
+    const ib = outerCount + b
+    const id = outerCount + d
+    indices.push(b, d, ib, ib, d, id)
+  }
+  for (let iu = 0; iu < cols; iu += 1) {
+    const a = iu
+    const b = a + 1
+    const ia = outerCount + a
+    const ib = outerCount + b
+    indices.push(a, b, ia, ia, b, ib)
+    const c = rows * (cols + 1) + iu
+    const d = c + 1
+    const ic = outerCount + c
+    const id = outerCount + d
+    indices.push(c, ic, d, ic, id, d)
+  }
+
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
+  geometry.setIndex(indices)
+  geometry.computeVertexNormals()
+
+  const shellMaterial = apronMaterial.clone()
+  shellMaterial.side = THREE.DoubleSide
+  const shell = new THREE.Mesh(geometry, shellMaterial)
+  shell.name = 'chef-apron-shell'
+  shell.castShadow = true
+  shell.receiveShadow = true
+  group.add(shell)
+
+  // 沿着围裙外轮廓绕一圈浅色滚边，边缘不再是纸片切面。
+  const hem: any[] = []
+  const pushHem = (v: number, u: number) => {
+    const point = surfacePoint(v, u, -0.006)
+    hem.push(point)
+  }
+  for (let iu = 0; iu < cols; iu += 1) pushHem(0, iu / cols)
+  for (let iv = 1; iv < rows; iv += 1) pushHem(iv / rows, 1)
+  for (let iu = cols; iu >= 0; iu -= 1) pushHem(1, iu / cols)
+  for (let iv = rows - 1; iv > 0; iv -= 1) pushHem(iv / rows, 0)
+
+  const hemCurve = new THREE.CatmullRomCurve3(hem, true, 'centripetal')
+  const hemMesh = new THREE.Mesh(
+    new THREE.TubeGeometry(hemCurve, 150, 0.015, 8, true),
+    trimMaterial,
+  )
+  hemMesh.name = 'chef-apron-piping'
+  hemMesh.castShadow = true
+  hemMesh.receiveShadow = true
+  group.add(hemMesh)
+
+  return group
+}
+
+function buildChefTorso(coatMaterial: any) {
+  const profile = new THREE.SplineCurve(
+    CHEF_TORSO_PROFILE.map(([y, radius]) => new THREE.Vector2(radius, y)),
+  ).getPoints(36)
+  const geometry = new THREE.LatheGeometry(
+    profile.map((point: any) => new THREE.Vector2(Math.max(0.06, point.x), point.y)),
+    40,
+  )
+  const mesh = new THREE.Mesh(geometry, coatMaterial)
+  mesh.name = 'chef-torso'
+  mesh.scale.z = 0.82
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  return mesh
+}
+
+function buildChefArm(
+  side: number,
+  coatMaterial: any,
+  skinMaterial: any,
+  cuffMaterial: any,
+) {
+  const shoulder = new THREE.Group()
+  shoulder.name = side < 0 ? 'chef-arm-wave' : 'chef-arm-spatula'
+  const hang = new THREE.Group()
+  hang.rotation.z = side * 0.06
+  shoulder.add(hang)
+
+  const shoulderCap = sphere(0.125, coatMaterial, 0, -0.015, 0, 1, 0.92, 1)
+  shoulderCap.name = 'chef-shoulder'
+  hang.add(shoulderCap)
+
+  const upperArm = chefCapsule(0.095, 0.15, coatMaterial, 0, -0.17, 0)
+  upperArm.name = 'chef-upper-arm'
+  hang.add(upperArm)
+
+  const elbow = sphere(0.103, coatMaterial, 0, -0.315, 0)
+  elbow.name = 'chef-elbow'
+  hang.add(elbow)
+
+  const forearmPivot = new THREE.Group()
+  forearmPivot.position.set(0, -0.315, 0)
+  forearmPivot.rotation.x = -0.18
+  forearmPivot.rotation.z = -side * 0.04
+  hang.add(forearmPivot)
+
+  const forearm = chefCapsule(0.082, 0.13, coatMaterial, 0, -0.13, 0)
+  forearm.name = 'chef-forearm'
+  forearmPivot.add(forearm)
+
+  const cuff = cylinder(0.11, 0.105, 0.072, cuffMaterial, 0, -0.205, 0)
+  cuff.name = 'chef-cuff'
+  forearmPivot.add(cuff)
+
+  const hand = sphere(0.105, skinMaterial, 0, -0.252, 0.005, 1.03, 0.95, 1.1)
+  hand.name = 'chef-hand'
+  forearmPivot.add(hand)
+  const thumb = sphere(0.034, skinMaterial, side * 0.067, -0.232, 0.072, 1.15, 0.9, 1.2)
+  thumb.name = 'chef-thumb'
+  forearmPivot.add(thumb)
+
+  return shoulder
+}
+
 function buildChef() {
+
   chefRoot = new THREE.Group()
   chefRoot.position.set(CHEF_HOME.x, 0, CHEF_HOME.z)
   chefRoot.rotation.y = chefBaseRotation
@@ -2562,115 +2831,288 @@ function buildChef() {
   chefBody = new THREE.Group()
   chefRoot.add(chefBody)
 
-  const skin = clay(0xf6c9a8, { roughness: 0.7, clearcoat: 0.08 })
-  const coat = clay(0xf8f3e7, { roughness: 0.72, clearcoat: 0.1 })
-  const apron = clay(0x76cfb8, { roughness: 0.68, clearcoat: 0.12 })
-  const pants = clay(0x304b5d, { roughness: 0.8, clearcoat: 0.04 })
-  const shoe = clay(0x263847, { roughness: 0.55, clearcoat: 0.2 })
-  const dark = clay(0x2d2430, { roughness: 0.6, clearcoat: 0.1 })
-  const cheek = clay(0xf29d9d, { roughness: 0.85, clearcoat: 0 })
-  const mouthMat = clay(0x7b3e38, { roughness: 0.7, clearcoat: 0 })
+  const skin = clay(0xf4c6a3, { roughness: 0.82, clearcoat: 0.02, sheen: 0.22 })
+  const skinShade = clay(0xe4ae8c, { roughness: 0.86, clearcoat: 0.01 })
+  const coat = clay(0xfffaef, { roughness: 0.86, clearcoat: 0.03, sheen: 0.24 })
+  const coatShade = clay(0xf3e7d3, { roughness: 0.9, clearcoat: 0.02 })
+  const apronMat = clay(0x86d8c2, {
+    roughness: 0.9,
+    clearcoat: 0.02,
+    sheen: 0.42,
+    sheenColor: new THREE.Color(0xd6fff2),
+  })
+  const trimMat = clay(0xf8f1de, { roughness: 0.9, clearcoat: 0.02, sheen: 0.25 })
+  const beltMat = clay(0x67c8b1, { roughness: 0.92, clearcoat: 0.01 })
+  const pants = clay(0xf8f2e5, { roughness: 0.9, clearcoat: 0.02, sheen: 0.2 })
+  const shoe = clay(0x28504c, { roughness: 0.72, clearcoat: 0.08 })
+  const shoeSole = clay(0x5a3f2e, { roughness: 0.88, clearcoat: 0.02 })
+  const shoeHighlight = clay(0x356b64, { roughness: 0.7, clearcoat: 0.08 })
+  const pupil = clay(0x3b2b2d, { roughness: 0.52, clearcoat: 0.12 })
+  const eyeWhite = clay(0xfff8ec, { roughness: 0.58, clearcoat: 0.04 })
+  const cheek = clay(0xf29a9a, { roughness: 0.96, clearcoat: 0 })
+  const mouthMat = clay(0x8b4a42, { roughness: 0.82, clearcoat: 0 })
+  const browMat = clay(0x6b4b3e, { roughness: 0.92, clearcoat: 0 })
+  const buttonMat = clay(0xefd9b6, { roughness: 0.7, clearcoat: 0.05 })
+  const hatMat = clay(0xfffdf5, { roughness: 0.92, clearcoat: 0.01, sheen: 0.3 })
 
-  // 腿与鞋
-  const leftLeg = cylinder(0.095, 0.11, 0.32, pants, -0.19, 0.34, 0)
-  const rightLeg = cylinder(0.095, 0.11, 0.32, pants, 0.19, 0.34, 0)
-  chefBody.add(leftLeg, rightLeg)
-  chefBody.add(sphere(0.16, shoe, -0.2, 0.12, 0.06, 1.15, 0.72, 1.55))
-  chefBody.add(sphere(0.16, shoe, 0.2, 0.12, 0.06, 1.15, 0.72, 1.55))
+  // 腿、圆裤与圆头厨师鞋
+  for (const side of [-1, 1]) {
+    const hip = sphere(0.16, pants, side * 0.16, 0.51, 0, 1, 0.92, 1.02)
+    hip.name = 'chef-pants-hip'
+    const leg = chefCapsule(0.10, 0.15, pants, side * 0.18, 0.33, 0)
+    leg.name = 'chef-pants-leg'
+    const ankleCuff = cylinder(0.112, 0.105, 0.055, coatShade, side * 0.18, 0.20, 0)
+    ankleCuff.name = 'chef-pants-cuff'
+    const sole = roundedBox(0.26, 0.055, 0.36, 0.065, shoeSole, side * 0.18, 0.048, 0.055)
+    sole.name = 'chef-shoe-sole'
+    const heel = roundedBox(0.12, 0.07, 0.12, 0.03, shoeSole, side * 0.18, 0.08, -0.08)
+    heel.name = 'chef-shoe-heel'
+    const shoeUpper = sphere(0.15, shoe, side * 0.18, 0.135, 0.072, 1.18, 0.7, 1.55)
+    shoeUpper.name = 'chef-shoe'
+    const toeHighlight = sphere(0.07, shoeHighlight, side * 0.18, 0.125, 0.205, 1.25, 0.5, 1.05)
+    toeHighlight.name = 'chef-shoe-toe'
+    chefBody.add(hip, leg, ankleCuff, sole, heel, shoeUpper, toeHighlight)
+  }
 
-  // 圆润身体
-  const torso = sphere(0.56, coat, 0, 0.79, 0, 0.94, 1.08, 0.8)
+  // 圆润的厨师服躯干（Lathe 曲面，不再是雪人球）
+  const torso = buildChefTorso(coat)
   chefBody.add(torso)
-  // 围裙
-  const apronMain = roundedBox(0.52, 0.66, 0.06, 0.14, apron, 0, 0.82, 0.4)
-  apronMain.rotation.x = -0.03
-  chefBody.add(apronMain)
-  const apronBib = roundedBox(0.32, 0.28, 0.055, 0.09, apron, 0, 1.14, 0.39)
-  chefBody.add(apronBib)
-  chefBody.add(roundedBox(0.23, 0.16, 0.045, 0.06, clay(0x5bbba4), 0, 0.78, 0.435))
-  chefBody.add(sphere(0.032, clay(0xf6f1df), -0.16, 1.16, 0.41, 1, 1, 0.4))
-  chefBody.add(sphere(0.032, clay(0xf6f1df), 0.16, 1.16, 0.41, 1, 1, 0.4))
 
-  // 手臂（枢轴在肩部）
-  chefArmWave = new THREE.Group()
-  chefArmWave.position.set(-0.5, 1.02, 0.12)
+  const neck = cylinder(0.145, 0.16, 0.18, skin, 0, 1.34, 0)
+  neck.name = 'chef-neck'
+  chefBody.add(neck)
+
+  // 领口：柔软立领 + 两片立体翻领
+  const collar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.225, 0.255, 0.105, 28, 1, true),
+    coatShade,
+  )
+  collar.name = 'chef-collar'
+  collar.position.y = 1.16
+  collar.scale.z = 0.84
+  chefBody.add(collar)
+  // 领片落在围裙胸片上沿两侧，不贴到下巴上，正面和 3/4 侧都能看到。
+  for (const side of [-1, 1]) {
+    const lapelUnder = roundedBox(0.175, 0.075, 0.05, 0.025, trimMat, side * 0.22, 1.105, 0.265)
+    lapelUnder.rotation.z = side * 0.56
+    lapelUnder.name = 'chef-lapel-trim'
+    const lapel = roundedBox(0.15, 0.058, 0.052, 0.024, coat, side * 0.215, 1.11, 0.286)
+    lapel.rotation.z = side * 0.56
+    lapel.rotation.y = side * 0.16
+    lapel.name = 'chef-lapel'
+    chefBody.add(lapelUnder, lapel)
+  }
+
+  // 双排扣门襟在身体右侧，两颗小纽扣不会压到脸或围裙。
+  const placket = roundedBox(0.05, 0.18, 0.025, 0.012, coatShade, 0.265, 1.07, 0.228)
+  placket.rotation.y = -0.16
+  placket.name = 'chef-placket'
+  chefBody.add(placket)
+  for (const y of [1.105, 1.02]) {
+    const button = sphere(0.023, buttonMat, 0.286, y, 0.244, 1, 1, 0.55)
+    button.name = 'chef-button'
+    const buttonHole = sphere(0.008, browMat, 0.286, y, 0.256, 1, 1, 0.45)
+    chefBody.add(button, buttonHole)
+  }
+
+  // 环绕躯干的立体围裙：曲面半身裙 + 收窄胸片 + 一圈浅色滚边
+  const apronGroup = buildChefApron(apronMat, trimMat)
+  chefBody.add(apronGroup)
+
+  // 立体小口袋：浅色包边 + 薄荷布面 + 圆角袋口
+  const pocketY = 0.735
+  const pocketFrontZ = (chefTorsoRadiusAt(pocketY) + 0.036) * 0.82
+  const pocketBorder = roundedBox(0.245, 0.165, 0.045, 0.035, trimMat, 0, pocketY, pocketFrontZ + 0.02)
+  pocketBorder.name = 'chef-pocket-trim'
+  const pocket = roundedBox(0.205, 0.13, 0.056, 0.028, apronMat, 0, pocketY + 0.004, pocketFrontZ + 0.043)
+  pocket.name = 'chef-pocket'
+  pocket.rotation.x = -0.045
+  const pocketLip = roundedBox(0.215, 0.03, 0.062, 0.014, trimMat, 0, pocketY + 0.075, pocketFrontZ + 0.045)
+  pocketLip.name = 'chef-pocket-lip'
+  chefBody.add(pocketBorder, pocket, pocketLip)
+
+  // 白色挂脖带绕过颈后
+  const neckStrap = chefTube(
+    [
+      [-0.148, 1.095, 0.332],
+      [-0.205, 1.215, 0.225],
+      [-0.185, 1.305, 0.055],
+      [-0.10, 1.33, -0.14],
+      [0, 1.325, -0.235],
+      [0.10, 1.33, -0.14],
+      [0.185, 1.305, 0.055],
+      [0.205, 1.215, 0.225],
+      [0.148, 1.095, 0.332],
+    ],
+    0.026,
+    trimMat,
+  )
+  neckStrap.name = 'chef-neck-strap'
+  chefBody.add(neckStrap)
+  for (const side of [-1, 1]) {
+    const strapTab = roundedBox(0.05, 0.06, 0.035, 0.014, trimMat, side * 0.148, 1.10, 0.332)
+    strapTab.rotation.z = side * 0.18
+    strapTab.name = 'chef-strap-tab'
+    chefBody.add(strapTab)
+  }
+
+  // 腰带绕到背后，两侧垂带 + 背后蝴蝶结
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.405, 0.034, 8, 48), beltMat)
+  belt.name = 'chef-waist-belt'
+  belt.rotation.x = Math.PI / 2
+  belt.scale.y = 0.82
+  belt.position.y = 0.845
+  chefBody.add(belt)
+  const beltEdge = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.01, 6, 48), trimMat)
+  beltEdge.name = 'chef-waist-belt-trim'
+  beltEdge.rotation.x = Math.PI / 2
+  beltEdge.scale.y = 0.82
+  beltEdge.position.y = 0.812
+  chefBody.add(beltEdge)
+
+  for (const side of [-1, 1]) {
+    const tie = chefTube(
+      [
+        [side * 0.35, 0.85, 0.12],
+        [side * 0.405, 0.83, -0.02],
+        [side * 0.39, 0.75, -0.18],
+        [side * 0.29, 0.69, -0.275],
+      ],
+      0.024,
+      beltMat,
+    )
+    tie.name = 'chef-waist-tie'
+    chefBody.add(tie)
+    const tieTip = sphere(0.027, trimMat, side * 0.29, 0.69, -0.275, 1, 0.9, 1)
+    tieTip.name = 'chef-waist-tie-tip'
+    chefBody.add(tieTip)
+  }
+
+  const bow = new THREE.Group()
+  bow.name = 'chef-waist-bow'
+  bow.position.set(0, 0.86, -0.305)
+  for (const side of [-1, 1]) {
+    const loop = sphere(0.105, apronMat, side * 0.075, 0.012, 0, 1.45, 0.68, 0.32)
+    loop.rotation.z = side * 0.52
+    loop.name = 'chef-bow-loop'
+    bow.add(loop)
+    const loopTrim = sphere(0.058, trimMat, side * 0.066, 0.008, 0.012, 1.4, 0.56, 0.3)
+    loopTrim.rotation.z = side * 0.52
+    loopTrim.name = 'chef-bow-trim'
+    bow.add(loopTrim)
+  }
+  const bowKnot = sphere(0.055, trimMat, 0, 0.005, 0.025, 1.05, 1, 0.75)
+  bowKnot.name = 'chef-bow-knot'
+  bow.add(bowKnot)
+  chefBody.add(bow)
+
+  // 手臂（肩部枢轴，肘部自然微屈；保留待机挥手与拿锅铲的动画接口）
+  chefArmWave = buildChefArm(-1, coat, skin, coatShade)
+  chefArmWave.position.set(-0.47, 1.10, 0.02)
   chefBody.add(chefArmWave)
-  const waveArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.36, 6, 14), coat)
-  waveArm.position.y = -0.28
-  waveArm.castShadow = true
-  waveArm.receiveShadow = true
-  chefArmWave.add(waveArm)
-  chefArmWave.add(sphere(0.12, skin, 0, -0.56, 0))
 
-  chefArmSpatula = new THREE.Group()
-  chefArmSpatula.position.set(0.5, 1.02, 0.12)
+  chefArmSpatula = buildChefArm(1, coat, skin, coatShade)
+  chefArmSpatula.position.set(0.47, 1.10, 0.02)
   chefBody.add(chefArmSpatula)
-  const spatulaArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.36, 6, 14), coat)
-  spatulaArm.position.y = -0.28
-  spatulaArm.castShadow = true
-  spatulaArm.receiveShadow = true
-  chefArmSpatula.add(spatulaArm)
-  chefArmSpatula.add(sphere(0.12, skin, 0, -0.56, 0))
 
-  // 锅铲
+  // 锅铲：木柄 + 有厚度的圆角铲头
   const spatula = new THREE.Group()
-  spatula.position.set(0, -0.56, 0.06)
-  spatula.rotation.x = -0.25
-  const spatulaHandle = cylinder(0.028, 0.032, 0.58, clay(0xa66f42), 0, 0.31, 0)
-  const spatulaBlade = roundedBox(0.2, 0.25, 0.035, 0.04, clay(0xcbd3d6, { metalness: 0.6, roughness: 0.28, clearcoat: 0.4 }), 0, 0.67, 0)
+  spatula.name = 'chef-spatula'
+  spatula.position.set(0.026, -0.55, 0.072)
+  spatula.rotation.x = -0.22
+  const spatulaHandle = cylinder(0.024, 0.028, 0.55, clay(0xa66f42, { roughness: 0.86, clearcoat: 0.02 }), 0, 0.27, 0)
+  const spatulaBlade = roundedBox(
+    0.20,
+    0.24,
+    0.05,
+    0.02,
+    clay(0xcbd3d6, { metalness: 0.45, roughness: 0.38, clearcoat: 0.2 }),
+    0,
+    0.57,
+    0,
+  )
+  spatulaBlade.rotation.x = 0.08
   spatula.add(spatulaHandle, spatulaBlade)
   chefArmSpatula.add(spatula)
 
   // 头
   chefHead = new THREE.Group()
-  chefHead.position.set(0, 1.42, 0)
+  chefHead.position.set(0, 1.55, 0)
   chefBody.add(chefHead)
-  chefHead.add(sphere(0.46, skin, 0, 0, 0))
-  chefHead.add(sphere(0.13, skin, -0.44, 0.0, 0, 1, 1, 0.8))
-  chefHead.add(sphere(0.13, skin, 0.44, 0.0, 0, 1, 1, 0.8))
-  chefHead.add(sphere(0.095, cheek, -0.25, -0.12, 0.38, 1, 0.7, 0.5))
-  chefHead.add(sphere(0.095, cheek, 0.25, -0.12, 0.38, 1, 0.7, 0.5))
-  chefHead.add(sphere(0.045, clay(0xe9a88a), 0, -0.02, 0.45))
+  const head = sphere(0.46, skin, 0, 0, 0, 1, 0.98, 0.96)
+  head.name = 'chef-head'
+  chefHead.add(head)
+  const leftEar = sphere(0.125, skin, -0.44, 0.0, 0, 1, 1, 0.7)
+  const rightEar = sphere(0.125, skin, 0.44, 0.0, 0, 1, 1, 0.7)
+  leftEar.name = 'chef-ear'
+  rightEar.name = 'chef-ear'
+  chefHead.add(leftEar, rightEar)
+  chefHead.add(sphere(0.10, cheek, -0.25, -0.09, 0.385, 1, 0.58, 0.32))
+  chefHead.add(sphere(0.10, cheek, 0.25, -0.09, 0.385, 1, 0.58, 0.32))
+  const nose = sphere(0.038, skinShade, 0, 0.005, 0.462, 1, 0.82, 0.7)
+  nose.name = 'chef-nose'
+  chefHead.add(nose)
 
   chefEyes = []
   for (const x of [-0.16, 0.16]) {
     const eye = new THREE.Group()
-    eye.position.set(x, 0.06, 0.42)
-    eye.add(sphere(0.062, dark, 0, 0, 0, 1, 1.35, 0.45))
-    eye.add(sphere(0.022, new THREE.MeshBasicMaterial({ color: 0xffffff }), 0.018, 0.028, 0.035))
+    eye.name = 'chef-eye'
+    eye.position.set(x, 0.07, 0.425)
+    const sclera = sphere(0.082, eyeWhite, 0, 0, 0, 1, 1.12, 0.34)
+    sclera.name = 'chef-eye-white'
+    const iris = sphere(0.052, pupil, 0, 0, 0.026, 1, 1.1, 0.32)
+    iris.name = 'chef-pupil'
+    const sparkle = sphere(0.014, new THREE.MeshBasicMaterial({ color: 0xffffff }), 0.018, 0.03, 0.057)
+    sparkle.name = 'chef-eye-sparkle'
+    eye.add(sclera, iris, sparkle)
     chefHead.add(eye)
     chefEyes.push(eye)
   }
-  const browMat = clay(0x5d4037, { roughness: 0.8 })
-  const leftBrow = new THREE.Mesh(new THREE.CapsuleGeometry(0.015, 0.09, 4, 8), browMat)
+
+  const leftBrow = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.08, 6, 10), browMat)
   leftBrow.rotation.z = Math.PI / 2
-  leftBrow.position.set(-0.16, 0.22, 0.42)
+  leftBrow.position.set(-0.16, 0.235, 0.43)
   const rightBrow = leftBrow.clone()
   rightBrow.position.x = 0.16
+  leftBrow.name = 'chef-brow'
+  rightBrow.name = 'chef-brow'
   chefHead.add(leftBrow, rightBrow)
 
-  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.022, 8, 22, Math.PI), mouthMat)
+  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.019, 8, 24, Math.PI), mouthMat)
   mouth.rotation.z = Math.PI
-  mouth.position.set(0, -0.1, 0.43)
+  mouth.position.set(0, -0.09, 0.44)
+  mouth.name = 'chef-smile'
   chefHead.add(mouth)
 
-  // 厨师帽
+  // 蓬松奶油白蘑菇帽：软帽箍 + 交叠云朵，不用硬圆柱
   chefHat = new THREE.Group()
   chefHat.position.set(0, 0.35, 0)
   chefHead.add(chefHat)
-  const hatBase = cylinder(0.34, 0.37, 0.22, clay(0xfdf8ec), 0, 0.1, 0)
-  chefHat.add(hatBase)
-  chefHat.add(cylinder(0.345, 0.345, 0.05, clay(0xece2cd), 0, 0.0, 0))
+  const hatBand = sphere(0.365, clay(0xf3e8d4, { roughness: 0.94, clearcoat: 0.01 }), 0, 0.035, 0, 1, 0.4, 1)
+  hatBand.name = 'chef-hat-band'
+  chefHat.add(hatBand)
+  const hatRim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.04, 8, 32), hatMat)
+  hatRim.name = 'chef-hat-rim'
+  hatRim.rotation.x = Math.PI / 2
+  hatRim.scale.y = 0.84
+  hatRim.position.y = 0.005
+  chefHat.add(hatRim)
   const hatPuffs = [
-    [0, 0.34, 0, 0.27],
-    [-0.22, 0.29, 0.02, 0.2],
-    [0.22, 0.29, 0.02, 0.2],
-    [-0.1, 0.41, -0.05, 0.19],
-    [0.12, 0.42, -0.04, 0.19],
-    [0, 0.3, 0.18, 0.18],
+    [0, 0.31, 0, 0.25],
+    [-0.24, 0.27, 0.02, 0.19],
+    [0.24, 0.27, 0.02, 0.19],
+    [-0.12, 0.41, -0.04, 0.185],
+    [0.12, 0.40, -0.03, 0.18],
+    [0, 0.26, 0.18, 0.16],
+    [-0.34, 0.17, 0.04, 0.15],
+    [0.34, 0.17, 0.04, 0.15],
+    [-0.18, 0.36, 0.11, 0.13],
+    [0.18, 0.36, 0.11, 0.13],
   ]
   hatPuffs.forEach(([x, y, z, r]) => {
-    chefHat.add(sphere(r, clay(0xfffdf8, { roughness: 0.78, clearcoat: 0.05 }), x, y, z))
+    const puff = sphere(r, hatMat, x, y, z, 1.02, 0.96, 1.02)
+    puff.name = 'chef-hat-puff'
+    chefHat.add(puff)
   })
 
   // 腮红 & 细节

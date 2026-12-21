@@ -211,6 +211,9 @@ export const useWeatherStore = defineStore('weather', () => {
   const initialized = ref(Boolean(cached?.updatedAt))
   const errorMessage = ref('')
   const notice = ref<WeatherNotice | null>(null)
+  // 演示账号的评审天气快照：只用于 is_demo + 北京，保证 360 舱、首页、厨房
+  // 与移动端在大屏评审时显示同一份「北京 -1℃ 晴」；真实账号仍走高德实时。
+  const demoPinned = ref(false)
 
   // 升级后不再读取旧版天气缓存，顺手清掉，避免旧城市/旧温度残留在 localStorage。
   if (typeof window !== 'undefined') {
@@ -296,6 +299,7 @@ export const useWeatherStore = defineStore('weather', () => {
     source: SystemWeather['source'] = 'amap',
     origin: SystemWeather['origin'] = 'auto',
   ) {
+    if (demoPinned.value) return
     const temperature = parseTemperature(next.temperature)
     const meta = weatherMeta(next.description)
     const merged: SystemWeather = {
@@ -332,7 +336,28 @@ export const useWeatherStore = defineStore('weather', () => {
     }
   }
 
+  /** 演示账号固定快照：与真实天气服务隔离，切换其他城市时自动解除。 */
+  function applyDemoWeather() {
+    applyWeather(
+      {
+        city: '北京',
+        adcode: DEFAULT_CITY.adcode,
+        temperature: -1,
+        description: '晴',
+      },
+      'cache',
+      'fallback',
+    )
+    demoPinned.value = true
+    initialized.value = true
+  }
+
+  function clearDemoWeather() {
+    demoPinned.value = false
+  }
+
   function setPending(city: WeatherCity, origin: SystemWeather['origin']) {
+    if (demoPinned.value) return
     const snapshot = cityWeather.value[city.adcode]
     if (snapshot && isFresh(snapshot.updatedAt)) {
       current.value = {
@@ -388,6 +413,7 @@ export const useWeatherStore = defineStore('weather', () => {
   }
 
   async function fallbackToDefault(message: string) {
+    if (demoPinned.value) return
     const requestId = ++requestSeq
     const fallback = setSelection(DEFAULT_CITY)
     clearCurrentCache()
@@ -474,6 +500,8 @@ export const useWeatherStore = defineStore('weather', () => {
   ): Promise<boolean> {
     const normalized = normalizeCityName(name)
     if (!normalized) return false
+    // 用户/资料主动切换城市时解除演示快照，回到真实天气。
+    demoPinned.value = false
     let target: WeatherCity | null = null
     try {
       target = await resolveCityByName(normalized)
@@ -591,6 +619,7 @@ export const useWeatherStore = defineStore('weather', () => {
   }
 
   async function ensureLoaded(force = false) {
+    if (demoPinned.value) return
     if (inflight) return inflight
     if (!force && initialized.value && !stale.value && ready.value) return
     if (!force && !ready.value && !AMAP_KEY) {
@@ -742,6 +771,8 @@ export const useWeatherStore = defineStore('weather', () => {
     notice,
     isConfigured,
     applyWeather,
+    applyDemoWeather,
+    clearDemoWeather,
     loadCity,
     selectCity,
     ensureLoaded,

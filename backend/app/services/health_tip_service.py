@@ -6,6 +6,25 @@ from flask import current_app
 from ..utils.allergen import normalize_allergy_list
 from ..utils.weather import weather_sentence
 
+# 产品固定首句：先说明“围绕画像约束”，再给具体调整，避免模型泛泛而谈。
+HEALTH_TIP_PREFIX = "严格围绕您的健康画像约束（少盐、少油、少加工肉）："
+_LEGACY_PREFIXES = (
+    "AI 助理已同步您的健康画像：",
+    "AI 助理已同步您的健康画像:",
+    "未来食谱规划将",
+)
+
+
+def _with_required_prefix(text: str) -> str:
+    """把模型输出收敛为统一首句，兼容旧缓存与旧提示词。"""
+    clean = (text or "").strip()
+    if clean.startswith(HEALTH_TIP_PREFIX):
+        return clean
+    for prefix in _LEGACY_PREFIXES:
+        if clean.startswith(prefix):
+            clean = clean[len(prefix):].lstrip("，,：: ")
+    return f"{HEALTH_TIP_PREFIX}{clean}"
+
 CONDITION_LABELS = {
     "hypertension": "高血压",
     "diabetes": "糖尿病",
@@ -69,7 +88,7 @@ def _fallback(payload: dict) -> str:
     if not points:
         return ""
     suffix = f"（{weather_text}）" if weather_text else ""
-    return "AI 助理已同步您的健康画像：未来食谱规划将" + "；".join(points) + suffix + "。"
+    return HEALTH_TIP_PREFIX + "食谱将" + "；".join(points) + suffix + "。"
 
 
 def _prompt(payload: dict) -> str:
@@ -88,7 +107,7 @@ def _prompt(payload: dict) -> str:
         f"健康状况：{condition_text}\n饮食目标：{goal_text}\n过敏/忌口：{allergy_text}\n补充说明：{notes or '无'}\n"
         f"当前天气：{weather_text or '未提供'}\n"
         "如果提供了天气，必须自然带到当前城市与天气对食谱冷热、汤菜或补水的影响，且天气现象必须与给定描述一致。\n"
-        "句式参考：AI 助理已同步您的健康画像：未来食谱规划将……"
+        f"首句必须原样以“{HEALTH_TIP_PREFIX}”开头，然后再写具体调整；不要使用“AI 助理已同步”或“未来食谱规划将”开头。"
     )
 
 
@@ -109,7 +128,7 @@ def generate(payload: dict) -> dict:
                 {"role": "user", "content": "请生成健康画像同步提示。"},
             ]
         )
-        tip = (raw or "").strip().strip("。") + "。"
+        tip = _with_required_prefix((raw or "").strip().strip("。")) + "。"
         weather_text = _weather_text(payload)
         weather = payload.get("weather") if isinstance(payload.get("weather"), dict) else {}
         city = str(weather.get("city") or "").strip()

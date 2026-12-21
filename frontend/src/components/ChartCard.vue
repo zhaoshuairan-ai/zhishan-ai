@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { echarts, type EChartsOption } from '@/utils/echarts'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { applyEchartsTheme, echarts, type EChartsOption } from '@/utils/echarts'
+import { useUiStore } from '@/stores/ui'
 
 const props = withDefaults(
   defineProps<{
@@ -12,17 +13,20 @@ const props = withDefaults(
   { height: '280px', empty: false, emptyText: '暂无数据' }
 )
 
+const ui = useUiStore()
 const chartEl = ref<HTMLDivElement | null>(null)
 const chart = shallowRef<echarts.ECharts | null>(null)
 const printImage = ref('')
 let observer: ResizeObserver | null = null
+
+const themedOption = computed(() => applyEchartsTheme(props.option, ui.isDark))
 
 function render() {
   if (!chartEl.value || props.empty) return
   if (!chart.value) {
     chart.value = echarts.init(chartEl.value, undefined, { renderer: 'canvas' })
   }
-  chart.value.setOption(props.option, true)
+  chart.value.setOption(themedOption.value, true)
 }
 
 function preparePrintImage() {
@@ -32,15 +36,18 @@ function preparePrintImage() {
   }
 
   try {
-    // Resize first so the captured bitmap matches the print layout.
+    // 打印/导出 PDF 始终使用浅色图表，避免深色主题下浅色文字印在白纸上不可见。
+    chart.value.setOption(applyEchartsTheme(props.option, false), true)
     chart.value.resize()
     printImage.value = chart.value.getDataURL({
       type: 'png',
       pixelRatio: 2,
       backgroundColor: '#ffffff',
     })
+    chart.value.setOption(themedOption.value, true)
   } catch {
     printImage.value = ''
+    chart.value.setOption(themedOption.value, true)
   }
 }
 
@@ -65,7 +72,7 @@ onMounted(() => {
 })
 
 watch(
-  () => props.option,
+  themedOption,
   () => {
     if (props.empty) {
       chart.value?.dispose()
@@ -75,6 +82,18 @@ watch(
     render()
   },
   { deep: true }
+)
+
+watch(
+  () => ui.isDark,
+  () => {
+    if (!chart.value) {
+      render()
+      return
+    }
+    chart.value.setOption(themedOption.value, true)
+    window.requestAnimationFrame(() => chart.value?.resize())
+  }
 )
 
 watch(

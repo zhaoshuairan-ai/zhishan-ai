@@ -135,7 +135,21 @@ const weatherSummary = computed(() => {
   return `${city} ${tempText}${description}`.replace(/\s+/g, ' ').trim()
 })
 
-const aiTipText = computed(() => String(props.aiTip || '').replace(/\s+/g, ' ').trim())
+const HEALTH_TIP_PREFIX = '严格围绕您的健康画像约束（少盐、少油、少加工肉）：'
+
+const aiTipText = computed(() => {
+  let text = String(props.aiTip || '').replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  if (text.startsWith(HEALTH_TIP_PREFIX)) return text
+  // 兼容旧版后端/模型输出，统一成画像约束优先的句式，避免首句变成泛泛的“已同步”。
+  for (const legacy of ['AI 助理已同步您的健康画像：', 'AI 助理已同步您的健康画像:', '未来食谱规划将']) {
+    if (text.startsWith(legacy)) {
+      text = text.slice(legacy.length).replace(/^[，,：:\s]+/, '')
+      break
+    }
+  }
+  return `${HEALTH_TIP_PREFIX}${text}`
+})
 const compactInsights = computed(() => model.value.insights.slice(0, 3))
 
 const scoreColor = computed(() => {
@@ -550,8 +564,8 @@ defineExpose({
             </div>
             <div class="nutrition-main">
               <div class="nutrition-ring" :style="ringStyle">
-                <div class="nutrition-ring-inner">
-                  <span>蛋白质</span>
+                <div class="nutrition-ring-inner" :aria-label="`蛋白质占比 ${model.ratios.protein}%`">
+                  <span>蛋白质占比</span>
                   <strong>{{ model.ratios.protein }}%</strong>
                 </div>
               </div>
@@ -1077,8 +1091,9 @@ defineExpose({
 
 .hd-card-head span {
   overflow: hidden;
-  color: #88b6ca;
-  font-size: 9px;
+  color: #a4cddd;
+  font-size: 9.4px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1496,15 +1511,15 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: 112px;
-  padding: 5px 7px;
-  border: 1px solid rgba(125, 211, 252, 0.16);
+  max-width: 124px;
+  padding: 6px 8px;
+  border: 1px solid rgba(125, 211, 252, 0.24);
   border-radius: 9px;
-  color: #7faabd;
+  color: #a9d3e2;
   text-align: left;
   cursor: pointer;
-  background: rgba(4, 24, 50, 0.74);
-  box-shadow: 0 6px 16px rgba(0, 8, 24, 0.24);
+  background: rgba(4, 24, 50, 0.84);
+  box-shadow: 0 6px 16px rgba(0, 8, 24, 0.3), inset 0 0 12px rgba(56, 189, 248, 0.04);
   backdrop-filter: blur(7px);
   transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
 }
@@ -1513,9 +1528,9 @@ defineExpose({
   content: '';
   position: absolute;
   top: 50%;
-  width: 26px;
-  height: 1px;
-  opacity: 0.55;
+  width: 62px;
+  height: 1.4px;
+  opacity: 0.62;
   pointer-events: none;
 }
 
@@ -1590,8 +1605,8 @@ defineExpose({
 
 .orbit-text strong {
   overflow: hidden;
-  font-size: 9px;
-  font-weight: 800;
+  font-size: 10.4px;
+  font-weight: 850;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1599,35 +1614,35 @@ defineExpose({
 .orbit-text small {
   overflow: hidden;
   margin-top: 1px;
-  color: #6b99af;
-  font-size: 7.5px;
+  color: #94c3d5;
+  font-size: 8.6px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .orbit-label.orbit-cardiovascular {
-  left: 2%;
-  top: 33%;
+  left: 1%;
+  top: 31%;
 }
 
 .orbit-label.orbit-stomach {
-  left: 4%;
-  top: 54%;
+  left: 2%;
+  top: 51%;
 }
 
 .orbit-label.orbit-metabolic {
-  right: 2%;
-  top: 40%;
+  right: 1%;
+  top: 37%;
 }
 
 .orbit-label.orbit-joints {
-  right: 4%;
-  top: 64%;
+  right: 2%;
+  top: 60%;
 }
 
 .orbit-label.orbit-immune {
-  right: 6%;
-  top: 18%;
+  right: 4%;
+  top: 15%;
 }
 
 .hologram-hover {
@@ -1721,9 +1736,12 @@ defineExpose({
 }
 
 .radar-label {
-  fill: #b5deee;
-  font-size: 8.8px;
-  font-weight: 700;
+  fill: #e2f9ff;
+  font-size: 10.2px;
+  font-weight: 800;
+  paint-order: stroke;
+  stroke: rgba(2, 20, 42, 0.72);
+  stroke-width: 1.6px;
 }
 
 /* 营养环 */
@@ -1738,10 +1756,10 @@ defineExpose({
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 64px;
-  height: 64px;
+  width: 70px;
+  height: 70px;
   border-radius: 50%;
-  filter: drop-shadow(0 0 12px rgba(0, 229, 255, 0.15));
+  filter: drop-shadow(0 0 12px rgba(0, 229, 255, 0.18));
 }
 
 .nutrition-ring::before {
@@ -1763,20 +1781,23 @@ defineExpose({
 }
 
 .nutrition-ring-inner span {
-  color: #6e9fb6;
-  font-size: 8px;
+  color: #a6d2e2;
+  font-size: 8.6px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .nutrition-ring-inner strong {
-  color: #ecfeff;
-  font-size: 16px;
+  color: #f2ffff;
+  font-size: 17.5px;
   font-weight: 900;
+  line-height: 1.05;
   font-family: Consolas, "SFMono-Regular", monospace;
 }
 
 .nutrition-legend {
   display: grid;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -1784,14 +1805,15 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 5px;
-  color: #8fb9ca;
-  font-size: 8.5px;
+  color: #b8dfec;
+  font-size: 9.2px;
+  font-weight: 650;
   white-space: nowrap;
 }
 
 .nutrition-legend i {
-  width: 6px;
-  height: 6px;
+  width: 6.5px;
+  height: 6.5px;
   flex: 0 0 auto;
   border-radius: 50%;
 }
@@ -1812,7 +1834,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 215px;
+  max-height: 232px;
   overflow-y: auto;
   padding-right: 2px;
   scrollbar-width: thin;
@@ -1821,15 +1843,15 @@ defineExpose({
 
 .risk-row {
   display: grid;
-  gap: 4px;
+  gap: 5px;
   width: 100%;
-  padding: 7px 8px;
-  border: 1px solid rgba(125, 211, 252, 0.12);
+  padding: 8px 9px;
+  border: 1px solid rgba(125, 211, 252, 0.16);
   border-radius: 9px;
   color: #a6d2e2;
   text-align: left;
   cursor: pointer;
-  background: rgba(5, 30, 58, 0.56);
+  background: rgba(5, 30, 58, 0.62);
   transition: border-color 0.16s ease, background 0.16s ease;
 }
 
@@ -1848,40 +1870,42 @@ defineExpose({
 
 .risk-row-head strong {
   overflow: hidden;
-  color: #e1faff;
-  font-size: 9.4px;
-  font-weight: 700;
+  color: #e8fcff;
+  font-size: 10.2px;
+  font-weight: 800;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .risk-row-head em {
   flex: 0 0 auto;
-  padding: 1px 5px;
+  min-width: 24px;
+  padding: 1.5px 5.5px;
   border-radius: 999px;
-  color: #8ee8d5;
-  font-size: 7.5px;
+  color: #9af3e2;
+  font-size: 9.2px;
   font-style: normal;
-  font-weight: 800;
-  background: rgba(45, 226, 181, 0.12);
+  font-weight: 850;
+  text-align: center;
+  background: rgba(45, 226, 181, 0.14);
 }
 
 .risk-row.tone-warning .risk-row-head em {
-  color: #ffd77e;
-  background: rgba(255, 200, 87, 0.14);
+  color: #ffe09a;
+  background: rgba(255, 200, 87, 0.18);
 }
 
 .risk-row.tone-danger .risk-row-head em {
-  color: #ffa3a8;
-  background: rgba(255, 107, 114, 0.14);
+  color: #ffb4b8;
+  background: rgba(255, 107, 114, 0.2);
 }
 
 .risk-bar {
   display: block;
-  height: 3px;
+  height: 4px;
   overflow: hidden;
   border-radius: 999px;
-  background: rgba(125, 211, 252, 0.1);
+  background: rgba(125, 211, 252, 0.12);
 }
 
 .risk-bar b {
@@ -1901,9 +1925,9 @@ defineExpose({
 
 .risk-row small {
   overflow: hidden;
-  color: #92bdcd;
-  font-size: 8.4px;
-  line-height: 1.45;
+  color: #b8ddea;
+  font-size: 9.5px;
+  line-height: 1.5;
   text-overflow: ellipsis;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1968,7 +1992,7 @@ defineExpose({
 
 .hd-bottom .trend-foot {
   flex: 0 0 auto;
-  font-size: 7.8px;
+  font-size: 8.8px;
 }
 
 .hd-bottom .hd-tags {
@@ -1978,9 +2002,10 @@ defineExpose({
 
 .hd-bottom-note {
   margin: auto 0 0;
-  color: #4f7a93;
-  font-size: 7.5px;
-  line-height: 1.35;
+  color: #a8cede;
+  font-size: 9.6px;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
 }
 
 .hd-insights {
@@ -2000,9 +2025,9 @@ defineExpose({
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  color: #c0e3ef;
-  font-size: 9.5px;
-  line-height: 1.4;
+  color: #d0eef7;
+  font-size: 9.8px;
+  line-height: 1.42;
 }
 
 .hd-insight-list li > i {
@@ -2022,14 +2047,14 @@ defineExpose({
 
 .hd-rag-line {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   flex: 0 0 auto;
   margin-bottom: 4px;
-  padding: 3px 6px;
-  border: 1px solid rgba(45, 226, 181, 0.2);
+  padding: 4px 7px;
+  border: 1px solid rgba(45, 226, 181, 0.26);
   border-radius: 6px;
-  background: rgba(45, 226, 181, 0.06);
+  background: rgba(45, 226, 181, 0.08);
 }
 
 .hd-rag-line > i {
@@ -2045,12 +2070,15 @@ defineExpose({
 }
 
 .hd-rag-line > span {
+  display: -webkit-box;
   overflow: hidden;
-  color: #bce9dc;
-  font-size: 8.9px;
-  line-height: 1.35;
+  color: #d3f5eb;
+  font-size: 9.2px;
+  font-weight: 600;
+  line-height: 1.42;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .hd-rag-line.is-loading > span {

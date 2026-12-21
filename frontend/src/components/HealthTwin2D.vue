@@ -88,10 +88,10 @@ function hoverRegion(key: HealthRegionKey | null) {
       <slot name="controls" v-bind="slotProps" />
     </template>
     <template #visual="{ active, selected, hovered, scanning, paused }">
-      <!-- WebGL 不可用 / 移动端：保留同一套高精度 SVG 人体、器官热区与全部 HUD 卡片 -->
+      <!-- 桌面与移动端统一使用同一套 SVG 全息人体，避免 GLB 头罩/手部在不同设备上失真。 -->
       <div class="health-twin-2d-host" :class="{ 'is-scanning': scanning }">
         <HealthAnatomy
-          variant="flat"
+          variant="holo"
           :active="active"
           :selected="selected"
           :hovered="hovered"
@@ -102,7 +102,6 @@ function hoverRegion(key: HealthRegionKey | null) {
           @select="chooseRegion"
           @hover="hoverRegion"
         />
-        <span class="twin2d-mode">2D 医学人体风险图 · 安全降级模式</span>
       </div>
     </template>
   </HealthTwinDashboard>
@@ -115,20 +114,4 @@ function hoverRegion(key: HealthRegionKey | null) {
   overflow: hidden;
 }
 
-.twin2d-mode {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  z-index: 8;
-  padding: 3px 9px;
-  transform: translateX(-50%);
-  border: 1px solid rgba(111, 220, 255, 0.18);
-  border-radius: 999px;
-  color: #8bcbe5;
-  background: rgba(3, 24, 50, 0.68);
-  font-size: 8.5px;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-  pointer-events: none;
-}
 </style>

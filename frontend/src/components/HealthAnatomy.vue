@@ -41,7 +41,7 @@ const emit = defineEmits<{
  *
  * 这里只使用“医学插画风格 SVG 路径”绘制人体轮廓、肌肉体积、器官和血管，
  * 不再使用骨架线框、肋骨、脊柱、晶格点阵来拼接人形。
- * 外层 HealthTwin3D 的三维粒子只负责底座和扫描氛围，不参与人体轮廓。
+ * 外层全息舞台只负责底座、扫描线与氛围，不参与人体轮廓。
  */
 const safeAllergens = computed(() => normalizeAllergyList(props.allergens || []))
 
@@ -71,11 +71,8 @@ const goalFocus = computed<Set<HealthRegionKey>>(() => {
 // 只标出腕、肘、膝、踝这些真实关节位置；每个关节使用柔和光环 + 少量粒子，
 // 不再使用多边形“水晶”或方块拼关节。
 const joints = computed<JointPoint[]>(() => {
+  // 只保留膝、踝四个真实负重关节，避免腕/肘光点把四肢切得像机械关节。
   const centers: Array<[number, number]> = [
-    [73, 327],
-    [327, 327],
-    [43, 469],
-    [357, 469],
     [160, 520],
     [240, 520],
     [145, 650],
@@ -86,30 +83,32 @@ const joints = computed<JointPoint[]>(() => {
     y,
     particles: Array.from({ length: 5 }, (_, point) => {
       const angle = (Math.PI * 2 * point) / 5 + index * 0.7
-      const radius = 10 + (point % 2) * 3
+      const radius = 11 + (point % 2) * 3
       return {
         x: Number((x + Math.cos(angle) * radius).toFixed(1)),
         y: Number((y + Math.sin(angle) * radius * 0.8).toFixed(1)),
-        r: point % 2 === 0 ? 1.15 : 0.8,
+        r: point % 2 === 0 ? 1.65 : 1.15,
       }
     }),
   }))
 })
 
 const shieldNodes = computed(() => {
+  // 双层护盾只沿人体左右两侧向上/向下包裹，不在腰部横向闭合，
+  // 因此不会出现“粉色呼啦圈”横穿腹部的问题。
   const nodes: Array<{ x: number; y: number; r: number }> = []
-  for (const layer of [1, 0.93]) {
-    for (let index = 0; index < 22; index += 1) {
-      const angle = (Math.PI * 2 * index) / 22 - Math.PI / 2
-      const x = 200 + Math.cos(angle) * 181 * layer
-      const y = 390 + Math.sin(angle) * 296 * layer
-      // 顶部留出头部与标题安全区，只在体外围形成断续双层点阵。
-      if (y < 154) continue
-      nodes.push({
-        x: Number(x.toFixed(1)),
-        y: Number(y.toFixed(1)),
-        r: layer === 1 ? 1.8 : 1.15,
-      })
+  for (const layer of [1, 0.94]) {
+    for (const side of [-1, 1]) {
+      for (let index = 0; index < 24; index += 1) {
+        const y = 188 + index * 19
+        const dy = (y - 430) / 268
+        const half = 174 * layer * Math.sqrt(Math.max(0.04, 1 - dy * dy))
+        nodes.push({
+          x: Number((200 + side * half).toFixed(1)),
+          y,
+          r: layer === 1 ? 1.75 : 1.05,
+        })
+      }
     }
   }
   return nodes
@@ -139,8 +138,7 @@ const meridianPaths = [
   // 足厥阴肝经（左右，内侧上行）
   { d: 'M198 352C190 384 180 418 174 454C170 490 172 530 174 568C176 606 176 636 172 660' },
   { d: 'M202 352C210 384 220 418 226 454C230 490 228 530 226 568C224 606 224 636 228 660' },
-  // 带脉：横向环腰，收束十二经。
-  { d: 'M148 318C168 308 184 304 200 304C216 304 232 308 252 318C262 328 260 344 248 350C232 358 212 358 200 356C188 358 168 358 152 350C142 344 142 328 148 318' },
+  // 注：不再绘制横穿腰腹的“带脉”闭环，避免形成呼啦圈式横向线条。
 ]
 
 const acupoints = [
@@ -187,8 +185,6 @@ const acupoints = [
   { x: 300, y: 276, r: 1.15 },
   { x: 312, y: 390, r: 1.3 },
   { x: 306, y: 390, r: 1.1 },
-  { x: 148, y: 318, r: 1.2 },
-  { x: 252, y: 318, r: 1.2 },
 ]
 
 const yaw = ref(0)
@@ -296,21 +292,30 @@ onBeforeUnmount(() => {
       },
     ]"
   >
-    <div v-if="variant === 'flat'" class="anatomy-floor" aria-hidden="true">
+    <div class="anatomy-floor" aria-hidden="true">
       <svg viewBox="0 0 520 170" preserveAspectRatio="xMidYMid meet">
         <defs>
           <radialGradient id="ha-floor-glow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#a8beb7" stop-opacity="0.17" />
-            <stop offset="58%" stop-color="#356c78" stop-opacity="0.08" />
-            <stop offset="100%" stop-color="#102c3d" stop-opacity="0" />
+            <stop offset="0%" stop-color="#8ff2ff" stop-opacity="0.24" />
+            <stop offset="52%" stop-color="#259fbe" stop-opacity="0.12" />
+            <stop offset="100%" stop-color="#072d43" stop-opacity="0" />
           </radialGradient>
+          <linearGradient id="ha-floor-arc" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#1f97b7" stop-opacity="0" />
+            <stop offset="50%" stop-color="#a4f7ff" stop-opacity="0.7" />
+            <stop offset="100%" stop-color="#1f97b7" stop-opacity="0" />
+          </linearGradient>
         </defs>
-        <ellipse cx="260" cy="86" rx="212" ry="54" fill="url(#ha-floor-glow)" />
-        <ellipse cx="260" cy="86" rx="184" ry="43" fill="none" stroke="#7fa6a4" stroke-opacity="0.38" stroke-width="1.2" />
-        <ellipse cx="260" cy="86" rx="150" ry="34" fill="none" stroke="#5f8f94" stroke-opacity="0.28" stroke-dasharray="10 8" stroke-width="1.1" />
-        <ellipse cx="260" cy="86" rx="132" ry="30" fill="none" stroke="#c2a15e" stroke-opacity="0.22" stroke-width="0.9" />
-        <ellipse cx="260" cy="86" rx="112" ry="25" fill="none" stroke="#8ea9a2" stroke-opacity="0.22" stroke-width="0.9" />
-        <path d="M76 86h30M414 86h30M260 32v25M260 115v25" stroke="#92aaa4" stroke-opacity="0.38" stroke-width="1" />
+        <ellipse cx="260" cy="86" rx="218" ry="56" fill="url(#ha-floor-glow)" />
+        <ellipse class="floor-ring floor-ring--outer" cx="260" cy="86" rx="190" ry="46" fill="none" stroke="url(#ha-floor-arc)" stroke-width="1.45" />
+        <ellipse class="floor-ring floor-ring--dash" cx="260" cy="86" rx="158" ry="37" fill="none" stroke="#62dcf1" stroke-opacity="0.34" stroke-dasharray="4 9" stroke-width="1.05" />
+        <ellipse cx="260" cy="86" rx="132" ry="31" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="0.9" />
+        <ellipse cx="260" cy="86" rx="108" ry="25" fill="none" stroke="#8ff2ff" stroke-opacity="0.28" stroke-width="0.8" />
+        <path d="M54 86h34M432 86h34M260 27v26M260 119v26" stroke="#8ff2ff" stroke-opacity="0.4" stroke-width="1" />
+        <g class="floor-ticks">
+          <path d="M260 33v9M260 130v9M116 86h11M393 86h11" />
+          <circle cx="260" cy="86" r="3.2" />
+        </g>
       </svg>
     </div>
 
@@ -360,6 +365,29 @@ onBeforeUnmount(() => {
                   <stop offset="0%" stop-color="#8f6b43" stop-opacity="0.26" />
                   <stop offset="100%" stop-color="#4e3a26" stop-opacity="0.08" />
                 </linearGradient>
+                <!-- 青蓝玻璃人体：用路径而不是贴图/蛋形面罩，头部与手指轮廓保持真实。 -->
+                <linearGradient id="ha-body-glass" x1="0.12" y1="0" x2="0.7" y2="1">
+                  <stop offset="0%" stop-color="#d8fbff" stop-opacity="0.34" />
+                  <stop offset="16%" stop-color="#79e8ff" stop-opacity="0.24" />
+                  <stop offset="52%" stop-color="#2db6d4" stop-opacity="0.17" />
+                  <stop offset="100%" stop-color="#0a5873" stop-opacity="0.3" />
+                </linearGradient>
+                <linearGradient id="ha-body-edge" x1="0" y1="0" x2="0.4" y2="1">
+                  <stop offset="0%" stop-color="#d8fdff" stop-opacity="0.95" />
+                  <stop offset="48%" stop-color="#65e9ff" stop-opacity="0.68" />
+                  <stop offset="100%" stop-color="#138eaf" stop-opacity="0.9" />
+                </linearGradient>
+                <radialGradient id="ha-face-mask" cx="50%" cy="38%" r="62%">
+                  <stop offset="0%" stop-color="#c4f8ff" stop-opacity="0.18" />
+                  <stop offset="58%" stop-color="#5edcf4" stop-opacity="0.11" />
+                  <stop offset="100%" stop-color="#0d5f78" stop-opacity="0" />
+                </radialGradient>
+                <linearGradient id="ha-body-sheen" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                  <stop offset="42%" stop-color="#d8fdff" stop-opacity="0.42" />
+                  <stop offset="58%" stop-color="#8ff2ff" stop-opacity="0.2" />
+                  <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+                </linearGradient>
                 <filter id="ha-soft-glow" x="-35%" y="-30%" width="170%" height="166%">
                   <feGaussianBlur stdDeviation="2.2" result="blur" />
                   <feMerge>
@@ -369,6 +397,14 @@ onBeforeUnmount(() => {
                 </filter>
                 <filter id="ha-organ-shadow" x="-30%" y="-30%" width="160%" height="166%">
                   <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#031b33" flood-opacity="0.5" />
+                </filter>
+                <filter id="ha-body-aura" x="-25%" y="-15%" width="150%" height="130%">
+                  <feGaussianBlur stdDeviation="4.4" result="bodyBlur" />
+                  <feMerge>
+                    <feMergeNode in="bodyBlur" />
+                    <feMergeNode in="bodyBlur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
                 </filter>
                 <clipPath id="ha-body-clip">
                   <use href="#ha-head" />
@@ -380,26 +416,51 @@ onBeforeUnmount(() => {
                   <use href="#ha-leg-left" transform="translate(400 0) scale(-1 1)" />
                 </clipPath>
                 <g id="ha-head">
-                  <path d="M200 23C183 23 169 33 165 52C162 66 164 81 170 94C176 107 187 116 200 119C213 116 224 107 230 94C236 81 238 66 235 52C231 33 217 23 200 23Z" />
-                  <path d="M165 69C158 67 154 75 156 84C157 91 161 94 166 92C163 85 162 77 165 69Z" />
-                  <path d="M235 69C242 67 246 75 244 84C243 91 239 94 234 92C237 85 238 77 235 69Z" />
+                  <path d="M200 24C184 24 170 32 165 47C162 58 162 70 165 81C168 94 174 104 183 112C189 118 194 121 200 121C206 121 211 118 217 112C226 104 232 94 235 81C238 70 238 58 235 47C230 32 216 24 200 24Z" />
+                  <path d="M165 69C158 66 153 74 155 83C156 91 161 95 166 93C163 86 162 77 165 69Z" />
+                  <path d="M235 69C242 66 247 74 245 83C244 91 239 95 234 93C237 86 238 77 235 69Z" />
                 </g>
-                <path id="ha-neck" d="M182 108C183 122 180 134 174 144C182 151 191 155 200 155C209 155 218 151 226 144C220 134 217 122 218 108C211 113 206 114 200 114C194 114 189 113 182 108Z" />
-                <path id="ha-torso" d="M200 144C183 144 169 151 162 163C146 166 129 175 119 188C110 200 111 215 116 230C122 245 128 260 134 276C139 291 136 304 132 316C126 330 125 344 132 357C139 369 149 378 160 384C169 390 176 398 184 404C190 408 195 410 200 410C205 410 210 408 216 404C224 398 231 390 240 384C251 378 261 369 268 357C275 344 274 330 268 316C264 304 261 291 266 276C272 260 278 245 284 230C289 215 290 200 281 188C271 175 254 166 238 163C231 151 217 144 200 144Z" />
-                <path id="ha-arm-left" d="M122 170C106 174 94 188 88 204C81 224 75 246 69 268C63 290 58 310 54 328C50 344 47 360 45 376C43 390 40 405 37 422C34 438 31 452 30 466C28 478 25 490 27 500C30 509 40 512 49 508C57 504 61 494 59 483C57 472 53 462 55 451C57 438 60 423 64 408C70 390 76 371 81 352C86 334 91 315 95 297C100 277 105 256 110 235C115 215 121 195 128 180Z" />
-                <path id="ha-leg-left" d="M166 380C150 383 138 392 134 406C129 424 130 444 133 464C136 484 136 502 133 520C130 538 129 556 132 574C135 592 136 610 133 626C130 642 123 656 116 670C111 680 116 688 128 688C142 688 155 680 161 668C167 656 166 642 163 628C160 612 162 596 165 580C169 560 172 540 173 520C175 498 178 476 183 456C187 438 193 420 200 404L200 391Z" />
+                <path id="ha-neck" d="M181 111C183 124 179 136 173 146C181 154 190 158 200 158C210 158 219 154 227 146C221 136 217 124 219 111C212 116 206 117 200 117C194 117 188 116 181 111Z" />
+                <path id="ha-torso" d="M200 143C184 143 173 149 166 159C154 162 143 167 134 175C124 184 120 197 122 211C124 229 130 247 135 264C139 279 138 296 134 311C130 327 129 344 135 358C141 371 152 380 164 386C174 391 181 398 187 407C192 414 196 419 200 419C204 419 208 414 213 407C219 398 226 391 236 386C248 380 259 371 265 358C271 344 270 327 266 311C262 296 261 279 265 264C270 247 276 229 278 211C280 197 276 184 266 175C257 167 246 162 234 159C227 149 216 143 200 143Z" />
+                <path id="ha-arm-left" d="M133 168C116 171 104 181 96 197C88 215 81 237 75 259C69 282 64 305 60 327C56 349 52 371 49 391C46 411 42 431 39 450C36 468 33 483 32 494C31 503 35 509 42 508C49 507 54 500 55 491C56 482 54 471 56 460C59 443 63 424 67 405C71 386 76 367 81 348C86 326 92 303 98 281C104 258 112 236 120 216C126 202 133 190 141 180Z" />
+                <path id="ha-leg-left" d="M165 383C151 387 142 398 139 412C135 431 136 451 138 470C140 490 139 509 136 527C133 546 133 565 136 583C139 601 139 619 136 635C133 650 127 663 120 674C114 683 118 691 128 693C139 695 149 688 153 677C158 664 158 651 155 637C152 622 155 607 158 591C162 572 165 553 167 534C169 513 172 493 177 474C182 455 188 438 195 423C199 415 200 409 200 403Z" />
+                <path id="ha-hand-left" d="M32 497C27 502 24 509 25 517C26 526 32 534 40 536C47 537 53 532 54 524C55 516 51 508 46 502C41 497 36 495 32 497Z" />
+                <path id="ha-hand-detail-left" d="M29 527C26 535 25 544 27 549C29 552 33 550 34 545L37 529M36 531C34 540 34 549 36 553C39 556 42 553 43 547L44 531M43 531C43 540 44 549 46 552C49 554 52 551 52 545L50 530M49 527C51 535 53 543 55 546C58 547 60 544 59 538L56 524M27 507C22 510 19 516 21 521C23 525 27 524 29 520L32 510" />
+                <path id="ha-foot-left" d="M120 673C116 680 115 689 119 694C125 700 136 698 144 692C151 687 154 678 152 672C145 669 138 668 132 670Z" />
               </defs>
 
-              <!-- 移动端/2D 降级用的静态人体轮廓：由同一份 GLB 渲染生成，避免桌面 3D 与移动端形象割裂。 -->
-              <image
-                class="anatomy-real-body"
-                href="/assets/anatomy-body.png"
-                x="0"
-                y="0"
-                width="400"
-                height="700"
-                preserveAspectRatio="xMidYMid meet"
-              />
+              <!-- 人体本体：半透明医学玻璃轮廓 + 边缘发光，不用贴图，不出现空白发光蛋。 -->
+              <g class="anatomy-glass-body" filter="url(#ha-body-aura)">
+                <use href="#ha-leg-left" />
+                <use href="#ha-leg-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-foot-left" />
+                <use href="#ha-foot-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-arm-left" />
+                <use href="#ha-arm-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-hand-left" />
+                <use href="#ha-hand-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-torso" />
+                <use href="#ha-neck" />
+                <use href="#ha-head" />
+                <path class="anatomy-face-mask" d="M200 31C185 31 176 44 176 64C176 86 186 106 200 112C214 106 224 86 224 64C224 44 215 31 200 31Z" />
+              </g>
+              <g class="anatomy-body-outline">
+                <use href="#ha-leg-left" />
+                <use href="#ha-leg-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-foot-left" />
+                <use href="#ha-foot-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-arm-left" />
+                <use href="#ha-arm-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-hand-left" />
+                <use href="#ha-hand-left" transform="translate(400 0) scale(-1 1)" />
+                <use href="#ha-torso" />
+                <use href="#ha-neck" />
+                <use href="#ha-head" />
+              </g>
+              <g class="anatomy-hand-detail">
+                <use href="#ha-hand-detail-left" />
+                <use href="#ha-hand-detail-left" transform="translate(400 0) scale(-1 1)" />
+              </g>
 
               <g class="body-inner" clip-path="url(#ha-body-clip)">
                 <!-- 脑 -->
@@ -450,6 +511,20 @@ onBeforeUnmount(() => {
                 </g>
               </g>
 
+              <!-- 面部与体表细节：只做极细的医学轮廓线，让头部清楚是“人”，而不是空白发光蛋。 -->
+              <g class="anatomy-face-lines">
+                <path d="M180 65C184 62 190 62 194 65M206 65C210 62 216 62 220 65" />
+                <path d="M181 77C184 79 189 79 193 77M207 77C211 79 216 79 219 77" />
+                <path d="M200 62C198 70 196 80 199 86C200 88 202 88 203 86M196 87C198 89 201 89 203 87" />
+                <path d="M192 98C196 96 198 97 200 99C202 97 204 96 208 98M193 102C197 105 203 105 207 102" />
+                <path d="M194 111C197 113 203 113 206 111M176 81C180 91 185 101 192 108M224 81C220 91 215 101 208 108" />
+                <path d="M186 146C178 151 171 156 166 162M214 146C222 151 229 156 234 162" />
+                <path d="M160 190C170 196 180 200 190 201M240 190C230 196 220 200 210 201" />
+                <path d="M172 379C180 375 189 376 196 381M228 379C220 375 211 376 204 381" />
+                <path d="M154 516C158 519 162 519 166 516M234 516C238 519 242 519 246 516" />
+                <path d="M139 646C143 649 147 649 151 646M249 646C253 649 257 649 261 646" />
+              </g>
+
             </svg>
 
             <!-- 前层：器官热区 + 身体扫描标注。 -->
@@ -461,54 +536,55 @@ onBeforeUnmount(() => {
             >
               <defs>
                 <radialGradient id="ha-heart-fill" cx="45%" cy="38%" r="70%">
-                  <stop offset="0%" stop-color="#9b5a57" stop-opacity="0.82" />
-                  <stop offset="46%" stop-color="#652c31" stop-opacity="0.72" />
-                  <stop offset="100%" stop-color="#37161c" stop-opacity="0.5" />
+                  <stop offset="0%" stop-color="#ffb08a" stop-opacity="0.92" />
+                  <stop offset="45%" stop-color="#e85b56" stop-opacity="0.8" />
+                  <stop offset="100%" stop-color="#7d252d" stop-opacity="0.52" />
                 </radialGradient>
                 <radialGradient id="ha-heart-halo" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#a44e52" stop-opacity="0.28" />
-                  <stop offset="48%" stop-color="#7b323b" stop-opacity="0.1" />
+                  <stop offset="0%" stop-color="#ff8a66" stop-opacity="0.34" />
+                  <stop offset="46%" stop-color="#e2564f" stop-opacity="0.13" />
                   <stop offset="100%" stop-color="#7b323b" stop-opacity="0" />
                 </radialGradient>
                 <radialGradient id="ha-stomach-fill" cx="45%" cy="35%" r="70%">
-                  <stop offset="0%" stop-color="#9b7859" stop-opacity="0.76" />
-                  <stop offset="48%" stop-color="#68503c" stop-opacity="0.68" />
-                  <stop offset="100%" stop-color="#3a2b23" stop-opacity="0.5" />
+                  <stop offset="0%" stop-color="#ffc07a" stop-opacity="0.86" />
+                  <stop offset="48%" stop-color="#e8843d" stop-opacity="0.74" />
+                  <stop offset="100%" stop-color="#7b3a1f" stop-opacity="0.52" />
                 </radialGradient>
                 <radialGradient id="ha-stomach-halo" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#b08a5b" stop-opacity="0.24" />
-                  <stop offset="55%" stop-color="#7e5c3a" stop-opacity="0.08" />
+                  <stop offset="0%" stop-color="#ffb15e" stop-opacity="0.3" />
+                  <stop offset="55%" stop-color="#c76a2c" stop-opacity="0.1" />
                   <stop offset="100%" stop-color="#7e5c3a" stop-opacity="0" />
                 </radialGradient>
                 <radialGradient id="ha-metabolic-fill" cx="50%" cy="40%" r="68%">
-                  <stop offset="0%" stop-color="#a58d60" stop-opacity="0.72" />
-                  <stop offset="48%" stop-color="#725b3d" stop-opacity="0.65" />
-                  <stop offset="100%" stop-color="#3d3022" stop-opacity="0.46" />
+                  <stop offset="0%" stop-color="#ffe6a3" stop-opacity="0.92" />
+                  <stop offset="52%" stop-color="#f1bb54" stop-opacity="0.8" />
+                  <stop offset="100%" stop-color="#7b5a1d" stop-opacity="0.52" />
                 </radialGradient>
                 <radialGradient id="ha-metabolic-halo" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#c9a764" stop-opacity="0.24" />
-                  <stop offset="58%" stop-color="#96733d" stop-opacity="0.075" />
+                  <stop offset="0%" stop-color="#ffd77a" stop-opacity="0.28" />
+                  <stop offset="58%" stop-color="#c8963a" stop-opacity="0.09" />
                   <stop offset="100%" stop-color="#96733d" stop-opacity="0" />
                 </radialGradient>
                 <radialGradient id="ha-joint-fill" cx="45%" cy="40%" r="60%">
-                  <stop offset="0%" stop-color="#d8c49b" stop-opacity="0.8" />
-                  <stop offset="48%" stop-color="#9b8358" stop-opacity="0.68" />
-                  <stop offset="100%" stop-color="#4f4330" stop-opacity="0.52" />
+                  <stop offset="0%" stop-color="#ffc0ea" stop-opacity="0.92" />
+                  <stop offset="46%" stop-color="#d77bff" stop-opacity="0.8" />
+                  <stop offset="100%" stop-color="#702f73" stop-opacity="0.56" />
                 </radialGradient>
                 <radialGradient id="ha-joint-halo" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#c4aa72" stop-opacity="0.26" />
-                  <stop offset="55%" stop-color="#8f7642" stop-opacity="0.08" />
+                  <stop offset="0%" stop-color="#e18aff" stop-opacity="0.3" />
+                  <stop offset="55%" stop-color="#b15bd0" stop-opacity="0.1" />
                   <stop offset="100%" stop-color="#8f7642" stop-opacity="0" />
                 </radialGradient>
                 <radialGradient id="ha-shield-fill" cx="50%" cy="45%" r="60%">
                   <stop offset="0%" stop-color="#ff9497" stop-opacity="0" />
-                  <stop offset="58%" stop-color="#ff7a80" stop-opacity="0.055" />
-                  <stop offset="100%" stop-color="#ff5e6e" stop-opacity="0.14" />
+                  <stop offset="58%" stop-color="#ff7a80" stop-opacity="0.06" />
+                  <stop offset="100%" stop-color="#ff5e6e" stop-opacity="0.16" />
                 </radialGradient>
-                <linearGradient id="ha-shield-stroke" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="#c9bfa2" stop-opacity="0.72" />
-                  <stop offset="46%" stop-color="#95745f" stop-opacity="0.58" />
-                  <stop offset="100%" stop-color="#6f7f7a" stop-opacity="0.46" />
+                <linearGradient id="ha-shield-stroke" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#ffa6a0" stop-opacity="0.4" />
+                  <stop offset="34%" stop-color="#ff6b6e" stop-opacity="0.82" />
+                  <stop offset="72%" stop-color="#ff8b7c" stop-opacity="0.68" />
+                  <stop offset="100%" stop-color="#ff5e6e" stop-opacity="0.32" />
                 </linearGradient>
                 <linearGradient id="ha-meridian-gold" x1="0" y1="0" x2="0.72" y2="1">
                   <stop offset="0%" stop-color="#f4dfa6" stop-opacity="0.62" />
@@ -532,7 +608,7 @@ onBeforeUnmount(() => {
                 </filter>
               </defs>
 
-              <!-- 心血管：红色/琥珀脉冲 + 心电波形 -->
+              <!-- 心血管：胸腔内心脏位置的一小团珊瑚红光晕 + 细线圈，不再横穿胸口做“靶心/喇叭”。 -->
               <g
                 class="region region--cardiovascular"
                 :class="regionClass('cardiovascular')"
@@ -546,13 +622,12 @@ onBeforeUnmount(() => {
                 @keydown.enter.prevent="choose('cardiovascular')"
                 @keydown.space.prevent="choose('cardiovascular')"
               >
-                <ellipse class="region-halo heart-halo" cx="220" cy="245" rx="55" ry="60" fill="url(#ha-heart-halo)" />
+                <ellipse class="region-halo heart-halo" cx="220" cy="246" rx="33" ry="37" fill="url(#ha-heart-halo)" />
                 <g class="heart-vessels">
-                  <path d="M214 227C213 210 224 201 236 207C247 213 251 227 244 239" />
-                  <path d="M209 234C200 220 188 215 178 220" />
-                  <path d="M222 227C229 213 245 213 251 224" />
-                  <path d="M230 226C236 216 245 214 252 220" />
-                  <path class="heart-artery" d="M224 230C218 239 220 251 227 259M235 232C240 240 241 250 237 259" />
+                  <path d="M216 229C215 217 223 210 232 214C240 218 243 227 239 235" />
+                  <path d="M213 232C206 222 197 219 190 223" />
+                  <path d="M223 228C229 218 240 216 246 222" />
+                  <path class="heart-artery" d="M224 231C220 238 221 247 226 253M234 233C238 239 239 246 236 252" />
                 </g>
                 <path
                   class="organ organ--heart"
@@ -560,17 +635,13 @@ onBeforeUnmount(() => {
                   fill="url(#ha-heart-fill)"
                 />
                 <path class="organ-detail" d="M214 234C211 242 212 250 217 257M225 232C230 238 232 247 230 254M220 228C218 235 219 243 222 249" />
-                <path
-                  class="ecg-line"
-                  d="M112 196H136L143 191L149 202L156 170L164 219L171 193L179 196H198L204 191L210 203L217 183L225 207L232 196H254L261 191L267 201L275 186L283 196H294"
-                />
+                <circle class="heart-ring" cx="220" cy="246" r="24" />
                 <g class="heat-particles">
-                  <circle cx="190" cy="231" r="1.25" />
-                  <circle cx="250" cy="242" r="1" />
-                  <circle cx="232" cy="274" r="1.1" />
-                  <circle cx="204" cy="214" r="0.9" />
+                  <circle cx="202" cy="236" r="1.15" />
+                  <circle cx="239" cy="238" r="0.9" />
+                  <circle cx="228" cy="263" r="0.95" />
                 </g>
-                <circle class="region-hit" cx="220" cy="246" r="46" fill="transparent" pointer-events="all" />
+                <circle class="region-hit" cx="220" cy="246" r="34" fill="transparent" pointer-events="all" />
               </g>
 
               <!-- 胃部：橙色 -->
@@ -587,7 +658,7 @@ onBeforeUnmount(() => {
                 @keydown.enter.prevent="choose('stomach')"
                 @keydown.space.prevent="choose('stomach')"
               >
-                <ellipse class="region-halo" cx="235" cy="298" rx="43" ry="38" fill="url(#ha-stomach-halo)" />
+                <ellipse class="region-halo" cx="235" cy="298" rx="31" ry="28" fill="url(#ha-stomach-halo)" />
                 <path
                   class="organ organ--stomach"
                   d="M224 281C231 273 247 272 256 281C264 290 259 301 252 308C246 315 237 320 227 317C219 315 214 307 214 298C214 290 217 285 224 281Z"
@@ -596,16 +667,13 @@ onBeforeUnmount(() => {
                 <path class="organ-detail" d="M226 283C238 278 251 282 253 291C254 299 246 306 237 310M219 295C220 306 227 313 236 315" />
                 <path class="organ-detail organ-detail--soft" d="M216 305C210 312 208 320 214 325C220 329 225 328 228 323" />
                 <path class="rugae" d="M224 286C231 284 238 285 244 288M223 294C230 292 237 293 243 296M228 303C234 302 240 303 244 306" />
-                <path
-                  class="gastric-wave"
-                  d="M204 329C213 321 220 337 229 329C238 321 245 337 254 329C261 323 266 333 272 327"
-                />
-                <g class="heat-particles">
-                  <circle cx="211" cy="285" r="1.1" />
-                  <circle cx="260" cy="292" r="1" />
-                  <circle cx="246" cy="318" r="1.2" />
+                <circle class="organ-ring organ-ring--stomach" cx="235" cy="298" r="21" />
+                <g class="heat-particles heat-particles--stomach">
+                  <circle cx="217" cy="287" r="1" />
+                  <circle cx="252" cy="290" r="0.9" />
+                  <circle cx="240" cy="313" r="1.05" />
                 </g>
-                <circle class="region-hit" cx="235" cy="299" r="35" fill="transparent" pointer-events="all" />
+                <circle class="region-hit" cx="235" cy="299" r="30" fill="transparent" pointer-events="all" />
               </g>
 
               <!-- 腹部代谢核心：金色 -->
@@ -622,29 +690,22 @@ onBeforeUnmount(() => {
                 @keydown.enter.prevent="choose('metabolic')"
                 @keydown.space.prevent="choose('metabolic')"
               >
-                <ellipse class="region-halo" cx="190" cy="326" rx="68" ry="43" fill="url(#ha-metabolic-halo)" />
-                <path
-                  class="organ organ--metabolic"
-                  d="M166 319C177 314 193 313 207 317C215 319 219 324 214 328C202 324 189 325 176 329C168 331 162 325 166 319Z"
-                  fill="url(#ha-metabolic-fill)"
-                />
-                <path class="organ-detail" d="M172 322C182 319 195 319 206 322M183 325C184 321 188 319 192 321" />
-                <circle class="metabolic-core" cx="192" cy="323" r="5.2" />
-                <path
-                  class="glucose-line"
-                  d="M128 349C140 335 150 363 162 349C174 335 184 361 196 348C208 335 218 361 230 349C241 338 251 361 266 347"
-                />
-                <circle class="glucose-dot" cx="265" cy="347" r="2.8" />
-                <g class="heat-particles">
-                  <circle cx="174" cy="332" r="1.2" />
-                  <circle cx="211" cy="323" r="0.95" />
-                  <circle cx="205" cy="347" r="1.1" />
-                  <circle cx="246" cy="335" r="0.9" />
+                <ellipse class="region-halo metabolic-halo" cx="200" cy="342" rx="38" ry="31" fill="url(#ha-metabolic-halo)" />
+                <circle class="metabolic-ring" cx="200" cy="342" r="13" />
+                <circle class="metabolic-core" cx="200" cy="342" r="4.8" fill="url(#ha-metabolic-fill)" />
+                <g class="metabolic-satellites">
+                  <circle cx="180" cy="330" r="1.5" />
+                  <circle cx="220" cy="331" r="1.25" />
+                  <circle cx="174" cy="350" r="1.1" />
+                  <circle cx="226" cy="350" r="1.4" />
+                  <circle cx="192" cy="362" r="1.05" />
+                  <circle cx="210" cy="360" r="1.2" />
+                  <path d="M188 334L194 338M206 338L212 334M184 346L190 345M210 345L216 346" />
                 </g>
-                <ellipse class="region-hit" cx="192" cy="326" rx="68" ry="42" fill="transparent" pointer-events="all" />
+                <circle class="region-hit" cx="200" cy="342" r="31" fill="transparent" pointer-events="all" />
               </g>
 
-              <!-- 腕、肘、膝、踝：紫红粒子光环，不再使用多边形关节晶体。 -->
+              <!-- 膝、踝：紫红微粒与细线圈，只标记负重关节，不再把所有关节做成机械晶体。 -->
               <g
                 class="region region--joints"
                 :class="regionClass('joints')"
@@ -659,8 +720,8 @@ onBeforeUnmount(() => {
                 @keydown.space.prevent="choose('joints')"
               >
                 <g v-for="(joint, index) in joints" :key="`joint-${index}`" class="joint-node">
-                  <circle class="joint-halo" :cx="joint.x" :cy="joint.y" r="17" fill="url(#ha-joint-halo)" />
-                  <circle class="joint-ring" :cx="joint.x" :cy="joint.y" r="8.5" />
+                  <circle class="joint-halo" :cx="joint.x" :cy="joint.y" r="15" fill="url(#ha-joint-halo)" />
+                  <circle class="joint-ring" :cx="joint.x" :cy="joint.y" r="8" />
                   <circle class="joint-core" :cx="joint.x" :cy="joint.y" r="3.1" fill="url(#ha-joint-fill)" />
                   <circle
                     v-for="(particle, pIndex) in joint.particles"
@@ -670,11 +731,11 @@ onBeforeUnmount(() => {
                     :cy="particle.y"
                     :r="particle.r"
                   />
-                  <circle class="joint-hit" :cx="joint.x" :cy="joint.y" r="17" fill="transparent" pointer-events="all" />
+                  <circle class="joint-hit" :cx="joint.x" :cy="joint.y" r="16" fill="transparent" pointer-events="all" />
                 </g>
               </g>
 
-              <!-- 免疫护盾：贴体外围的双层断续光环，顶部主动开口，避免压住头部与标题。 -->
+              <!-- 免疫护盾：只沿人体左右两侧包裹的双层珊瑚红点阵/弧线，不横穿腰腹。 -->
               <g
                 v-if="active.immune"
                 class="region region--immune"
@@ -691,21 +752,40 @@ onBeforeUnmount(() => {
               >
                 <path
                   class="immune-shield immune-shield--outer"
-                  d="M158 132C98 154 62 222 48 302C34 384 40 474 68 552C86 604 112 650 144 682C166 698 234 698 256 682C288 650 314 604 332 552C360 474 366 384 352 302C338 222 302 154 242 132"
+                  d="M146 176C104 209 80 275 70 352C61 431 69 515 93 588C106 630 122 662 139 680"
                   fill="none"
                   stroke="url(#ha-shield-stroke)"
-                  stroke-width="2"
-                  stroke-dasharray="3 9"
+                  stroke-width="1.9"
+                  stroke-dasharray="2 8"
+                  stroke-linecap="round"
+                  filter="url(#ha-front-glow)"
+                />
+                <path
+                  class="immune-shield immune-shield--outer"
+                  d="M254 176C296 209 320 275 330 352C339 431 331 515 307 588C294 630 278 662 261 680"
+                  fill="none"
+                  stroke="url(#ha-shield-stroke)"
+                  stroke-width="1.9"
+                  stroke-dasharray="2 8"
                   stroke-linecap="round"
                   filter="url(#ha-front-glow)"
                 />
                 <path
                   class="immune-shield immune-shield--inner"
-                  d="M166 148C110 170 76 234 62 308C50 388 56 470 82 546C98 594 122 638 152 666C172 682 228 682 248 666C278 638 302 594 318 546C344 470 350 388 338 308C324 234 290 170 234 148"
+                  d="M154 194C117 225 96 284 88 355C81 426 89 498 110 562C122 600 136 630 151 653"
                   fill="none"
                   stroke="url(#ha-shield-stroke)"
-                  stroke-width="1.15"
-                  stroke-dasharray="10 14"
+                  stroke-width="1.05"
+                  stroke-dasharray="9 15"
+                  stroke-linecap="round"
+                />
+                <path
+                  class="immune-shield immune-shield--inner"
+                  d="M246 194C283 225 304 284 312 355C319 426 311 498 290 562C278 600 264 630 249 653"
+                  fill="none"
+                  stroke="url(#ha-shield-stroke)"
+                  stroke-width="1.05"
+                  stroke-dasharray="9 15"
                   stroke-linecap="round"
                 />
                 <g class="immune-nodes">
@@ -719,10 +799,10 @@ onBeforeUnmount(() => {
                 </g>
                 <path
                   class="immune-hit"
-                  d="M158 132C98 154 62 222 48 302C34 384 40 474 68 552C86 604 112 650 144 682C166 698 234 698 256 682C288 650 314 604 332 552C360 474 366 384 352 302C338 222 302 154 242 132"
+                  d="M146 176C104 209 80 275 70 352C61 431 69 515 93 588C106 630 122 662 139 680M254 176C296 209 320 275 330 352C339 431 331 515 307 588C294 630 278 662 261 680"
                   fill="none"
                   stroke="transparent"
-                  stroke-width="20"
+                  stroke-width="18"
                   pointer-events="stroke"
                 />
               </g>
@@ -890,10 +970,56 @@ onBeforeUnmount(() => {
   transform: translateZ(14px);
 }
 
-/* ---------- 写实解剖人与内部叠加层 ---------- */
-.anatomy-real-body {
-  opacity: 0.95;
-  filter: saturate(0.92) contrast(1.05) brightness(0.94) drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45));
+/* ---------- 半透明医学玻璃人体与内部叠加层 ---------- */
+.anatomy-glass-body {
+  opacity: 0.94;
+  pointer-events: none;
+}
+
+.anatomy-glass-body use {
+  fill: url(#ha-body-glass);
+  stroke: url(#ha-body-edge);
+  stroke-width: 1.15;
+  stroke-linejoin: round;
+}
+
+.anatomy-face-mask {
+  fill: url(#ha-face-mask);
+  stroke: none;
+  filter: blur(0.3px);
+}
+
+.anatomy-body-outline {
+  pointer-events: none;
+  opacity: 0.78;
+}
+
+.anatomy-body-outline use {
+  fill: none;
+  stroke: url(#ha-body-edge);
+  stroke-width: 1.35;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 3px rgba(83, 226, 255, 0.4));
+}
+
+.anatomy-hand-detail {
+  pointer-events: none;
+}
+
+.anatomy-hand-detail use {
+  fill: none;
+  stroke: rgba(160, 243, 255, 0.58);
+  stroke-width: 0.78;
+  stroke-linecap: round;
+}
+
+.anatomy-face-lines {
+  fill: none;
+  stroke: rgba(163, 244, 255, 0.46);
+  stroke-width: 0.72;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.78;
   pointer-events: none;
 }
 
@@ -1100,18 +1226,55 @@ onBeforeUnmount(() => {
 }
 
 .region-halo {
-  opacity: 0.11;
-  filter: blur(3.6px);
+  opacity: 0.4;
+  filter: blur(3.2px);
   transition: opacity 0.25s ease;
 }
 
 .organ {
-  opacity: 0.46;
-  filter: blur(0.65px) saturate(0.68);
+  opacity: 0.64;
+  filter: blur(0.5px) saturate(0.92);
   mix-blend-mode: normal;
   transform-box: fill-box;
   transform-origin: center;
   transition: opacity 0.28s ease, filter 0.28s ease;
+}
+
+.heart-ring,
+.organ-ring {
+  fill: none;
+  stroke: rgba(255, 151, 121, 0.66);
+  stroke-width: 0.9;
+  stroke-dasharray: 2.5 4;
+  opacity: 0.48;
+  pointer-events: none;
+}
+
+.organ-ring--stomach {
+  stroke: rgba(255, 177, 93, 0.58);
+}
+
+.metabolic-ring {
+  fill: none;
+  stroke: rgba(255, 215, 122, 0.7);
+  stroke-width: 0.9;
+  stroke-dasharray: 2 3.5;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.metabolic-satellites {
+  fill: rgba(255, 226, 148, 0.9);
+  filter: drop-shadow(0 0 3px rgba(255, 193, 78, 0.82));
+  opacity: 0.62;
+  pointer-events: none;
+}
+
+.metabolic-satellites path {
+  fill: none;
+  stroke: rgba(255, 215, 122, 0.48);
+  stroke-width: 0.7;
+  stroke-linecap: round;
 }
 
 .organ-detail {
@@ -1193,10 +1356,15 @@ onBeforeUnmount(() => {
 }
 
 .heat-particles {
-  fill: rgba(226, 205, 167, 0.7);
-  filter: drop-shadow(0 0 3px rgba(191, 137, 74, 0.55));
-  opacity: 0.16;
+  fill: rgba(255, 176, 143, 0.9);
+  filter: drop-shadow(0 0 3px rgba(255, 104, 92, 0.68));
+  opacity: 0.52;
   pointer-events: none;
+}
+
+.heat-particles--stomach {
+  fill: rgba(255, 194, 116, 0.92);
+  filter: drop-shadow(0 0 3px rgba(255, 143, 58, 0.7));
 }
 
 .region.is-on .heat-particles {
@@ -1226,8 +1394,8 @@ onBeforeUnmount(() => {
 
 .metabolic-core {
   fill: #fff1b0;
-  opacity: 0.6;
-  filter: drop-shadow(0 0 7px #ffd35e);
+  opacity: 0.78;
+  filter: drop-shadow(0 0 8px #ffd35e);
   transform-box: fill-box;
   transform-origin: center;
 }
@@ -1300,6 +1468,18 @@ onBeforeUnmount(() => {
   animation: core-pulse 1.8s ease-in-out infinite;
 }
 
+.region.is-on .metabolic-ring,
+.region.is-on .heart-ring,
+.region.is-on .organ-ring {
+  opacity: 0.95;
+  animation: ring-breathe 2.4s ease-in-out infinite;
+}
+
+.region.is-on .metabolic-satellites {
+  opacity: 1;
+  animation: heat-particle-breathe 2.6s ease-in-out infinite;
+}
+
 .region.is-on .heart-artery {
   animation: vessel-pulse 2.2s ease-in-out infinite;
 }
@@ -1312,28 +1492,30 @@ onBeforeUnmount(() => {
 .joint-ring,
 .joint-core,
 .joint-particle {
-  opacity: 0.24;
+  opacity: 0.68;
   transition: opacity 0.28s ease;
 }
 
 .joint-halo {
-  opacity: 0.12;
+  opacity: 0.48;
 }
 
 .joint-ring {
   fill: none;
-  stroke: rgba(211, 188, 139, 0.56);
+  stroke: rgba(225, 151, 255, 0.78);
   stroke-width: 0.9;
   stroke-dasharray: 2 3;
 }
 
 .joint-core {
-  filter: drop-shadow(0 0 4px rgba(203, 168, 99, 0.5));
+  filter: drop-shadow(0 0 5px rgba(216, 101, 255, 0.82));
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
 .joint-particle {
-  fill: rgba(218, 198, 155, 0.78);
-  filter: drop-shadow(0 0 2px rgba(188, 154, 91, 0.45));
+  fill: rgba(255, 166, 226, 0.9);
+  filter: drop-shadow(0 0 2.5px rgba(225, 87, 255, 0.62));
 }
 
 .joint-hit {
@@ -1368,20 +1550,20 @@ onBeforeUnmount(() => {
 }
 
 .immune-shield--outer {
-  opacity: 0.5;
+  opacity: 0.78;
   animation: shield-breathe 3.8s ease-in-out infinite;
-  filter: drop-shadow(0 0 6px rgba(156, 126, 95, 0.34));
+  filter: drop-shadow(0 0 6px rgba(255, 95, 104, 0.54));
 }
 
 .immune-shield--inner {
-  opacity: 0.34;
+  opacity: 0.5;
   animation: shield-dash 12s linear infinite;
 }
 
 .immune-nodes {
   fill: #ffb2ad;
-  opacity: 0.76;
-  filter: drop-shadow(0 0 4px rgba(255, 92, 108, 0.82));
+  opacity: 0.86;
+  filter: drop-shadow(0 0 4px rgba(255, 92, 108, 0.9));
   animation: node-pulse 2.8s ease-in-out infinite;
 }
 
@@ -1391,22 +1573,22 @@ onBeforeUnmount(() => {
 
 .shield-tag {
   position: absolute;
-  top: 7.6%;
-  left: 4.2%;
+  top: 19.5%;
+  left: 1.4%;
   z-index: 7;
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  max-width: 158px;
-  padding: 5px 8px 5px 7px;
-  border: 1px solid rgba(255, 117, 124, 0.34);
+  max-width: 146px;
+  padding: 6px 8px 6px 7px;
+  border: 1px solid rgba(255, 117, 124, 0.48);
   border-radius: 8px;
   color: #ffd9d5;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  background: linear-gradient(135deg, rgba(58, 19, 33, 0.82), rgba(20, 30, 55, 0.82));
-  box-shadow: 0 6px 18px rgba(34, 7, 20, 0.3), inset 0 0 12px rgba(255, 93, 109, 0.06);
+  background: linear-gradient(135deg, rgba(62, 18, 34, 0.9), rgba(18, 29, 55, 0.9));
+  box-shadow: 0 6px 18px rgba(34, 7, 20, 0.36), inset 0 0 12px rgba(255, 93, 109, 0.1);
   backdrop-filter: blur(7px);
 }
 
@@ -1428,9 +1610,9 @@ onBeforeUnmount(() => {
 
 .shield-tag small {
   overflow: hidden;
-  color: #d78e98;
+  color: #f0a0a7;
   font-family: Consolas, "SFMono-Regular", monospace;
-  font-size: 6.6px;
+  font-size: 7.4px;
   letter-spacing: 0.08em;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1438,9 +1620,9 @@ onBeforeUnmount(() => {
 
 .shield-tag strong {
   overflow: hidden;
-  color: #ffd7d2;
-  font-size: 9.4px;
-  font-weight: 750;
+  color: #ffe2de;
+  font-size: 10.2px;
+  font-weight: 800;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1449,10 +1631,10 @@ onBeforeUnmount(() => {
 .shield-tag > b {
   position: absolute;
   left: 100%;
-  top: 26px;
-  width: 28px;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(255, 123, 129, 0.6), transparent);
+  top: 27px;
+  width: 58px;
+  height: 1.4px;
+  background: linear-gradient(90deg, rgba(255, 123, 129, 0.78), transparent);
 }
 
 .shield-tag:hover {
@@ -1554,13 +1736,47 @@ onBeforeUnmount(() => {
 .anatomy-floor {
   position: absolute;
   left: 50%;
-  bottom: 1.5%;
+  bottom: 0.6%;
   z-index: 0;
-  width: min(88%, 520px);
-  height: 28%;
+  width: min(92%, 540px);
+  height: 25%;
   transform: translateX(-50%);
-  opacity: 0.85;
+  opacity: 0.94;
   pointer-events: none;
+}
+
+.floor-ring--outer {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: floor-ring-breathe 4.6s ease-in-out infinite;
+}
+
+.floor-ring--dash {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: floor-ring-spin 24s linear infinite;
+}
+
+.floor-ticks {
+  fill: rgba(143, 242, 255, 0.7);
+  stroke: rgba(143, 242, 255, 0.42);
+  stroke-width: 1;
+}
+
+@keyframes floor-ring-breathe {
+  0%,
+  100% {
+    opacity: 0.48;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes floor-ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .anatomy-floor svg {
@@ -1678,6 +1894,16 @@ onBeforeUnmount(() => {
   }
 }
 
+@keyframes ring-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 @keyframes dot-blink {
   0%,
   100% {
@@ -1788,7 +2014,8 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 760px) {
-  .anatomy-hint {
+  .anatomy-hint,
+  .shield-tag {
     display: none;
   }
 }

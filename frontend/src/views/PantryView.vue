@@ -30,12 +30,6 @@ import {
   weatherGuardianTip as buildWeatherGuardianTip,
 } from '@/utils/weather'
 
-const HealthTwin3D = defineAsyncComponent({
-  loader: () => import('@/components/HealthTwin3D.vue'),
-  errorComponent: HealthTwin2D,
-  delay: 120,
-  timeout: 20000,
-})
 const AiChefChat = defineAsyncComponent(() => import('@/views/AssistantView.vue'))
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useDietLog } from '@/composables/useDietLog'
@@ -223,11 +217,10 @@ const aiChefRef = ref<{
 } | null>(null)
 let previousBodyOverflow = ''
 const isHealthProfilePage = computed(() => route.name === 'health-profile')
-const healthTwinWebGL = ref(true)
 const healthTwinScanTick = ref(0)
 const healthTwinSelected = ref('')
-const showHealthTwin3D = computed(() => !isMobile() && healthTwinWebGL.value)
-const healthTwinComponent = computed(() => (showHealthTwin3D.value ? HealthTwin3D : HealthTwin2D))
+// 全息人体统一走 SVG 医学绘制：桌面与移动端同一比例、同一套护盾/热区，避免 GLB 头罩与爪状手。
+const healthTwinComponent = HealthTwin2D
 const loading = ref(false)
 const errorMessage = ref('')
 const items = ref<PantryItem[]>([])
@@ -631,7 +624,8 @@ const hpSummaryTags = computed(() =>
   ],
 )
 const hpSummaryVisible = computed(() => hpSummaryTags.value.slice(0, 3))
-const hpSummaryMore = computed(() => Math.max(0, hpSummaryTags.value.length - 3))
+const hpSummaryHidden = computed(() => hpSummaryTags.value.slice(3))
+const hpSummaryMore = computed(() => hpSummaryHidden.value.length)
 const hpLiveModel = computed(() =>
   buildHealthTwinModel({
     conditions: profileForm.conditions,
@@ -967,15 +961,6 @@ function consumePendingHealthAiPrompt() {
   window.setTimeout(() => {
     void askAi(prompt)
   }, 320)
-}
-
-function detectHealthTwinWebGL() {
-  try {
-    const canvas = document.createElement('canvas')
-    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'))
-  } catch {
-    return false
-  }
 }
 
 const planOptions = reactive({ meals: 3, max_minutes: 30, servings: 2, budget: 30, preference: '' })
@@ -3380,7 +3365,6 @@ function syncKitchenHudBottom(el: HTMLElement | null) {
 watch(kitchenHudRef, observeKitchenHud, { flush: 'post' })
 
 onMounted(async () => {
-  healthTwinWebGL.value = detectHealthTwinWebGL()
   window.addEventListener('beforeunload', handleBeforeUnload)
   window.addEventListener('keydown', handleGlobalKeydown)
   if (String(route.query.tab || '') === 'profile') {
@@ -3737,7 +3721,11 @@ onUnmounted(() => {
                     class="hp-summary-tag"
                     :class="`is-${tag.tone}`"
                   >{{ tag.label }}</span>
-                  <span v-if="hpSummaryMore" class="hp-summary-tag is-more">+{{ hpSummaryMore }}</span>
+                  <span
+                    v-if="hpSummaryMore"
+                    class="hp-summary-tag is-more"
+                    :title="`另有 ${hpSummaryMore} 项：${hpSummaryHidden.map((tag) => tag.label).join('、')}`"
+                  >+{{ hpSummaryMore }} {{ hpSummaryHidden.map((tag) => tag.label).join('·') }}</span>
                 </div>
                 <p v-else class="hp-summary-empty">尚未设置约束，将按均衡膳食基线评估</p>
                 <p v-if="profileForm.notes.trim()" class="hp-summary-note" :title="profileForm.notes">
@@ -6477,17 +6465,17 @@ onUnmounted(() => {
 
 .hp-summary-head > span,
 .hp-presets-head > span {
-  color: #b9e4f3;
-  font-size: 9px;
-  font-weight: 800;
+  color: #cceff9;
+  font-size: 9.8px;
+  font-weight: 850;
   letter-spacing: 0.03em;
 }
 
 .hp-summary-head em,
 .hp-presets-head em {
   overflow: hidden;
-  color: #6f9eb7;
-  font-size: 8px;
+  color: #8db9cc;
+  font-size: 8.6px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6504,12 +6492,13 @@ onUnmounted(() => {
 .hp-summary-tag {
   flex: 0 0 auto;
   padding: 2px 5px;
-  border: 1px solid rgba(56, 189, 248, 0.22);
+  border: 1px solid rgba(56, 189, 248, 0.26);
   border-radius: 5px;
-  color: #c7edf8;
-  font-size: 9.2px;
+  color: #dcf7ff;
+  font-size: 9.8px;
+  font-weight: 650;
   line-height: 1.35;
-  background: rgba(56, 189, 248, 0.1);
+  background: rgba(56, 189, 248, 0.12);
 }
 
 .hp-summary-tag.is-goal {
@@ -6525,9 +6514,13 @@ onUnmounted(() => {
 }
 
 .hp-summary-tag.is-more {
-  color: #8db8ca;
+  max-width: 118px;
+  overflow: hidden;
+  color: #a9d2e1;
   border-style: dashed;
-  background: transparent;
+  background: rgba(56, 189, 248, 0.04);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hp-summary-empty {
@@ -6541,9 +6534,9 @@ onUnmounted(() => {
   display: -webkit-box;
   margin: 0;
   overflow: hidden;
-  color: #7ea8bc;
-  font-size: 8.3px;
-  line-height: 1.35;
+  color: #9ac2d3;
+  font-size: 8.8px;
+  line-height: 1.4;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
 }
@@ -6565,24 +6558,24 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   min-width: 0;
-  min-height: 25px;
-  padding: 2px 4px;
+  min-height: 29px;
+  padding: 3px 4px;
   overflow: hidden;
-  border: 1px solid rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.26);
   border-radius: 6px;
-  color: #9dc7d6;
+  color: #b4dcea;
   font: inherit;
   text-align: center;
   cursor: pointer;
-  background: rgba(5, 31, 60, 0.56);
+  background: rgba(5, 31, 60, 0.66);
   transition: border-color 0.16s ease, background 0.16s ease;
 }
 
 .hp-preset strong {
   overflow: hidden;
-  color: #d9f7ff;
-  font-size: 8.8px;
-  font-weight: 750;
+  color: #e9fcff;
+  font-size: 10.2px;
+  font-weight: 800;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -6649,9 +6642,9 @@ onUnmounted(() => {
 
 .hp-privacy {
   margin: 0;
-  color: #678da2;
-  font-size: 7.6px;
-  line-height: 1.25;
+  color: #8db5c6;
+  font-size: 8.4px;
+  line-height: 1.3;
   text-align: center;
 }
 
@@ -11062,23 +11055,71 @@ onUnmounted(() => {
   font-size: 11.5px;
   white-space: nowrap;
   cursor: pointer;
+  appearance: none;
   background: #fff;
-  transition: background 0.18s ease, transform 0.18s ease;
+  transition:
+    background-color 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
 }
 
-.pane-action:hover {
+.pane-action:hover:not(:disabled) {
+  border-color: #b7d8c8;
+  color: #214f3e;
   background: #effaf3;
+  box-shadow: 0 4px 10px rgba(38, 104, 81, 0.1);
   transform: translateY(-1px);
+}
+
+.pane-action:active:not(:disabled) {
+  border-color: #a6ccba;
+  color: #183f31;
+  background: #e2f3e9;
+  box-shadow: inset 0 1px 2px rgba(28, 79, 61, 0.14);
+  transform: translateY(0);
+}
+
+.pane-action:focus-visible {
+  outline: 2px solid #2f8f70;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(47, 143, 112, 0.18);
 }
 
 .pane-action.primary {
   color: #fffef8;
   border-color: transparent;
-  background: linear-gradient(135deg, #2f927c, #176c63);
+  background: linear-gradient(135deg, #337f66, #1f6250);
+}
+
+.pane-action.primary:hover:not(:disabled) {
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(135deg, #2b725a, #194f40);
+  box-shadow: 0 6px 14px rgba(25, 79, 64, 0.22);
+}
+
+.pane-action.primary:active:not(:disabled) {
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(135deg, #225f4a, #123f33);
+}
+
+.pane-action.primary:focus-visible {
+  color: #fffef8;
+  border-color: transparent;
+  background: linear-gradient(135deg, #337f66, #1f6250);
+  outline-color: #1f6b52;
 }
 
 .pane-action:disabled {
-  opacity: 0.5;
+  opacity: 1;
+  color: #98a79d;
+  border-color: #e0e9e3;
+  background: #f0f4f1;
+  box-shadow: none;
   cursor: not-allowed;
   transform: none;
 }
@@ -11374,36 +11415,105 @@ onUnmounted(() => {
 }
 
 .shop-footer-btn {
+  display: inline-flex;
   flex: 1 1 88px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 34px;
   padding: 7px 10px;
   border: 1px solid rgba(176, 146, 98, 0.34);
   border-radius: 11px;
-  color: #6b532f;
+  color: #5f4a2f;
   font: inherit;
   font-size: 11.5px;
   font-weight: 650;
+  line-height: 1.35;
+  text-align: center;
+  white-space: nowrap;
   cursor: pointer;
-  background: rgba(255, 252, 244, 0.88);
-  transition: background 0.18s ease, transform 0.18s ease;
+  appearance: none;
+  background: rgba(255, 252, 244, 0.92);
+  transition:
+    background-color 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .shop-footer-btn:hover:not(:disabled) {
-  background: rgba(255, 248, 232, 0.98);
+  border-color: rgba(153, 119, 70, 0.5);
+  color: #493821;
+  background: #f7efdc;
+  box-shadow: 0 5px 12px rgba(93, 70, 36, 0.1);
   transform: translateY(-1px);
+}
+
+.shop-footer-btn:active:not(:disabled) {
+  border-color: rgba(129, 96, 52, 0.56);
+  color: #3d2f1b;
+  background: #eee2c8;
+  box-shadow: inset 0 1px 2px rgba(93, 70, 36, 0.13);
+  transform: translateY(0);
+}
+
+.shop-footer-btn:focus-visible {
+  outline: 2px solid #2f8f70;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(47, 143, 112, 0.18);
 }
 
 .shop-footer-btn.primary {
   color: #fffdf6;
   border-color: transparent;
-  background: linear-gradient(135deg, #3f9273, #226b58);
+  background: linear-gradient(135deg, #337f66, #1f6250);
   box-shadow: 0 7px 16px rgba(36, 105, 83, 0.18);
 }
 
+.shop-footer-btn.primary:hover:not(:disabled) {
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(135deg, #2b725a, #194f40);
+  box-shadow: 0 9px 20px rgba(25, 79, 64, 0.28);
+  transform: translateY(-1px);
+}
+
+.shop-footer-btn.primary:active:not(:disabled) {
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(135deg, #225f4a, #123f33);
+  box-shadow: inset 0 2px 4px rgba(8, 43, 35, 0.28);
+  transform: translateY(0);
+}
+
+.shop-footer-btn.primary:focus-visible {
+  color: #fffdf6;
+  border-color: transparent;
+  background: linear-gradient(135deg, #337f66, #1f6250);
+  outline-color: #1f6b52;
+  box-shadow:
+    0 0 0 4px rgba(47, 143, 112, 0.22),
+    0 7px 16px rgba(36, 105, 83, 0.18);
+}
+
 .shop-footer-btn:disabled {
-  opacity: 0.45;
+  opacity: 1;
+  border-color: #e0d8ca;
+  color: #7f7668;
+  background: #f1ede4;
+  box-shadow: none;
   cursor: not-allowed;
   transform: none;
+}
+
+.shop-footer-btn.primary:disabled {
+  border-color: #cfdbd4;
+  color: #5f6f66;
+  background: #dfe7e1;
+  box-shadow: none;
 }
 
 .shop-footer-links {
@@ -11417,15 +11527,34 @@ onUnmounted(() => {
 .shop-text-btn {
   padding: 3px 1px;
   border: 0;
+  border-radius: 6px;
   color: #776143;
   font: inherit;
   font-size: 10.5px;
   cursor: pointer;
+  appearance: none;
   background: transparent;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
 .shop-text-btn:hover {
-  color: #2f7658;
+  color: #1f6b4f;
+  background: rgba(47, 146, 124, 0.08);
+}
+
+.shop-text-btn:active {
+  color: #155440;
+  background: rgba(47, 146, 124, 0.15);
+}
+
+.shop-text-btn:focus-visible {
+  outline: 2px solid #2f8f70;
+  outline-offset: 2px;
+  color: #1f6b4f;
+  box-shadow: 0 0 0 3px rgba(47, 143, 112, 0.16);
 }
 
 /* 收起抽屉后的展开按钮 */
