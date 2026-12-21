@@ -25,9 +25,9 @@ const props = withDefaults(
 const steps = computed(() => [
   {
     key: 'source',
-    label: '国标 / 食物成分表',
-    title: props.source || 'GB 2760 / 食物成分表',
-    desc: props.sourceType || '权威来源与标准依据',
+    label: '权威来源',
+    title: props.source || '国家食品安全标准 / 食物成分表',
+    desc: props.sourceType || '平台核验资料',
   },
   {
     key: 'entry',
@@ -39,138 +39,165 @@ const steps = computed(() => [
     key: 'ai',
     label: 'AI 解读',
     title: '证据约束式解释',
-    desc: props.aiText || '基于来源与条目的结构化解释，不替代官方原文',
+    desc: props.aiText || '基于来源与条目的结构化解释，不替代官方原文。',
   },
   {
     key: 'profile',
-    label: '画像约束',
+    label: '健康画像约束',
     title: '个性化饮食约束',
-    desc: props.profileText || '尚未建立健康画像，按通用膳食建议展示',
+    desc: props.profileText || '尚未建立健康画像，按通用膳食建议展示。',
   },
 ])
 </script>
 
 <template>
-  <div class="trace-chain" aria-label="知识溯源链">
-    <div class="trace-chain-head">
-      <span>TRACEABILITY CHAIN</span>
-      <strong>知识溯源链</strong>
-    </div>
-    <div class="trace-chain-flow">
-      <template v-for="(step, index) in steps" :key="step.key">
-        <div class="trace-step" :class="`trace-step--${step.key}`">
-          <span class="trace-step-no">{{ index + 1 }}</span>
-          <div class="trace-step-copy">
-            <em>{{ step.label }}</em>
-            <strong>{{ step.title }}</strong>
-            <p>{{ step.desc }}</p>
-          </div>
+  <section class="trace-chain" aria-label="知识溯源链">
+    <header class="trace-chain-head">
+      <div>
+        <span>TRACEABILITY CHAIN</span>
+        <strong>知识溯源链</strong>
+      </div>
+      <em>四步可回溯</em>
+    </header>
+    <ol class="trace-chain-flow">
+      <li v-for="(step, index) in steps" :key="step.key" class="trace-step">
+        <span class="trace-step-no">{{ index + 1 }}</span>
+        <div class="trace-step-copy">
+          <em>{{ step.label }}</em>
+          <strong>{{ step.title }}</strong>
+          <p>{{ step.desc }}</p>
         </div>
-        <span v-if="index < steps.length - 1" class="trace-arrow" aria-hidden="true">→</span>
-      </template>
-    </div>
-  </div>
+      </li>
+    </ol>
+  </section>
 </template>
 
 <style scoped>
 .trace-chain {
-  padding: 13px;
+  padding: 15px 16px 14px;
+  border: 1px solid rgba(15, 169, 122, 0.14);
   border-radius: 16px;
-  border: 1px solid rgba(15, 169, 122, 0.13);
-  background: linear-gradient(145deg, #fbfffd, #f0fdf7);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(151, 217, 191, 0.16), transparent 38%),
+    linear-gradient(145deg, #fbfffd, #f2fbf6);
 }
 
 .trace-chain-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 9px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
-.trace-chain-head span {
-  color: #8aa69a;
-  font-size: 9px;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-}
-
-.trace-chain-head strong {
-  color: #2a5947;
-  font-size: 12.5px;
-}
-
-.trace-chain-flow {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-}
-
-.trace-step {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 10px;
-  border: 1px solid rgba(15, 169, 122, 0.10);
-  background: rgba(255, 255, 255, 0.74);
-}
-
-.trace-step-no {
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: #e5f7ee;
-  color: #4e997c;
-  font-size: 9px;
-  font-weight: 800;
-}
-
-.trace-step-copy {
-  min-width: 0;
+.trace-chain-head > div {
   display: grid;
   gap: 2px;
 }
 
-.trace-step-copy em {
-  color: #7c9b8d;
+.trace-chain-head span {
+  color: #7c9e8d;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+.trace-chain-head strong {
+  color: #245741;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.trace-chain-head em {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: 1px solid #d7ebe1;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #56816e;
   font-size: 8.5px;
   font-style: normal;
+  font-weight: 700;
   white-space: nowrap;
+}
+
+.trace-chain-flow {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 2px 0 0;
+  list-style: none;
+}
+
+.trace-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 11px;
+  padding-bottom: 15px;
+}
+
+.trace-step:last-child {
+  padding-bottom: 0;
+}
+
+.trace-step:not(:last-child)::before {
+  position: absolute;
+  top: 27px;
+  bottom: 0;
+  left: 13px;
+  width: 1px;
+  background: linear-gradient(180deg, #c6e4d7, rgba(198, 228, 215, 0.2));
+  content: "";
+}
+
+.trace-step-no {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border: 1px solid #cfe8dc;
+  border-radius: 50%;
+  background: #f8fdfa;
+  color: #3f8b6f;
+  font-size: 10px;
+  font-weight: 850;
+  line-height: 1;
+}
+
+.trace-step-copy {
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.trace-step-copy em {
+  display: block;
+  margin-bottom: 2px;
+  color: #79a08e;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 750;
+  letter-spacing: 0.05em;
 }
 
 .trace-step-copy strong {
-  overflow: hidden;
-  color: #315e4b;
-  font-size: 10px;
-  font-weight: 750;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: block;
+  color: #245742;
+  font-size: 12.5px;
+  font-weight: 760;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .trace-step-copy p {
-  color: #90a79b;
-  font-size: 8.5px;
-  line-height: 1.35;
-}
-
-.trace-arrow {
-  align-self: center;
-  color: #9ec8b6;
-  font-size: 12px;
-}
-
-@media (max-width: 650px) {
-  .trace-chain-flow {
-    display: grid;
-  }
-
-  .trace-arrow {
-    transform: rotate(90deg);
-    justify-self: center;
-  }
+  margin: 3px 0 0;
+  color: #6d897b;
+  font-size: 11px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 </style>

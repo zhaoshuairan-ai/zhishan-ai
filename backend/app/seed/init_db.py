@@ -209,6 +209,9 @@ def init_database(*, verbose: bool = False, with_demo_data: bool = True) -> dict
     migrated += ensure_dish_nutrition_schema()
     backfilled = _backfill_defaults()
     knowledge = knowledge_service.upsert_seed(KNOWLEDGE_ENTRIES)
+    knowledge["verified"] = knowledge_service.publish_seed_entries(
+        [entry["slug"] for entry in KNOWLEDGE_ENTRIES]
+    )
     from ..services import admin_service as _admin_service
 
     rules = _admin_service.seed_rules()
