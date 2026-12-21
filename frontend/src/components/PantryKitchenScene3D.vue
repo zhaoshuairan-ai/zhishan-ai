@@ -353,7 +353,8 @@ let chefEyes: any[] = []
 let chefShadow: any = null
 /** 待机时保持轻微 3/4 侧身，脸和围裙都朝向镜头；不要让他默认背对用户。 */
 let chefBaseRotation = 0.28
-const CHEF_HOME = { x: 0.95, z: 0.6, yaw: 0.28 }
+// 厨师站在视觉中心偏左，右臂和锅铲不会压住台面上的 3D 菜谱书与右侧灶台。
+const CHEF_HOME = { x: 0.2, z: 0.6, yaw: 0.28 }
 // 灶台在厨师身后，进入烹饪时先转身 180° 面向灶台，再走到台前；完成后回到 3/4 正面。
 const CHEF_STOVE = { x: 1.82, z: -0.25, yaw: CHEF_HOME.yaw + Math.PI }
 const CHEF_COOK_TURN_TIME = 0.7
@@ -363,20 +364,20 @@ const CHEF_COOK_PREP_TIME = 0.38
 const CHEF_COOK_DEPLOY_TIME =
   CHEF_COOK_TURN_TIME + CHEF_COOK_WALK_TIME + CHEF_COOK_SETTLE_TIME + CHEF_COOK_PREP_TIME
 /**
- * 相机固定在完整房间内部：从前景偏右、2.7m 高、轻微俯视看向灶台角落。
- * FOV 不用再为了“把所有家具塞进画面”而拉到离谱，厨师大约占视口 40%，
- * 同时 68° 的视野足以看到后墙、左右墙和天花板横梁。
+ * 相机固定在房间内部，但不再贴脸：
+ * - 机位比旧版后退约 23%，从 4.85m 退到 6.15m；
+ * - FOV 从 68° 收到 60°，抵消后退带来的人物缩小，厨师约占视口 38%；
+ * - 视线略微下压，让冰箱、窗户、灶台、菜谱书和地毯同时留在画面内。
  */
-const DEFAULT_FOV = 68
-const DRAWER_MAX_SHIFT = 4.35
-const ROOM_FIT_WIDTH = 8.6
+const DEFAULT_FOV = 60
+const DRAWER_MAX_SHIFT = 4.2
 const BOOK_SHIFT_PX = 96
-/** 抽屉打开时额外后撤一点，让厨师、冰箱和灶台都退到抽屉左侧的安全区。 */
+/** 抽屉打开时额外后撤约 7%，让厨师和灶台退到抽屉左侧安全区。 */
 const DRAWER_DOLLY = 0.55
 /** 烹饪步骤是更宽的右侧抽屉；同样要给厨师和灶台让出可见区域。 */
 const COOK_DRAWER_WIDTH = 680
-const CAMERA_TARGET = new THREE.Vector3(-0.1, 1.55, -1.25)
-const CAMERA_POSITION = new THREE.Vector3(0.35, 2.72, 4.85)
+const CAMERA_TARGET = new THREE.Vector3(-0.12, 1.44, -1.25)
+const CAMERA_POSITION = new THREE.Vector3(0.35, 3.06, 6.15)
 
 /**
  * 围合房间尺寸。相机 z 最大约 6.9，始终在前墙 7.2 以内；
@@ -422,7 +423,8 @@ function clampCameraInsideRoom() {
 
 /**
  * 抽屉不是贴边浮层，而是真正吃掉了右侧宽度。
- * 因此按“抽屉左侧剩余宽度”反推 FOV：让冰箱左缘到灶台右缘刚好留在可见区，而不是只靠平移硬把厨房推到右边。
+ * 这里只做水平让位与轻微后撤，不再为了“塞下整间房”把 FOV 拉到 70°；
+ * 一旦 FOV 变大，厨师会从 38% 缩到 25%，正好违背“完整室内构图”的目标。
  */
 function sideDrawerWidth(width: number) {
   if (props.drawerOpen) return Math.min(520, width * 0.94)
@@ -430,28 +432,16 @@ function sideDrawerWidth(width: number) {
   return 0
 }
 
-/**
- * 不再用“把整间房塞进画面”的算法：房间已经围合，窄屏宁可裁掉两侧墙角，
- * 也要保证厨师占视口约 40%，而不是为了露全房间把人物缩成 20%。
- */
 function baseFov() {
   return DEFAULT_FOV
 }
 
+/**
+ * 画布仍铺满舞台，但相机取景区向左让出抽屉宽度。
+ * 保持 60° 基准 FOV，只靠平移和后撤让出空间，人物比例稳定。
+ */
 function drawerFov() {
-  const host = hostRef.value
-  const width = host?.clientWidth || 1204
-  const drawerWidth = sideDrawerWidth(width)
-  if (!drawerWidth) return baseFov()
-  const height = host?.clientHeight || 838
-  const usableWidth = Math.max(180, width - drawerWidth)
-  const distance = Math.max(0.5, cameraDistance())
-  const neededVisibleHeight = (height * ROOM_FIT_WIDTH) / usableWidth
-  const fitFov = THREE.MathUtils.radToDeg(
-    2 * Math.atan(neededVisibleHeight / (2 * distance)),
-  )
-  // 抽屉展开时最多 70°，人物仍然保持 35% 左右，不会被缩成远景小人。
-  return THREE.MathUtils.clamp(Math.max(baseFov(), fitFov), DEFAULT_FOV, 70)
+  return baseFov()
 }
 
 /**
@@ -2557,7 +2547,7 @@ function animateRecipeBook(t: number) {
 /* -------------------------------------------------------------------------- */
 function buildChef() {
   chefRoot = new THREE.Group()
-  chefRoot.position.set(0.95, 0, 0.6)
+  chefRoot.position.set(CHEF_HOME.x, 0, CHEF_HOME.z)
   chefRoot.rotation.y = chefBaseRotation
   scene.add(chefRoot)
 
@@ -2566,7 +2556,7 @@ function buildChef() {
     new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }),
   )
   chefShadow.rotation.x = -Math.PI / 2
-  chefShadow.position.set(0.95, 0.012, 0.6)
+  chefShadow.position.set(CHEF_HOME.x, 0.012, CHEF_HOME.z)
   scene.add(chefShadow)
 
   chefBody = new THREE.Group()
@@ -2760,15 +2750,15 @@ function buildScene() {
   controls.enableZoom = true
   controls.rotateSpeed = 0.68
   controls.zoomSpeed = 0.8
-  // 相机始终在房间内部：最近 6.0m、最远 7.6m；再远也不会穿过前墙。
-  controls.minDistance = 6.0
-  controls.maxDistance = 7.6
-  // 68°~86°：只允许轻微俯视，既能看见天花板横梁，也不会翻到地板背面。
-  controls.minPolarAngle = THREE.MathUtils.degToRad(68)
-  controls.maxPolarAngle = THREE.MathUtils.degToRad(86)
-  // 左右各 35°，不会转到屋外或看到前墙背面。
-  controls.minAzimuthAngle = -0.62
-  controls.maxAzimuthAngle = 0.62
+  // 相机始终在房间内部：最近 7.1m、最远 8.5m，禁止贴脸或退到屋外。
+  controls.minDistance = 7.1
+  controls.maxDistance = 8.5
+  // 66°~82°：只允许轻微俯视，既能看见天花板横梁，也不会翻到地板背面。
+  controls.minPolarAngle = THREE.MathUtils.degToRad(66)
+  controls.maxPolarAngle = THREE.MathUtils.degToRad(82)
+  // 左右各约 27°，不会转到屋外或看到前墙背面。
+  controls.minAzimuthAngle = -0.48
+  controls.maxAzimuthAngle = 0.48
   controls.target.set(
     CAMERA_TARGET.x + currentDrawerShift,
     CAMERA_TARGET.y,
@@ -2788,7 +2778,7 @@ function buildScene() {
   composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75))
   composer.addPass(new RenderPass(scene, camera))
   bokehPass = new BokehPass(scene, camera, {
-    focus: 6.35,
+    focus: 7.35,
     aperture: props.immersive ? 0.00055 : 0.00032,
     maxblur: 0.006,
   })

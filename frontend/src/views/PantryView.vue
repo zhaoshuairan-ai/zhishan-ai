@@ -1139,6 +1139,20 @@ function kitchenDetailRemainingText(item: PantryItem): string {
   return `${item.days_left} 天`
 }
 
+/** 临期/过期食材按剩余天数排序，AI 厨师的主动问候和快捷胶囊共用这一份数据。 */
+const aiUrgentItems = computed(() =>
+  items.value
+    .filter((item) => item.status === 'expiring' || item.status === 'expired')
+    .sort((left, right) => Number(left.days_left ?? 999) - Number(right.days_left ?? 999))
+    .slice(0, 4)
+    .map((item) => ({
+      name: item.name,
+      days_left: item.days_left,
+      status: item.status,
+      status_text: item.status_text,
+    })),
+)
+
 const aiKitchenContext = computed(() => ({
   weather: {
     city: weather.value.city,
@@ -1150,12 +1164,15 @@ const aiKitchenContext = computed(() => ({
     total: stats.value.total,
     expiring: stats.value.expiring,
     expired: stats.value.expired,
+    urgent_items: aiUrgentItems.value,
   },
   profile: {
     labels: [
       ...(profile.value?.condition_labels || []),
       ...normalizeAllergyList(profile.value?.allergies),
     ],
+    conditions: profile.value?.condition_labels || [],
+    allergies: normalizeAllergyList(profile.value?.allergies),
     goals: profile.value?.goal_labels || [],
   },
 }))
@@ -3948,7 +3965,7 @@ onUnmounted(() => {
             </div>
             <div class="stage-footer-actions">
               <button type="button" class="stage-book-btn" @click="openRecipeBook()">📖 3D菜谱</button>
-              <button type="button" @click="openDrawer('plan')">📋 食谱规划</button>
+              <button type="button" class="stage-plan-btn" @click="openDrawer('plan')">📋 食谱规划</button>
               <button type="button" :disabled="planning" @click="generatePlan">
                 {{ planning ? '✨ 配餐中…' : '✨ 生成食谱' }}
               </button>
@@ -9307,6 +9324,8 @@ onUnmounted(() => {
   margin: 0;
   padding: 0;
   overflow: hidden;
+  /* clip 比 hidden 更严格：即使抽屉在屏幕外，也不会被 scrollIntoView 横向拖动。 */
+  overflow: clip;
   background: #0b2b30 !important;
   overscroll-behavior: none;
 }
@@ -9330,6 +9349,7 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overflow: clip;
   color: #f7f3e6;
   background:
     radial-gradient(circle at 50% 32%, rgba(125, 190, 165, 0.2), transparent 48%),
@@ -10233,16 +10253,16 @@ onUnmounted(() => {
 /* 场景底部操作条 */
 .kitchen-stage-footer {
   position: absolute;
-  left: 18px;
-  right: 18px;
-  bottom: 16px;
+  left: 16px;
+  right: 16px;
+  bottom: 14px;
   z-index: 14;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding: 10px 14px;
+  gap: 8px 10px;
+  padding: 8px 11px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 18px;
   background: rgba(7, 25, 30, 0.62);
@@ -10252,7 +10272,8 @@ onUnmounted(() => {
 }
 
 .kitchen-page.drawer-open .kitchen-stage-footer {
-  right: calc(min(520px, 94vw) + 28px);
+  right: calc(min(520px, 94vw) + 22px);
+  left: 14px;
 }
 
 .stage-meal-strip {
@@ -10272,12 +10293,11 @@ onUnmounted(() => {
   display: flex;
   flex: 1 1 0;
   min-width: 0;
-  min-height: 49px;
-  overflow: hidden;
+  min-height: 46px;
   flex-direction: column;
   align-items: flex-start;
-  gap: 3px;
-  padding: 8px 12px;
+  gap: 2px;
+  padding: 7px 10px;
   border: 1px solid rgba(255, 255, 255, 0.72);
   border-radius: 13px;
   color: #29483b;
@@ -10310,18 +10330,15 @@ onUnmounted(() => {
 }
 
 .stage-meal-card strong {
-  display: -webkit-box;
-  min-height: 2.7em;
-  overflow: hidden;
+  display: block;
+  min-height: 2.4em;
+  overflow: visible;
   color: #244538;
   font-size: 12px;
   font-weight: 750;
   line-height: 1.35;
-  text-overflow: ellipsis;
   overflow-wrap: anywhere;
   white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
 }
 
 .stage-meal-more {
@@ -10412,6 +10429,32 @@ onUnmounted(() => {
 
 .stage-footer-actions button {
   margin: 0;
+}
+
+/* 抽屉展开时底部只保留一行操作：不换行、不把三餐卡挤出可视区。 */
+.kitchen-page.drawer-open .stage-footer-info {
+  flex: 0 1 auto;
+}
+
+.kitchen-page.drawer-open .stage-summary {
+  display: none;
+}
+
+.kitchen-page.drawer-open .stage-plan-chip {
+  padding: 5px 7px;
+  font-size: 10px;
+}
+
+.kitchen-page.drawer-open .stage-footer-actions {
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+
+.kitchen-page.drawer-open .stage-footer-actions button {
+  padding: 6px 7px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 /* 沉浸式工具条 */
@@ -10518,11 +10561,13 @@ onUnmounted(() => {
 }
 
 .drawer-tab.active {
-  color: #1e5c46;
-  border-color: rgba(255, 255, 255, 0.82);
+  color: #865326;
+  border-color: rgba(255, 255, 255, 0.86);
   font-weight: 700;
-  background: linear-gradient(145deg, rgba(255, 253, 244, 0.96), rgba(219, 245, 230, 0.92));
-  box-shadow: 0 4px 12px rgba(48, 110, 82, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 232, 196, 0.92), transparent 62%),
+    linear-gradient(145deg, rgba(255, 249, 236, 0.98), rgba(216, 246, 230, 0.94));
+  box-shadow: 0 4px 12px rgba(121, 91, 47, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.84);
 }
 
 .drawer-collapse {
@@ -11165,13 +11210,15 @@ onUnmounted(() => {
 .inventory-ops {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
 
 .inv-op {
   flex: 0 0 auto;
-  padding: 2px 3px;
+  padding: 2px 2px;
   border: 0;
   border-radius: 6px;
   color: #2f8067;
@@ -11193,6 +11240,30 @@ onUnmounted(() => {
 
 .inv-op.danger:hover {
   background: rgba(255, 218, 210, 0.62);
+}
+
+/* 抽屉内工具栏改为三列网格：搜索/状态/查询一行，批量删除单独一行，避免横向溢出。 */
+.kitchen-drawer .toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 66px;
+  align-items: center;
+  gap: 8px;
+}
+
+.kitchen-drawer .toolbar .el-input,
+.kitchen-drawer .toolbar .el-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.kitchen-drawer .toolbar .el-button {
+  width: 100%;
+  margin-left: 0;
+  padding: 8px 6px;
+}
+
+.kitchen-drawer .toolbar .el-button:last-child {
+  grid-column: 1 / -1;
 }
 
 .kitchen-drawer :deep(.el-input__wrapper),
@@ -11325,6 +11396,12 @@ onUnmounted(() => {
 
   .hud-family-copy strong {
     max-width: 140px;
+  }
+
+  /* 中等宽度打开抽屉时，底部只保留 3D 菜谱 / 生成 / 烹饪，避免操作条溢出到抽屉下方。 */
+  .kitchen-page.drawer-open .stage-footer-actions .stage-plan-btn,
+  .kitchen-page.drawer-open .stage-footer-actions .stage-shopping-btn {
+    display: none;
   }
 }
 

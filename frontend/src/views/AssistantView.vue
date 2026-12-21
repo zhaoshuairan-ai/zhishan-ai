@@ -117,13 +117,155 @@ const currentSession = computed(() => sessions.value.find((item) => item.id === 
 const modeLabel = computed(() => stats.value?.mode_label || '检索直答（逐字来自知识库）')
 
 const QUICK_PROMPTS = [
-  { label: '🍲 今天吃什么', prompt: '今天库存能做什么？请结合当前库存、临期食材、天气和我的健康画像，给我推荐今天的三餐。' },
-  { label: '⏰ 哪些临期', prompt: '我家有哪些临期或快过期的食材？请优先列出，并结合天气和健康画像告诉我今天怎么消耗。' },
-  { label: '🔍 查配料', prompt: '请帮我查一下这几种配料的作用和安全风险：' },
-  { label: '🩺 营养建议', prompt: '结合我的健康画像，请给我一些今天的营养建议。' },
-  { label: '🥬 食材相克', prompt: '请问以下两种食物可以一起吃吗？（例如：螃蟹和柿子）' },
-  { label: '📜 饮食禁忌', prompt: '请根据我的健康画像，帮我整理一下我最近的饮食禁忌。' },
+  { icon: '', label: '🍲 今天吃什么', prompt: '今天库存能做什么？请结合当前库存、临期食材、天气和我的健康画像，给我推荐今天的三餐。' },
+  { icon: '', label: '⏰ 哪些临期', prompt: '我家有哪些临期或快过期的食材？请优先列出，并结合天气和健康画像告诉我今天怎么消耗。' },
+  { icon: '', label: '🔍 查配料', prompt: '请帮我查一下这几种配料的作用和安全风险：' },
+  { icon: '', label: '🩺 营养建议', prompt: '结合我的健康画像，请给我一些今天的营养建议。' },
+  { icon: '', label: '🥬 食材相克', prompt: '请问以下两种食物可以一起吃吗？（例如：螃蟹和柿子）' },
+  { icon: '', label: '📜 饮食禁忌', prompt: '请根据我的健康画像，帮我整理一下我最近的饮食禁忌。' },
 ]
+
+function recordOf(value: unknown): Record<string, any> {
+  return value && typeof value === 'object' ? (value as Record<string, any>) : {}
+}
+
+function textList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.map((item) => String(item || '').trim()).filter(Boolean)
+}
+
+const kitchenContext = computed(() => recordOf(props.kitchenContext))
+const kitchenWeather = computed(() => recordOf(kitchenContext.value.weather))
+const kitchenInventory = computed(() => recordOf(kitchenContext.value.inventory))
+const kitchenProfile = computed(() => recordOf(kitchenContext.value.profile))
+
+function remainingText(days: unknown, statusText?: string) {
+  const value = Number(days)
+  if (!Number.isFinite(value)) return String(statusText || '临期')
+  if (value < 0) return `已过期${Math.abs(Math.round(value))}天`
+  if (value === 0) return '今天到期'
+  return `还有${Math.round(value)}天`
+}
+
+const kitchenGreeting = computed(() => {
+  const total = Number(kitchenInventory.value.total || 0)
+  const expiring = Number(kitchenInventory.value.expiring || 0)
+  const expired = Number(kitchenInventory.value.expired || 0)
+  const urgentItems = Array.isArray(kitchenInventory.value.urgent_items)
+    ? kitchenInventory.value.urgent_items
+    : []
+  const urgentText = urgentItems
+    .slice(0, 3)
+    .map((item: any) => `${String(item?.name || '食材')}${remainingText(item?.days_left, item?.status_text)}`)
+    .join('、')
+  const allergies = textList(kitchenProfile.value.allergies)
+  const conditions = textList(kitchenProfile.value.conditions)
+  const profileBits = [
+    ...allergies.map((item) => (item.includes('过敏') ? item : `${item}过敏`)),
+    ...conditions,
+  ]
+  const profileText = profileBits.length ? `已记录${profileBits.join('、')}。` : ''
+  const weather = kitchenWeather.value
+  const weatherText = weather.city
+    ? `${weather.city} ${weather.temperature ?? '--'}℃ ${weather.description || weather.condition || ''}`.trim()
+    : ''
+
+  if (!total) {
+    return {
+      text: `${profileText}家庭库存还是空的。可以先录入食材，也可以直接问我配料安全或食材相克。`,
+      weatherText,
+      contextChips: [
+        { label: '库存待录入', tone: 'muted' },
+        ...(allergies.length ? [{ label: `${allergies[0]}过敏`, tone: 'warning' }] : []),
+        ...(conditions.length ? [{ label: conditions[0], tone: 'muted' }] : []),
+        ...(weatherText ? [{ label: weatherText, tone: 'weather' }] : []),
+      ],
+    }
+  }
+
+  const stockLine = [`当前 ${total} 项库存`]
+  if (expiring > 0) stockLine.push(`${expiring} 项临期`)
+  else if (expired > 0) stockLine.push(`${expired} 项过期`)
+  const urgentLine = urgentText ? `：${urgentText}` : ''
+  const expiredLine = expiring > 0 && expired > 0 ? `，另有 ${expired} 项过期` : ''
+  const question = expiring > 0
+    ? '今天想优先消耗临期食材，还是查配料安全？'
+    : '今天想先安排一餐，还是查配料安全？'
+  const detailSeparator = urgentText && profileText ? '；' : '。'
+  return {
+    text: `${stockLine.join('、')}${urgentLine}${expiredLine}${detailSeparator}${profileText}${question}`,
+    weatherText,
+    contextChips: [
+      { label: `${total} 项库存`, tone: 'fresh' },
+      ...(expiring || expired
+        ? [{ label: expiring ? `${expiring} 项临期` : `${expired} 项过期`, tone: 'warning' }]
+        : []),
+      ...(allergies.length ? [{ label: `${allergies[0]}过敏`, tone: 'allergy' }] : []),
+      ...(conditions.length ? [{ label: conditions[0], tone: 'muted' }] : []),
+      ...(weatherText ? [{ label: weatherText, tone: 'weather' }] : []),
+    ],
+  }
+})
+
+const embeddedQuickPrompts = computed(() => {
+  const expiring = Number(kitchenInventory.value.expiring || 0)
+  const urgentItems = Array.isArray(kitchenInventory.value.urgent_items)
+    ? kitchenInventory.value.urgent_items
+    : []
+  const expiringName = String(urgentItems[0]?.name || '')
+  const allergies = textList(kitchenProfile.value.allergies)
+  const conditions = textList(kitchenProfile.value.conditions)
+  const mainAllergy = allergies[0] || ''
+  // 配餐约束优先展示痛风/高尿酸，其次才是高血压，避免只显示第一个画像标签。
+  const mainCondition =
+    conditions.find((item) => /痛风|高尿酸/.test(item)) || conditions[0] || ''
+  const restrictionBits = [
+    mainAllergy ? mainAllergy.replace(/过敏$/, '') : '',
+    mainCondition ? mainCondition.replace(/\/.*$/, '').replace(/（.*$/, '') : '',
+  ].filter(Boolean)
+  return [
+    {
+      icon: '🍲',
+      label: '今天吃什么',
+      prompt: '今天库存能做什么？请结合当前库存、临期食材、天气和我的健康画像，给我推荐今天的三餐。',
+    },
+    {
+      icon: '⏰',
+      label: expiring ? `优先消耗 ${expiring} 项临期` : '优先消耗临期',
+      prompt: expiring
+        ? `我家有 ${expiring} 项临期食材${expiringName ? `，先用${expiringName}` : ''}。请按到期先后给我安排今天怎么消耗，并避开我的饮食禁忌。`
+        : '我家有哪些临期或快过期的食材？请优先列出，并告诉我今天怎么消耗。',
+    },
+    {
+      icon: '🛡️',
+      label: restrictionBits.length ? `避开${restrictionBits.join('/')}配餐` : '饮食禁忌配餐',
+      prompt: `请结合我的健康画像${restrictionBits.length ? `（重点避开${restrictionBits.join('、')}）` : ''}，安排今天的三餐并说明替换理由。`,
+    },
+    {
+      icon: '🔎',
+      label: '查配料安全',
+      prompt: '请帮我查一下这几种配料的作用和安全风险：',
+    },
+  ]
+})
+
+const activeQuickPrompts = computed(() => (props.embedded ? embeddedQuickPrompts.value : QUICK_PROMPTS))
+
+const composerPlaceholder = computed(() => {
+  if (!props.embedded) return '例如：隔夜菜到底能不能吃？西瓜和桃子一起吃会中毒吗？'
+  const urgentItems = Array.isArray(kitchenInventory.value.urgent_items)
+    ? kitchenInventory.value.urgent_items
+    : []
+  const urgentName = String(urgentItems[0]?.name || '')
+  if (urgentName) return `问 AI 厨师：${urgentName}还能怎么做？`
+  return '问 AI 厨师：今天吃什么？临期食材怎么消耗？配料是否安全？'
+})
+
+function showKitchenSources(message: AssistantMessage) {
+  if (!props.embedded) return false
+  const coverage = String(message.payload?.coverage || '')
+  return Boolean(entryOf(message)) || ['inventory', 'profile', 'pantry_recipe'].includes(coverage)
+}
 
 const KITCHEN_STANDARDS = [
   { code: 'GB 2760-2024', name: '食品安全国家标准 食品添加剂使用标准' },
@@ -940,10 +1082,13 @@ onUnmounted(() => {
   <div class="assistant-page" :class="{ 'is-embedded': embedded }">
     <header v-if="embedded" class="embedded-head">
       <div class="embedded-title">
-        <span class="embedded-avatar">👨‍🍳</span>
-        <div>
+        <span class="embedded-avatar">👨‍🍳<i class="embedded-online" aria-hidden="true" /></span>
+        <div class="embedded-title-copy">
           <strong>AI 厨师 · 食安智询官</strong>
-          <small>已连接家庭库存、临期提醒、天气与健康画像</small>
+          <small class="embedded-status">
+            <i class="embedded-status-dot" aria-hidden="true" />
+            已连接家庭库存<span>·</span>临期提醒<span>·</span>天气与健康画像
+          </small>
         </div>
       </div>
       <div class="embedded-actions">
@@ -1026,35 +1171,62 @@ onUnmounted(() => {
       <section class="chat card">
         <div class="knowledge-source">
           <span class="knowledge-source-icon" aria-hidden="true">🔐</span>
-          <span>知识来源：中国食物成分表、GB 2760 国家标准</span>
+          <span>{{ embedded ? '知识底座：GB 2760 · 中国食物成分表' : '知识来源：中国食物成分表、GB 2760 国家标准' }}</span>
         </div>
 
         <div ref="listRef" class="chat-list">
-          <div v-if="!hasMessages" class="welcome">
-            <div class="welcome-icon"><el-icon><Reading /></el-icon></div>
-            <h2>从一个常见问题开始</h2>
-            <p class="welcome-tip">
-              每个回答都带「结论 / 为什么 / 依据 / 来源」；知识库没有的问题会说明情况，必要时给出 AI 补充回答。
-            </p>
-            <div class="suggestion-grid">
-              <button
-                v-for="(item, index) in featured"
-                :key="item.slug"
-                type="button"
-                class="suggestion"
-                @click="send(item.question || item.title)"
-              >
-                <span class="suggestion-icon" aria-hidden="true">{{ featuredIcon(index) }}</span>
-                <span class="suggestion-copy">
-                  <span class="suggestion-title">{{ item.title }}</span>
-                  <span class="suggestion-cat">{{ item.category_label }}</span>
-                </span>
-              </button>
-            </div>
-            <div class="welcome-note">
-              <el-icon><InfoFilled /></el-icon>
-              本助手用于科普参考，不构成医疗诊断；身体不适请及时就医。
-            </div>
+          <div v-if="!hasMessages" class="welcome" :class="{ 'chef-welcome': embedded }">
+            <template v-if="embedded">
+              <div class="chef-greeting">
+                <div class="chef-greeting-avatar">
+                  👨‍🍳
+                  <i aria-hidden="true" />
+                </div>
+                <div class="chef-greeting-bubble">
+                  <span class="chef-greeting-kicker">正在看你的家庭库存</span>
+                  <p>{{ kitchenGreeting.text }}</p>
+                  <div class="chef-context-chips">
+                    <span
+                      v-for="chip in kitchenGreeting.contextChips"
+                      :key="`${chip.tone}-${chip.label}`"
+                      class="chef-context-chip"
+                      :class="`is-${chip.tone}`"
+                    >
+                      {{ chip.label }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <p class="chef-welcome-note">
+                回答会结合库存、临期、天气与健康画像，并标注「GB 2760 / 食物成分表」来源。
+              </p>
+            </template>
+            <template v-else>
+              <div class="welcome-icon"><el-icon><Reading /></el-icon></div>
+              <h2>从一个常见问题开始</h2>
+              <p class="welcome-tip">
+                每个回答都带「结论 / 为什么 / 依据 / 来源」；知识库没有的问题会说明情况，必要时给出 AI 补充回答。
+              </p>
+              <div class="suggestion-grid">
+                <button
+                  v-for="(item, index) in featured"
+                  :key="item.slug"
+                  type="button"
+                  class="suggestion"
+                  @click="send(item.question || item.title)"
+                >
+                  <span class="suggestion-icon" aria-hidden="true">{{ featuredIcon(index) }}</span>
+                  <span class="suggestion-copy">
+                    <span class="suggestion-title">{{ item.title }}</span>
+                    <span class="suggestion-cat">{{ item.category_label }}</span>
+                  </span>
+                </button>
+              </div>
+              <div class="welcome-note">
+                <el-icon><InfoFilled /></el-icon>
+                本助手用于科普参考，不构成医疗诊断；身体不适请及时就医。
+              </div>
+            </template>
           </div>
 
           <template v-for="message in messages" :key="message.id">
@@ -1064,7 +1236,10 @@ onUnmounted(() => {
 
             <div v-else class="answer">
               <div class="answer-head">
-                <span class="answer-avatar"><el-icon><ChatDotRound /></el-icon></span>
+                <span class="answer-avatar">
+                  <span v-if="embedded" class="answer-chef" aria-hidden="true">👨‍🍳</span>
+                  <el-icon v-else><ChatDotRound /></el-icon>
+                </span>
                 <div class="answer-head-main">
                   <template v-if="entryOf(message)">
                     <div class="answer-title">{{ entryOf(message)?.title }}</div>
@@ -1144,6 +1319,10 @@ onUnmounted(() => {
                     </div>
                   </template>
                   <div v-else class="answer-title">未在国标库中匹配到完全一致的答案</div>
+                  <div v-if="showKitchenSources(message)" class="answer-source-row" aria-label="回答来源">
+                    <span>GB 2760</span>
+                    <span>食物成分表</span>
+                  </div>
                 </div>
               </div>
 
@@ -1448,16 +1627,18 @@ onUnmounted(() => {
           <el-button text size="small" @click="send()">重试</el-button>
         </div>
 
-        <div class="quick-prompts" aria-label="专业快捷提问">
-          <span class="quick-prompts-label">快捷提问</span>
+        <div class="quick-prompts" :class="{ 'is-scene': embedded }" aria-label="动态场景快捷提问">
+          <span class="quick-prompts-label">{{ embedded ? '场景直达' : '快捷提问' }}</span>
           <button
-            v-for="item in QUICK_PROMPTS"
+            v-for="item in activeQuickPrompts"
             :key="item.label"
             type="button"
             class="quick-chip"
-            :title="`填入提示词：${item.prompt}`"
-            @click="fillQuickPrompt(item.prompt)"
+            :disabled="embedded && sending"
+            :title="embedded ? `直接提问：${item.label}` : `填入提示词：${item.prompt}`"
+            @click="embedded ? send(item.prompt) : fillQuickPrompt(item.prompt)"
           >
+            <span v-if="item.icon" class="quick-chip-icon" aria-hidden="true">{{ item.icon }}</span>
             {{ item.label }}
           </button>
         </div>
@@ -1471,7 +1652,7 @@ onUnmounted(() => {
             resize="none"
             maxlength="200"
             show-word-limit
-            placeholder="例如：隔夜菜到底能不能吃？西瓜和桃子一起吃会中毒吗？"
+            :placeholder="composerPlaceholder"
             @keydown="onKeydown"
           />
           <el-tooltip
@@ -1495,6 +1676,7 @@ onUnmounted(() => {
         </div>
         <div class="composer-tip">
           <span v-if="listening" class="voice-status"><i class="voice-dot" />正在听，请说话…</span>
+          <span v-else-if="embedded">已同步库存 / 健康画像 / 天气 · 回答仅作食安参考</span>
           <span v-else>Enter 发送，Shift + Enter 换行 · 当前对话{{ currentSession ? '已保存' : '尚未保存' }}</span>
         </div>
       </section>
@@ -2864,6 +3046,12 @@ onUnmounted(() => {
   transform: translateY(0);
 }
 
+.quick-chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+  transform: none;
+}
+
 .composer {
   display: flex;
   gap: 10px;
@@ -3239,6 +3427,288 @@ onUnmounted(() => {
 .is-embedded .quick-chip {
   border-color: rgba(255, 255, 255, 0.78);
   background: linear-gradient(145deg, rgba(255, 253, 246, 0.9), rgba(233, 249, 240, 0.84));
+}
+
+/* 头像 / 在线状态 */
+.is-embedded .embedded-online {
+  position: absolute;
+  right: -1px;
+  bottom: 1px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #fffaf0;
+  border-radius: 50%;
+  background: #4cae87;
+  box-shadow: 0 0 0 2px rgba(76, 174, 135, 0.12);
+}
+
+.is-embedded .embedded-avatar {
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+}
+
+.embedded-title-copy {
+  min-width: 0;
+}
+
+.embedded-title-copy strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+
+.is-embedded .embedded-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  color: #708778 !important;
+  font-size: 10.5px !important;
+  letter-spacing: 0.01em;
+}
+
+.embedded-status > span {
+  color: rgba(112, 135, 120, 0.5);
+}
+
+.embedded-status-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #49b089;
+  box-shadow: 0 0 0 3px rgba(73, 176, 137, 0.12);
+}
+
+/* 空状态：主动问候，而不是静态题库 */
+.is-embedded .welcome.chef-welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 100%;
+  margin: 0;
+  padding-top: 3px;
+  text-align: left;
+}
+
+.chef-greeting {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.chef-greeting-avatar {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  border-radius: 16px;
+  font-size: 23px;
+  background: linear-gradient(145deg, #fff2d9, #d9f5e6);
+  box-shadow: 0 6px 16px rgba(112, 88, 47, 0.1), inset 0 -2px 0 rgba(181, 135, 73, 0.1);
+}
+
+.chef-greeting-avatar i {
+  position: absolute;
+  right: 1px;
+  bottom: 2px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #fffaf0;
+  border-radius: 50%;
+  background: #4cae87;
+}
+
+.chef-greeting-bubble {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  padding: 12px 13px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  border-radius: 5px 18px 18px 18px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(215, 244, 230, 0.72), transparent 46%),
+    linear-gradient(150deg, rgba(255, 253, 246, 0.96), rgba(241, 252, 245, 0.9));
+  box-shadow: 0 10px 24px rgba(77, 98, 76, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.chef-greeting-bubble::before {
+  content: '';
+  position: absolute;
+  left: -6px;
+  top: 10px;
+  width: 10px;
+  height: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.86);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.86);
+  background: #fffcf4;
+  transform: rotate(45deg);
+  border-radius: 0 0 0 3px;
+}
+
+.chef-greeting-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 5px;
+  color: #9b7a4b;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.chef-greeting-kicker::before {
+  content: '';
+  width: 12px;
+  height: 1px;
+  background: rgba(181, 135, 73, 0.5);
+}
+
+.chef-greeting-bubble p {
+  margin: 0;
+  color: #385347;
+  font-size: 13px;
+  line-height: 1.72;
+  word-break: break-word;
+}
+
+.chef-context-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 9px;
+}
+
+.chef-context-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 999px;
+  color: #587164;
+  font-size: 9.5px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(255, 253, 246, 0.72);
+}
+
+.chef-context-chip.is-fresh {
+  color: #38775f;
+  background: rgba(223, 247, 233, 0.82);
+}
+
+.chef-context-chip.is-warning {
+  color: #9a642e;
+  background: rgba(255, 238, 210, 0.9);
+}
+
+.chef-context-chip.is-allergy {
+  color: #9a554d;
+  background: rgba(255, 232, 225, 0.82);
+}
+
+.chef-context-chip.is-weather {
+  color: #4d7088;
+  background: rgba(229, 244, 249, 0.82);
+}
+
+.chef-welcome-note {
+  margin: 0;
+  padding-left: 54px;
+  color: #869a8d;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+/* AI 回答：厨师头像 + 来源徽标 */
+.is-embedded .answer-avatar {
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  border-radius: 11px;
+  background: linear-gradient(145deg, #fff1d7, #d9f4e5);
+  box-shadow: 0 4px 12px rgba(108, 86, 47, 0.09);
+}
+
+.answer-chef {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.answer-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.answer-source-row span {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid rgba(188, 156, 111, 0.18);
+  border-radius: 999px;
+  color: #8b7350;
+  font-size: 9px;
+  line-height: 1.5;
+  background: rgba(255, 249, 237, 0.72);
+}
+
+/* 用户气泡：薄荷深青，和暖白回答形成清晰层级 */
+.is-embedded .user-bubble {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f5fffa;
+  background: linear-gradient(135deg, #3f9a7d 0%, #2a7461 58%, #1f5f52 100%);
+  box-shadow: 0 8px 20px rgba(30, 91, 75, 0.18);
+}
+
+/* 场景胶囊：最多 4 个，自动换行不横向裁切 */
+.is-embedded .quick-prompts {
+  padding: 8px 12px 2px;
+  gap: 6px;
+}
+
+.is-embedded .quick-prompts-label {
+  display: none;
+}
+
+.is-embedded .quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 calc(50% - 6px);
+  justify-content: flex-start;
+  padding: 6px 9px;
+  overflow: hidden;
+  color: #3f6554;
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-chip-icon {
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.is-embedded .composer {
+  padding: 8px 12px 4px;
+}
+
+.is-embedded .composer-tip {
+  padding: 0 13px 8px;
+  color: #8b9c91;
+  font-size: 9.5px;
 }
 
 @media (max-width: 767px) {
