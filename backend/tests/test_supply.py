@@ -172,6 +172,51 @@ def test_supply_role_tokens_cannot_cross_portals(client, supply_data, app):
         assert all(log.result == "failed" for log in forbidden)
 
 
+def test_supply_auto_login_routes_by_account_role(app, supply_data):
+    raw = app.test_client()
+    expected = {
+        "store_demo": "store",
+        "supplier_demo": "supplier",
+        "demo": "admin",
+    }
+    for name, role in expected.items():
+        response = raw.post(
+            "/api/supply/auth/login",
+            json={"portal": "auto", "username": name, "password": "demo123456"},
+        )
+        assert response.status_code == 200, response.get_json()
+        assert response.get_json()["data"]["session"]["role"] == role
+
+    unbound_name = f"autologin{uuid4().hex[:8]}"
+    registered = raw.post(
+        "/api/auth/register",
+        json={"username": unbound_name, "password": "Test123456", "display_name": "自动分流测试"},
+    )
+    assert registered.status_code == 201, registered.get_json()
+    unbound = raw.post(
+        "/api/supply/auth/login",
+        json={"portal": "auto", "username": unbound_name, "password": "Test123456"},
+    )
+    assert unbound.status_code == 200, unbound.get_json()
+    assert unbound.get_json()["data"]["session"]["onboarding_required"] is True
+    assert unbound.get_json()["data"]["session"]["role"] == "store"
+
+    bound = raw.post(
+        "/api/supply/auth/login",
+        json={
+            "portal": "auto",
+            "username": unbound_name,
+            "password": "Test123456",
+            "invite_code": "ST-2F7K",
+        },
+    )
+    assert bound.status_code == 200, bound.get_json()
+    session = bound.get_json()["data"]["session"]
+    assert session["onboarding_required"] is False
+    assert session["role"] == "store"
+    assert session["store_id"]
+
+
 def test_supply_login_entry_is_bound_to_account_role(app, supply_data):
     raw = app.test_client()
     login = raw.post(

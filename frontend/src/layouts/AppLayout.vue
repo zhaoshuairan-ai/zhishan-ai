@@ -19,7 +19,6 @@ import PantryReminder from '@/components/PantryReminder.vue'
 
 import GlobalAiLauncher from '@/components/GlobalAiLauncher.vue'
 
-import SupplyAccessPanel from '@/components/SupplyAccessPanel.vue'
 import PersonalProfileDialog from '@/components/PersonalProfileDialog.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 
@@ -51,7 +50,6 @@ const { width } = useBreakpoint()
 
 
 const drawerOpen = ref(false)
-const supplyAccessOpen = ref(false)
 const profileOpen = ref(false)
 const demoResetting = ref(false)
 
@@ -205,8 +203,8 @@ function enterSupplyPortal() {
     /* ignore */
   }
   drawerOpen.value = false
-  // 不整页跳转登录页：先弹出 520px 企业版角色速选浮窗。
-  supplyAccessOpen.value = true
+  // 登录页直接分流：企业版使用独立账号体系，不再弹出中间角色/账号弹窗。
+  void router.push({ name: 'supply-login' })
 }
 
 function openAccountSettings() {
@@ -725,8 +723,6 @@ async function handleInstall() {
       </div>
 
     </el-drawer>
-
-    <SupplyAccessPanel v-model="supplyAccessOpen" />
 
     <PersonalProfileDialog v-model="profileOpen" />
 

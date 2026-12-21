@@ -106,10 +106,10 @@ const noticeBlocked = computed(
 const accessNotice = computed(() => {
   if (demoEnabled.value === null) return '正在校验企业版入口配置…'
   if (!auth.isAuthenticated) {
-    return '当前未登录演示账号，企业版仅对授权企业账号/邀请码开放；如需快速演示请先登录 demo 演示账号'
+    return '当前未登录演示账号；企业版使用独立企业账号登录，普通个人账号不会自动获得企业权限。如需快速演示请先登录 demo 演示账号'
   }
   if (!demoAccessAllowed.value) {
-    return '当前为个人普通账号，企业版仅对授权企业账号/邀请码开放；如需快速演示请切换演示账号'
+    return '当前为个人普通账号，企业版使用独立企业账号；请返回企业登录页使用企业账号或邀请码，如需快速演示请切换 demo 账号'
   }
   if (!demoEnabled.value) {
     return '当前部署已关闭演示模式，请使用企业账号或有效邀请码登录'
@@ -293,7 +293,7 @@ onMounted(() => {
               {{
                 demoAccessAllowed
                   ? 'ENTERPRISE ACCESS · 企业版独立入口'
-                  : 'AUTHORIZED ACCESS · 企业版授权入口'
+                  : 'ENTERPRISE ACCESS · 企业账号入口'
               }}
             </span>
             <strong>智膳云供</strong>
@@ -359,10 +359,10 @@ onMounted(() => {
             <div class="formal-head">
               <div>
                 <span class="formal-kicker">
-                  {{ demoAccessAllowed ? 'FORMAL SIGN-IN' : 'AUTHORIZED ENTERPRISE ONLY' }}
+                  {{ demoAccessAllowed ? 'FORMAL SIGN-IN' : 'ENTERPRISE ACCOUNT SIGN-IN' }}
                 </span>
                 <strong>企业账号登录</strong>
-                <small v-if="!demoAccessAllowed">未绑定角色的账号可在下方输入有效 ST / SUP 邀请码完成绑定</small>
+                <small v-if="!demoAccessAllowed">未绑定企业角色的账号可在下方输入有效 ST / SUP 邀请码完成绑定</small>
               </div>
               <button
                 v-if="showDemoRoles"
@@ -377,7 +377,7 @@ onMounted(() => {
 
             <p v-if="!demoAccessAllowed" class="formal-gate-note">
               <el-icon><Lock /></el-icon>
-              企业版权限不会从个人普通账号自动继承，请使用已授权企业账号或邀请码登录。
+              企业版权限不会从个人普通账号自动继承；请使用企业账号登录，或用有效 ST / SUP 邀请码绑定。
             </p>
 
             <div class="portal-tabs" role="tablist" aria-label="企业登录入口">
@@ -441,7 +441,7 @@ onMounted(() => {
               <a href="/supply/login?mode=register&portal=store">注册门店</a>
               <span>/</span>
               <a href="/supply/login?mode=register&portal=supplier">注册供货商</a>
-              <em>注册即拥有独立企业身份，无需指挥台审批</em>
+              <em>门店 / 供货商注册后使用企业账号登录；绑定关系由 ST / SUP 邀请码或指挥台维护。</em>
             </p>
           </form>
         </section>

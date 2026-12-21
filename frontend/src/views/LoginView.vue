@@ -70,6 +70,16 @@ function fillDemo() {
   ElMessage.info('已填入默认演示账号，如管理员修改过密码请以实际配置为准')
 }
 
+function goEnterprise() {
+  // 个人/家庭账号与企业账号相互独立：这里只做入口分流，不要求先登录个人号。
+  try {
+    sessionStorage.setItem('fsai_supply_return', route.fullPath || '/')
+  } catch {
+    /* sessionStorage 不可用时仍允许进入企业登录页 */
+  }
+  void router.push({ name: 'supply-login' })
+}
+
 async function handleLogin() {
   errorMessage.value = ''
   const valid = await loginFormRef.value?.validate().catch(() => false)
@@ -169,10 +179,23 @@ async function handleRegister() {
 
     <section class="form-side">
       <div class="form-card">
+        <div class="edition-switch" role="tablist" aria-label="选择版本入口">
+          <button type="button" class="active" role="tab" aria-selected="true">
+            <span class="edition-icon" aria-hidden="true">🍃</span>
+            个人 / 家庭版
+          </button>
+          <button type="button" role="tab" aria-selected="false" @click="goEnterprise">
+            <span class="edition-icon" aria-hidden="true">🏪</span>
+            企业版 · 智膳云供
+            <em>B端</em>
+          </button>
+        </div>
+        <p class="edition-hint">个人 / 家庭与企业账号相互独立，企业版需使用企业账号登录或注册。</p>
+
         <div class="form-head">
-          <h2>{{ tab === 'login' ? '登录你的账号' : '创建新账号' }}</h2>
+          <h2>{{ tab === 'login' ? '登录个人 / 家庭账号' : '创建个人 / 家庭账号' }}</h2>
           <p class="form-sub">
-            {{ tab === 'login' ? '登录后，随时随地同步您的家庭健康档案与 AI 配餐方案。' : '账号用于隔离分析记录，密码使用 scrypt 哈希存储' }}
+            {{ tab === 'login' ? '登录后同步家庭健康档案与 AI 配餐方案；企业采购协同请从上方进入企业版。' : '个人账号用于隔离健康档案、分析与配餐记录，密码使用 scrypt 哈希存储。' }}
           </p>
         </div>
 
@@ -400,6 +423,73 @@ async function handleRegister() {
   padding: 30px 28px;
 }
 
+.edition-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #dcebe1;
+  border-radius: 13px;
+  background: #eff7f1;
+}
+
+.edition-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 9px;
+  color: #647a6d;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.edition-switch button.active {
+  color: #0f6b52;
+  background: #fff;
+  box-shadow: 0 3px 10px rgba(20, 83, 59, 0.1);
+}
+
+.edition-switch button:not(.active):hover {
+  color: #0f6b52;
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.edition-switch button em {
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #8b6326;
+  background: #fff1d6;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.edition-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.edition-hint {
+  margin: 8px 0 0;
+  color: #8a9b90;
+  font-size: 10.5px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.form-head {
+  margin-top: 18px;
+}
+
 .form-head h2 {
   font-size: 22px;
   letter-spacing: -0.2px;
@@ -544,6 +634,13 @@ async function handleRegister() {
     font-size: 23px;
   }
   .hide-mobile {
+    display: none;
+  }
+  .edition-switch button {
+    gap: 4px;
+    font-size: 11.5px;
+  }
+  .edition-switch button em {
     display: none;
   }
 }

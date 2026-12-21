@@ -1323,7 +1323,7 @@ export interface SupplySession {
 }
 
 export interface SupplyLoginPayload {
-  portal: SupplyRole
+  portal: SupplyRole | 'auto'
   username: string
   password: string
   invite_code?: string
