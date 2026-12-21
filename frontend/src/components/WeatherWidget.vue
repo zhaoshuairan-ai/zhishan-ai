@@ -1,47 +1,58 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useWeatherStore } from '@/stores/weather'
-
-interface WeatherState {
-  city: string
-  adcode: string
-  emoji: string
-  temperature: number | null
-  description: string
-  condition: string
-  severe: boolean
-}
-
-type CityOption = {
-  name: string
-  adcode: string
-}
-
-const CITIES: CityOption[] = [
-  { name: '唐山', adcode: '130200' },
-  { name: '北京', adcode: '110000' },
-  { name: '上海', adcode: '310000' },
-  { name: '广州', adcode: '440100' },
-  { name: '成都', adcode: '510100' },
-]
+import {
+  useWeatherStore,
+  WEATHER_CITIES,
+  type CityWeatherSnapshot,
+  type SystemWeather,
+  type WeatherCity,
+} from '@/stores/weather'
 
 const emit = defineEmits<{
-  change: [weather: WeatherState]
+  change: [weather: SystemWeather]
   loading: [value: boolean]
 }>()
 
 const store = useWeatherStore()
-const { current, loading, locating } = storeToRefs(store)
+const { current, loading, locating, snapshotsLoading } = storeToRefs(store)
 
 const rootRef = ref<HTMLElement | null>(null)
 const open = ref(false)
-const selectedAdcode = ref(current.value.adcode)
+
+const cityOptions = computed<WeatherCity[]>(() => {
+  const active = { name: current.value.city, adcode: current.value.adcode }
+  // 逆地理编码可能返回区级 adcode（如上海 310101），按城市名去重，
+  // 避免下拉出现两个“上海”；选中项始终使用当前真实 adcode。
+  const list = WEATHER_CITIES.map((city) =>
+    city.name === active.name ? { ...city, adcode: active.adcode || city.adcode } : city,
+  )
+  if (active.adcode && active.name !== '当前位置' && !list.some((city) => city.name === active.name)) {
+    list.unshift(active)
+  }
+  return list
+})
 
 const temperatureText = computed(() =>
-  current.value.temperature === null ? '--' : `${current.value.temperature}℃`,
+  current.value.temperature === null || current.value.temperature === undefined
+    ? '--'
+    : `${current.value.temperature}℃`,
 )
 const loadingText = computed(() => (locating.value ? '定位中' : loading.value ? '同步中' : ''))
+const sourceLabel = computed(() => {
+  if (current.value.source === 'amap') return '高德天气'
+  if (current.value.source === 'cache') return '本地缓存'
+  if (current.value.source === 'unavailable') return '天气暂不可用'
+  return '正在同步'
+})
+const updatedLabel = computed(() => {
+  if (!current.value.updatedAt) return '待同步'
+  const date = new Date(current.value.updatedAt)
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')} 更新`
+})
+const menuStatus = computed(() =>
+  locating.value ? '定位中…' : loading.value ? '同步中…' : `${sourceLabel.value} · ${updatedLabel.value}`,
+)
 /** HUD 只展示短天气现象，完整描述放在 title 里，避免一行被硬截断。 */
 const shortDescription = computed(() => {
   const raw = String(current.value.description || '').replace(/[（(].*?[)）]/g, '').trim()
@@ -50,15 +61,38 @@ const shortDescription = computed(() => {
   return first.length > 9 ? `${first.slice(0, 9)}…` : first
 })
 const weatherTitle = computed(() =>
-  `${current.value.city || '当前位置'} ${temperatureText.value} ${current.value.description || ''}`.trim(),
+  `${current.value.city || '当前位置'} ${temperatureText.value} ${current.value.description || ''} · ${sourceLabel.value}`.trim(),
 )
+
+function snapshotFor(city: WeatherCity): CityWeatherSnapshot | null {
+  if (current.value.adcode === city.adcode && current.value.temperature !== null) {
+    return current.value
+  }
+  return store.snapshotFor(city.adcode)
+}
+
+function cityTemperature(city: WeatherCity): string {
+  if (current.value.adcode === city.adcode && current.value.temperature === null) {
+    return loading.value ? '同步中' : '--'
+  }
+  const snapshot = snapshotFor(city)
+  return snapshot && snapshot.temperature !== null ? `${snapshot.temperature}℃` : '--'
+}
+
+function cityDescription(city: WeatherCity): string {
+  if (current.value.adcode === city.adcode && current.value.temperature === null) {
+    if (loading.value) return '正在同步'
+    return current.value.source === 'unavailable' ? '暂不可用' : '待同步'
+  }
+  const snapshot = snapshotFor(city)
+  if (snapshot?.description) return snapshot.description
+  if (current.value.source === 'unavailable') return '暂不可用'
+  return snapshotsLoading.value ? '加载中' : '待同步'
+}
 
 watch(
   current,
-  (next) => {
-    emit('change', { ...next })
-    if (next.adcode) selectedAdcode.value = next.adcode
-  },
+  (next) => emit('change', { ...next }),
   { deep: true, immediate: true },
 )
 
@@ -68,9 +102,14 @@ watch(
   { immediate: true },
 )
 
-function selectCity(city: CityOption) {
+function toggleMenu() {
+  open.value = !open.value
+  if (open.value) void store.hydrateCityWeather()
+}
+
+function selectCity(city: WeatherCity) {
   open.value = false
-  void store.loadCity(city.adcode, city.name).catch(() => undefined)
+  void store.selectCity(city)
 }
 
 function locate() {
@@ -104,7 +143,7 @@ onBeforeUnmount(() => {
       :aria-expanded="open"
       aria-haspopup="listbox"
       :title="weatherTitle"
-      @click.stop="open = !open"
+      @click.stop="toggleMenu"
     >
       <span class="weather-emoji" aria-hidden="true">{{ current.emoji }}</span>
       <span class="weather-line">
@@ -121,21 +160,25 @@ onBeforeUnmount(() => {
       <div v-if="open" class="weather-menu" role="listbox">
         <div class="weather-menu-head">
           <span>选择城市</span>
-          <span v-if="loading" class="weather-menu-status">{{ locating ? '定位中…' : '同步中…' }}</span>
+          <span class="weather-menu-status">{{ menuStatus }}</span>
         </div>
 
         <button
-          v-for="city in CITIES"
+          v-for="city in cityOptions"
           :key="city.adcode"
           type="button"
           class="weather-city"
-          :class="{ active: selectedAdcode === city.adcode }"
+          :class="{ active: current.adcode === city.adcode }"
           role="option"
-          :aria-selected="selectedAdcode === city.adcode"
+          :aria-selected="current.adcode === city.adcode"
+          :title="`${city.name} ${cityTemperature(city)} ${cityDescription(city)}`"
           @click.stop="selectCity(city)"
         >
-          <span>{{ city.name }}</span>
-          <span class="weather-city-code">{{ city.adcode.slice(0, 2) }}</span>
+          <span class="weather-city-name">{{ city.name }}</span>
+          <span class="weather-city-now">
+            <b>{{ cityTemperature(city) }}</b>
+            <small>{{ cityDescription(city) }}</small>
+          </span>
         </button>
 
         <button type="button" class="weather-locate" @click.stop="locate">
@@ -229,7 +272,7 @@ onBeforeUnmount(() => {
   top: calc(100% + 8px);
   left: 0;
   z-index: 80;
-  width: 194px;
+  width: 232px;
   padding: 6px;
   border: 1px solid #e3eee8;
   border-radius: 14px;
@@ -256,6 +299,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   width: 100%;
   padding: 8px 9px;
   border: 0;
@@ -278,10 +322,41 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.weather-city-code {
-  color: #a8b7af;
+.weather-city-name {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.weather-city-now {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+}
+
+.weather-city-now b {
+  color: #4c6b5d;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.weather-city-now small {
+  max-width: 76px;
+  overflow: hidden;
+  color: #a0b2a9;
   font-size: 9.5px;
-  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.weather-city.active .weather-city-now b {
+  color: #1f7a5f;
+}
+
+.weather-city.active .weather-city-now small {
+  color: #6f9c88;
 }
 
 .weather-locate {

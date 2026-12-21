@@ -4,6 +4,7 @@ from __future__ import annotations
 from flask import current_app
 
 from ..utils.allergen import normalize_allergy_list
+from ..utils.weather import weather_sentence
 
 CONDITION_LABELS = {
     "hypertension": "高血压",
@@ -21,11 +22,25 @@ GOAL_LABELS = {
 }
 
 
+def _weather_text(payload: dict) -> str:
+    weather = payload.get("weather")
+    if not isinstance(weather, dict) or not weather:
+        return ""
+    # 前端天气还在同步或已降级时，不把占位文案写进健康洞察。
+    if weather.get("temperature") in (None, ""):
+        return ""
+    description = str(weather.get("description") or "")
+    if not description or any(word in description for word in ("正在", "暂不可用")):
+        return ""
+    return weather_sentence(weather)
+
+
 def _fallback(payload: dict) -> str:
     conditions = payload.get("conditions") or []
     goals = payload.get("goals") or []
     allergies = normalize_allergy_list(payload.get("allergies") or [])
     notes = str(payload.get("notes") or "").strip()
+    weather_text = _weather_text(payload)
     points = []
     if "hypertension" in conditions:
         points.append("严格限制钠摄入（少盐、少酱油、少加工肉）")
@@ -49,9 +64,12 @@ def _fallback(payload: dict) -> str:
         points.append(f"每餐自动避开：{'、'.join(allergies[:6])}")
     if notes:
         points.append(f"已记录补充说明：{notes[:40]}")
+    if weather_text:
+        points.append("结合当前天气调整冷热与烹饪方式")
     if not points:
         return ""
-    return "AI 助理已同步您的健康画像：未来食谱规划将" + "；".join(points) + "。"
+    suffix = f"（{weather_text}）" if weather_text else ""
+    return "AI 助理已同步您的健康画像：未来食谱规划将" + "；".join(points) + suffix + "。"
 
 
 def _prompt(payload: dict) -> str:
@@ -62,11 +80,14 @@ def _prompt(payload: dict) -> str:
     condition_text = "、".join(CONDITION_LABELS.get(item, item) for item in conditions) or "无"
     goal_text = "、".join(GOAL_LABELS.get(item, item) for item in goals) or "无"
     allergy_text = "、".join(allergies[:10]) or "无"
+    weather_text = _weather_text(payload)
     return (
         "你是家庭营养助理。请根据以下健康画像，用一句中文提醒用户未来食谱规划会如何调整。"
-        "只输出一句 45–90 字的建议，不要诊断疾病，不要编造医学结论，不要使用 Markdown。"
+        "只输出一句 45–110 字的建议，不要诊断疾病，不要编造医学结论，不要使用 Markdown。"
         "如果涉及肾病、孕期或严重疾病，提醒用户以医生意见为准。\n"
         f"健康状况：{condition_text}\n饮食目标：{goal_text}\n过敏/忌口：{allergy_text}\n补充说明：{notes or '无'}\n"
+        f"当前天气：{weather_text or '未提供'}\n"
+        "如果提供了天气，必须自然带到当前城市与天气对食谱冷热、汤菜或补水的影响，且天气现象必须与给定描述一致。\n"
         "句式参考：AI 助理已同步您的健康画像：未来食谱规划将……"
     )
 
@@ -89,7 +110,14 @@ def generate(payload: dict) -> dict:
             ]
         )
         tip = (raw or "").strip().strip("。") + "。"
-        if 10 <= len(tip) <= 220:
+        weather_text = _weather_text(payload)
+        weather = payload.get("weather") if isinstance(payload.get("weather"), dict) else {}
+        city = str(weather.get("city") or "").strip()
+        description = str(weather.get("description") or "").strip()
+        if weather_text and (city not in tip or description not in tip):
+            # 模型偶尔忽略天气约束，这里补一句确定性的天气关联，保证切换城市后洞察可见。
+            tip = tip.rstrip("。；; ") + f"；结合{weather_text}调整今日冷热与汤菜搭配。"
+        if 10 <= len(tip) <= 260:
             return {"tip": tip, "source": "ai"}
     except Exception:
         pass

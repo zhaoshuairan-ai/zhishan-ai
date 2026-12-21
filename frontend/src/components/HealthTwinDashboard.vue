@@ -128,9 +128,11 @@ const weatherSummary = computed(() => {
   const weather = props.weather || {}
   const cityRaw = String(weather.city || '本地').trim()
   const city = cityRaw && cityRaw !== '本地' && !cityRaw.endsWith('市') ? `${cityRaw}市` : cityRaw
-  const temp = weather.temperature === undefined || weather.temperature === '' ? '--' : weather.temperature
+  const rawTemp = weather.temperature
+  const hasTemp = rawTemp !== undefined && rawTemp !== null && rawTemp !== ''
+  const tempText = hasTemp ? `${rawTemp}℃ ` : ''
   const description = String(weather.description || '天气平稳').trim()
-  return `${city} ${temp}℃ ${description}`
+  return `${city} ${tempText}${description}`.replace(/\s+/g, ' ').trim()
 })
 
 const aiTipText = computed(() => String(props.aiTip || '').replace(/\s+/g, ' ').trim())
