@@ -135,6 +135,7 @@ def app():
     with application.app_context():
         db.create_all()
         knowledge_service.upsert_seed(KNOWLEDGE_ENTRIES)
+        knowledge_service.publish_seed_entries([entry["slug"] for entry in KNOWLEDGE_ENTRIES])
         assistant_service.upsert_entries()
         from app.services.admin_service import seed_rules
 

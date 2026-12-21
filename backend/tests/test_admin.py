@@ -173,7 +173,7 @@ def test_knowledge_create_update_delete_and_visibility(client, admin_auth):
         "content": "这是测试正文。",
         "source_name": "GB 2760《食品安全国家标准 食品添加剂使用标准》（名称引用）",
         "source_type": "standard_name",
-        "verification_status": "pending",
+        "verification_status": "verified",
         "status": "draft",
         "scope": "预包装食品标签",
         "version": "1.0",

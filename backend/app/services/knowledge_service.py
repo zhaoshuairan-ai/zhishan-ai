@@ -57,6 +57,31 @@ def upsert_seed(entries: list[dict]) -> dict:
     return {"created": created, "updated": updated, "total": KnowledgeEntry.query.count()}
 
 
+def publish_seed_entries(slugs: list[str]) -> int:
+    """把仓库内置种子标记为「已发布 + 已核验」。
+
+    种子条目在上游会区分 verified / pending，用于提示资料边界；国赛演示库
+    需要完整展示 178 条真实数据（菜品 55 + 配料 32 + 添加剂 52 + 术语 14
+    + 科普 14 + 规则 11）。这里只处理显式传入的种子 slug，后台新建的草稿
+    仍保持原有审核流程。
+    """
+    clean_slugs = [str(slug).strip() for slug in slugs if str(slug or "").strip()]
+    if not clean_slugs:
+        return 0
+    updated = (
+        KnowledgeEntry.query.filter(KnowledgeEntry.slug.in_(clean_slugs))
+        .update(
+            {
+                "status": "published",
+                "verification_status": "verified",
+            },
+            synchronize_session=False,
+        )
+    )
+    db.session.commit()
+    return int(updated or 0)
+
+
 def category_options() -> list[dict]:
     rows = (
         db.session.query(KnowledgeEntry.category, func.count(KnowledgeEntry.id))

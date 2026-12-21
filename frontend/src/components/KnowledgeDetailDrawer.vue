@@ -1070,8 +1070,8 @@ function addAvoid() {
 
 .kd-related {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
 }
 
 .kd-related-card {
@@ -1099,21 +1099,22 @@ function addAvoid() {
 }
 
 .kd-related-card span {
-  overflow: hidden;
+  min-width: 0;
   color: #2a5c47;
   font-size: 12.5px;
   font-weight: 760;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .kd-related-card small {
   grid-column: 1;
-  overflow: hidden;
   color: #8aa497;
   font-size: 9.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .kd-related-card em {

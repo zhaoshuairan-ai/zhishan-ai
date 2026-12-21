@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   computed,
-  defineAsyncComponent,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -14,18 +13,12 @@ import { dishApi, knowledgeApi, pantryApi } from '@/api'
 import { ApiError } from '@/api/client'
 import type { DishInfo, HealthProfile, KnowledgeEntry } from '@/api/types'
 import { useDietLog } from '@/composables/useDietLog'
-import { useBreakpoint } from '@/composables/useBreakpoint'
+import { useAuthStore } from '@/stores/auth'
 import KnowledgeDetailDrawer from '@/components/KnowledgeDetailDrawer.vue'
-import KnowledgeGalaxy2D from '@/components/KnowledgeGalaxy2D.vue'
 import TraceChain from '@/components/TraceChain.vue'
-
-const KnowledgeGalaxy = defineAsyncComponent(() => import('@/components/KnowledgeGalaxy.vue'))
-const { isMobile } = useBreakpoint()
-const showGalaxy3D = computed(() => !isMobile())
 
 type TabKey = 'all' | 'ingredient' | 'dishes' | 'risk' | 'terms' | 'science' | 'rules'
 type SourceKind = 'knowledge' | 'merged_dish'
-type ViewMode = 'cards' | 'galaxy'
 
 interface KnowledgeItem {
   type: 'knowledge'
@@ -199,10 +192,10 @@ const categoryOrder: Array<{ code: KnowledgeTone; label: string; short: string }
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const { addDish } = useDietLog()
 
 const activeTab = ref<TabKey>('all')
-const viewMode = ref<ViewMode>('cards')
 const query = ref('')
 const sections = ref<SourceState[]>([])
 const loading = ref(true)
@@ -211,7 +204,7 @@ const errorMessage = ref('')
 const searchInvalid = ref(false)
 /**
  * /api/knowledge 返回的分类总数才是“已发布口径”的唯一来源。
- * 顶部、Tab、星图、分区都从这份计数取值，避免再出现 92 / 55 / 12 三套数字。
+ * 顶部、Tab、分区都从这份计数取值，避免出现多套不一致的数字。
  */
 const categoryTotals = ref<Record<string, number>>({})
 
@@ -223,8 +216,28 @@ const related = ref<KnowledgeEntry[]>([])
 
 const dishDrawerVisible = ref(false)
 const dishCurrent = ref<DishInfo | null>(null)
+const dishBodyRef = ref<HTMLElement | null>(null)
 const dishNutritionLoading = ref(false)
 const dishNutritionError = ref('')
+
+/** 菜品抽屉里的「相关条目」：复用当前卡片池，避免再发一次无意义请求。 */
+const dishRelated = computed(() => {
+  const currentSlug = dishCurrent.value?.slug
+  if (!currentSlug) return []
+  const seen = new Set<string>([currentSlug])
+  const result: DishInfo[] = []
+  for (const item of sections.value.flatMap((section) => section.items)) {
+    if (item.type !== 'dish') continue
+    const dish =
+      item.dish ||
+      (item.entry ? dishFromKnowledgeEntry(item.entry, item.title) : null)
+    if (!dish || seen.has(dish.slug)) continue
+    seen.add(dish.slug)
+    result.push(dish)
+    if (result.length >= 4) break
+  }
+  return result
+})
 
 const searchPlaceholder = '搜索食物、菜品、配料或食安术语'
 const normalizedQuery = computed(() => query.value.trim().toLowerCase())
@@ -294,12 +307,6 @@ function absorbCategoryTotals(
     }
   })
   categoryTotals.value = next
-}
-
-function switchView(mode: ViewMode) {
-  if (viewMode.value === mode) return
-  viewMode.value = mode
-  if (mode === 'galaxy') void loadGalaxyPool()
 }
 
 function normalizeTone(value?: string): KnowledgeTone {
@@ -511,112 +518,6 @@ function firstSentence(value: unknown, fallback: string): string {
   if (!text) return fallback
   const sentence = text.match(/^.*?[。！？!?]/)?.[0] || text
   return sentence.length > 86 ? `${sentence.slice(0, 86)}…` : sentence
-}
-
-function toGalaxyItem(item: HubItem) {
-  return item.type === 'dish'
-    ? {
-        key: item.key,
-        title: item.title,
-        category: 'dish',
-        categoryLabel: '常见菜品',
-        kind: 'dish' as const,
-        entryId: item.entry?.id,
-        summary: item.description || item.entry?.summary || '',
-        sourceName: item.entry?.source_name || '菜品营养库',
-        version: item.entry?.version || '',
-        calories:
-          item.dish?.calories_per_100g ?? item.entry?.calories_per_100g ?? item.entry?.calories,
-        protein: item.dish?.protein_per_100g ?? item.entry?.protein_per_100g ?? item.entry?.protein,
-        fat: item.dish?.fat_per_100g ?? item.entry?.fat_per_100g ?? item.entry?.fat,
-        carbs: item.dish?.carbs_per_100g ?? item.entry?.carbs_per_100g ?? item.entry?.carbs,
-      }
-    : {
-        key: item.key,
-        title: item.title,
-        category: item.entry.category,
-        categoryLabel: item.entry.category_label,
-        kind: 'knowledge' as const,
-        entryId: item.entry.id,
-        summary: item.entry.summary,
-        sourceName: item.entry.source_name,
-        version: item.entry.version,
-        calories: item.entry.calories_per_100g ?? item.entry.calories,
-        protein: item.entry.protein_per_100g ?? item.entry.protein,
-        fat: item.entry.fat_per_100g ?? item.entry.fat,
-        carbs: item.entry.carbs_per_100g ?? item.entry.carbs,
-      }
-}
-
-const constellationItems = computed(() =>
-  sections.value.flatMap((section) => section.items.map((item) => toGalaxyItem(item))),
-)
-
-/**
- * 星系节点池使用全量已发布知识（分页拉完，当前约 92 条），而不是只拿
- * 卡片首屏的 36 条。这样搜索命中条目不会因为没有出现在首屏而“消失”，
- * 切到任一分类 Tab 时，星系也能展示该分类的完整分支。
- * 这里只复用现有 /knowledge 接口，不改接口契约。
- */
-const galaxyPool = ref<Array<(typeof constellationItems.value)[number]>>([])
-const galaxyPoolReady = ref(false)
-const galaxyPoolLoading = ref(false)
-const activePoolItems = computed(() => {
-  if (!galaxyPoolReady.value) return []
-  const configs = tabSources[activeTab.value]
-  if (!configs?.length) return galaxyPool.value
-  const categories = configs
-    .map((source) => source.category)
-    .filter((category): category is string => Boolean(category))
-  if (!categories.length) return galaxyPool.value
-  return galaxyPool.value.filter((item) => categories.includes(item.category))
-})
-const galaxyItems = computed(() =>
-  activePoolItems.value.length ? activePoolItems.value : constellationItems.value,
-)
-
-/** 当前 Tab 的已发布总数：顶部、星图节点数、视图切换徽章共用。 */
-const publishedTotal = computed(() => {
-  const count = tabCount(activeTab.value)
-  if (count > 0) return count
-  return galaxyPoolReady.value
-    ? activePoolItems.value.length
-    : totalVisible.value
-})
-
-async function loadGalaxyPool() {
-  if (galaxyPoolReady.value || galaxyPoolLoading.value) return
-  galaxyPoolLoading.value = true
-  try {
-    const entries: KnowledgeEntry[] = []
-    let page = 1
-    let pages = 1
-    do {
-      const data = await knowledgeApi.list({ page, per_page: 50 })
-      entries.push(...publishedOnly(data.items))
-      pages = data.pages
-      page += 1
-    } while (page <= pages)
-
-    const seen = new Set<string>()
-    const items = entries
-      .map((entry) => toKnowledgeItem(entry))
-      .map((item) => toGalaxyItem(item))
-      .filter((item) => {
-        if (seen.has(item.key)) return false
-        seen.add(item.key)
-        return true
-      })
-
-    if (items.length) {
-      galaxyPool.value = items
-      galaxyPoolReady.value = true
-    }
-  } catch {
-    /* 全量预载失败时保留接口首屏节点，不阻断星系展示 */
-  } finally {
-    galaxyPoolLoading.value = false
-  }
 }
 
 const knowledgeProfileText = computed(() => {
@@ -1041,49 +942,6 @@ function openCard(item: HubItem, event?: Event) {
   openEntry(item.entry.id, event)
 }
 
-function findHubItem(key: string) {
-  return sections.value.flatMap((section) => section.items).find((candidate) => candidate.key === key)
-}
-
-type GalaxyNodePayload = {
-  key: string
-  title: string
-  category: string
-  categoryLabel: string
-  kind: 'knowledge' | 'dish'
-  entryId?: number
-  summary?: string
-  sourceName?: string
-  version?: string
-}
-
-function openGalaxyItem(item: GalaxyNodePayload) {
-  const found = findHubItem(item.key)
-  if (found) {
-    openCard(found)
-    return
-  }
-  // 搜索时未命中的节点被淡化，但用户仍可能点开它；直接用条目 id 拉详情。
-  if (item.entryId) openEntry(item.entryId)
-}
-
-function askGalaxyItem(item: GalaxyNodePayload) {
-  const found = findHubItem(item.key)
-  if (found) {
-    if (found.type === 'dish') askDish(found)
-    else askNutritionist(found.entry)
-    return
-  }
-  askGlobalAi({
-    id: item.entryId,
-    title: item.title,
-    category: item.category,
-    category_label: item.categoryLabel,
-    summary: item.summary || '',
-    source_name: item.sourceName || '',
-  })
-}
-
 function cardActionLabel(item: HubItem): string {
   if (item.type === 'dish') return 'AI 营养拆解'
   if (item.entry.category === 'additive') return 'AI 风险评估'
@@ -1353,14 +1211,14 @@ onMounted(async () => {
   )
 
   activeTab.value = resolveTab(String(route.query.category || ''))
-  try {
-    healthProfile.value = await pantryApi.profile()
-  } catch {
-    healthProfile.value = null
+  if (auth.isAuthenticated) {
+    try {
+      healthProfile.value = await pantryApi.profile()
+    } catch {
+      healthProfile.value = null
+    }
   }
   await loadFirstPage()
-  // 星图节点按需加载：只有真正切到“知识星图”时才补全全量数据，
-  // 首屏只请求当前列表所需分类，避免无意义的并发请求。
 
   const dishSlug = String(route.query.dish || '')
   if (dishSlug) {
@@ -1470,6 +1328,9 @@ function openDish(dish: DishInfo, event?: Event) {
   rememberKnowledgeScroll()
   dishCurrent.value = dish
   dishDrawerVisible.value = true
+  void nextTick(() => {
+    if (dishBodyRef.value) dishBodyRef.value.scrollTop = 0
+  })
 }
 
 function closeDishDrawer() {
@@ -1501,6 +1362,17 @@ function askDish(item: DishCard) {
     category_label: '菜品',
     summary: item.description,
     source_name: '菜品营养库',
+  })
+}
+
+function askCurrentDish() {
+  if (!dishCurrent.value) return
+  askGlobalAi({
+    title: dishCurrent.value.dish_name,
+    category: 'dish',
+    category_label: dishCurrent.value.category || '常见菜品',
+    summary: dishCurrent.value.health_tip,
+    source_name: dishCurrent.value.source || '菜品营养库',
   })
 }
 
@@ -1542,6 +1414,7 @@ async function addAvoidForCurrent(label: string) {
 
 function detectIngredients() {
   drawerVisible.value = false
+  dishDrawerVisible.value = false
   void router.push('/analyze')
 }
 
@@ -1571,25 +1444,6 @@ function openRelatedEntry(id: number) {
           </p>
         </div>
 
-        <div class="kp-view-switch" role="group" aria-label="知识视图切换">
-          <button
-            type="button"
-            :class="{ 'is-active': viewMode === 'cards' }"
-            :aria-pressed="viewMode === 'cards'"
-            @click="switchView('cards')"
-          >
-            <span class="kp-switch-ico" aria-hidden="true">▦</span> 卡片视图
-          </button>
-          <button
-            type="button"
-            :class="{ 'is-active': viewMode === 'galaxy' }"
-            :aria-pressed="viewMode === 'galaxy'"
-            @click="switchView('galaxy')"
-          >
-            <span class="kp-switch-ico" aria-hidden="true">✦</span> 知识星图
-            <em>{{ publishedTotal }}</em>
-          </button>
-        </div>
       </div>
 
       <div class="kp-hub-search-row">
@@ -1646,9 +1500,6 @@ function openRelatedEntry(id: number) {
         <span v-if="normalizedQuery" class="kp-search-hit">
           命中 <strong>{{ totalVisible }}</strong> 条
         </span>
-        <span v-else class="kp-count-note" :title="countBreakdown">
-          六类合计 <strong>{{ totalPublished }}</strong> 条
-        </span>
       </div>
 
       <div class="kp-hub-category-row">
@@ -1671,9 +1522,6 @@ function openRelatedEntry(id: number) {
             <em v-if="tabCount(tab.key)">{{ tabCount(tab.key) }}</em>
           </button>
         </div>
-        <span class="kp-count-rule" :title="countBreakdown">
-          分类合计 {{ totalPublished }} · 口径一致
-        </span>
       </div>
     </header>
 
@@ -1690,14 +1538,14 @@ function openRelatedEntry(id: number) {
     </div>
 
     <div
-      v-else-if="loading && viewMode === 'cards'"
+      v-else-if="loading"
       class="kp-collection-grid kp-skeleton-grid"
       aria-label="知识加载中"
     >
       <div v-for="index in 8" :key="index" class="kp-card-skeleton"></div>
     </div>
 
-    <div v-else-if="isEmpty && viewMode === 'cards'" class="kp-state">
+    <div v-else-if="isEmpty" class="kp-state">
       <span class="kp-state-icon"><el-icon><Search /></el-icon></span>
       <h3>{{ normalizedQuery ? '没有找到相关条目' : '该分类暂时没有已发布内容' }}</h3>
       <p>
@@ -1709,7 +1557,6 @@ function openRelatedEntry(id: number) {
 
     <template v-else>
       <div
-        v-if="viewMode === 'cards'"
         class="kp-cards-view"
         :class="{ 'is-overview': activeTab === 'all' && !normalizedQuery }"
       >
@@ -1833,8 +1680,8 @@ function openRelatedEntry(id: number) {
         </section>
 
         <div v-if="activeTab === 'all' && !normalizedQuery" class="kp-overview-foot">
-          <span>精选总览：每类 4 张，完整内容请进入分类</span>
-          <span :title="countBreakdown">{{ countBreakdown }}</span>
+          <span>精选总览：每类 4 张，点击「查看全部」进入分类</span>
+          <span>共 {{ totalPublished }} 条已核验内容</span>
         </div>
 
         <div
@@ -1848,46 +1695,6 @@ function openRelatedEntry(id: number) {
           <span v-else>已经到底了</span>
         </div>
       </div>
-
-      <section v-else class="kp-galaxy-view">
-        <div class="kp-galaxy-bar">
-          <div class="kp-galaxy-title">
-            <span>RELATION EXPLORER</span>
-            <strong>知识星图 · 关系探索</strong>
-          </div>
-          <div class="kp-galaxy-meta">
-            <span v-if="galaxyPoolLoading">星图同步中…</span>
-            <span>{{ publishedTotal }} 个同源节点 · 点击节点查看详情与 AI 解读</span>
-          </div>
-        </div>
-
-        <div class="kp-galaxy-frame">
-          <KnowledgeGalaxy
-            v-if="showGalaxy3D"
-            :key="`${activeTab}|${galaxyItems.length}`"
-            :items="galaxyItems"
-            :query="normalizedQuery"
-            :total="publishedTotal"
-            :profile-text="knowledgeProfileText"
-            @open="openGalaxyItem"
-            @ask="askGalaxyItem"
-          />
-          <KnowledgeGalaxy2D
-            v-else
-            :key="`${activeTab}|${galaxyItems.length}`"
-            :items="galaxyItems"
-            :query="normalizedQuery"
-            :profile-text="knowledgeProfileText"
-            @open="openGalaxyItem"
-            @ask="askGalaxyItem"
-          />
-
-          <div v-if="galaxyPoolLoading" class="kp-galaxy-loading" aria-live="polite">
-            <span class="kp-galaxy-loader" aria-hidden="true"></span>
-            <span>正在同步全部知识节点…</span>
-          </div>
-        </div>
-      </section>
     </template>
 
     <p class="kp-footnote">
@@ -1911,7 +1718,7 @@ function openRelatedEntry(id: number) {
     <el-drawer
       v-model="dishDrawerVisible"
       :with-header="false"
-      :size="'min(560px, 94vw)'"
+      :size="'min(620px, 94vw)'"
       direction="rtl"
       class="dish-detail-drawer"
       modal-class="dish-drawer-overlay"
@@ -1923,8 +1730,8 @@ function openRelatedEntry(id: number) {
             <span class="dish-sheet-kicker">AI 营养拆解</span>
             <h2 class="dish-sheet-title">{{ dishCurrent.dish_name }}</h2>
             <div class="dish-sheet-tags">
-              <span class="dish-sheet-tag dish-sheet-tag--green">{{ dishCurrent.category }}</span>
-              <span class="dish-sheet-tag dish-sheet-tag--blue">数据已收录</span>
+              <span class="dish-sheet-tag dish-sheet-tag--green">{{ dishCurrent.category || '常见菜品' }}</span>
+              <span class="dish-sheet-tag dish-sheet-tag--blue">已核验 · 营养库</span>
             </div>
           </div>
           <button type="button" class="dish-sheet-close" aria-label="关闭" @click="closeDishDrawer">
@@ -1932,7 +1739,7 @@ function openRelatedEntry(id: number) {
           </button>
         </header>
 
-        <div class="dish-sheet-scroll">
+        <div ref="dishBodyRef" class="dish-sheet-scroll">
           <TraceChain
             :source="dishCurrent.source"
             source-type="菜品营养库"
@@ -1994,12 +1801,37 @@ function openRelatedEntry(id: number) {
             <span>数据来源</span>
             <strong>{{ dishCurrent.source }}</strong>
           </div>
+
+          <section v-if="dishRelated.length" class="dish-related">
+            <div class="dish-section-head">
+              <strong>相关菜品</strong>
+              <span>点击切换</span>
+            </div>
+            <div class="dish-related-list">
+              <button
+                v-for="dish in dishRelated"
+                :key="dish.slug"
+                type="button"
+                class="dish-related-item"
+                @click="openDish(dish)"
+              >
+                <span>{{ dish.dish_name }}</span>
+                <small>{{ dish.category }} · {{ formatCalories(dish.calories_per_100g) }} kcal/100g</small>
+                <em aria-hidden="true">→</em>
+              </button>
+            </div>
+          </section>
         </div>
 
         <footer class="dish-sheet-footer">
-          <button type="button" class="dish-sheet-add" @click="addDishToToday">
-            加入今日饮食记录
+          <button type="button" class="dish-sheet-ask" @click="askCurrentDish">
+            问 AI 厨师 <span aria-hidden="true">→</span>
           </button>
+          <div class="dish-sheet-actions">
+            <button type="button" @click="addDishToToday">加入今日饮食记录</button>
+            <button type="button" @click="detectIngredients">去检测配料</button>
+          </div>
+          <p>营养数值按常见做法估算，仅作饮食参考，不构成医学诊断。</p>
         </footer>
       </div>
     </el-drawer>
@@ -2185,75 +2017,7 @@ function openRelatedEntry(id: number) {
   font-size: 12px;
 }
 
-/* 轻量轨道装饰：呼应星图，但不形成第二块深色大屏 */
-.kp-orbit {
-  position: absolute;
-  top: 50%;
-  right: 230px;
-  width: 200px;
-  height: 200px;
-  transform: translateY(-50%);
-  opacity: 0.55;
-  pointer-events: none;
-}
-
-.kp-orbit-ring {
-  position: absolute;
-  border: 1px dashed rgba(39, 151, 119, 0.24);
-  border-radius: 50%;
-}
-
-.kp-orbit-ring--one {
-  inset: 30px;
-}
-
-.kp-orbit-ring--two {
-  inset: 6px;
-  border-style: solid;
-  border-color: rgba(42, 143, 174, 0.13);
-}
-
-.kp-orbit-dot {
-  position: absolute;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #3fbf9b;
-  box-shadow: 0 0 0 5px rgba(63, 191, 155, 0.1);
-}
-
-.kp-orbit-dot--one {
-  top: 40px;
-  left: 40px;
-}
-
-.kp-orbit-dot--two {
-  right: 24px;
-  bottom: 67px;
-  width: 5px;
-  height: 5px;
-  background: #5aa9c0;
-  box-shadow: 0 0 0 4px rgba(90, 169, 192, 0.1);
-}
-
-.kp-orbit-core {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  display: grid;
-  width: 38px;
-  height: 38px;
-  place-items: center;
-  transform: translate(-50%, -50%);
-  border: 1px solid rgba(35, 151, 119, 0.2);
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.72);
-  color: #1f9b79;
-  font-size: 15px;
-  box-shadow: 0 8px 24px -14px rgba(16, 108, 83, 0.5);
-}
-
-/* ===== 搜索 / 分类 / 视图控制 ===== */
+/* ===== 搜索 / 分类控制 ===== */
 .kp-controls {
   padding: 16px;
   border: 1px solid var(--kp-line);
@@ -2437,51 +2201,6 @@ function openRelatedEntry(id: number) {
 .kp-toolbar-copy span {
   color: #859c91;
   font-size: 10px;
-}
-
-.kp-view-switch {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 3px;
-  padding: 3px;
-  border-radius: 11px;
-  background: #f1f8f4;
-}
-
-.kp-view-switch button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #6b857a;
-  font-size: 10px;
-  font-weight: 650;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
-}
-
-.kp-view-switch button:hover {
-  color: #14785e;
-}
-
-.kp-view-switch button.is-active {
-  background: #ffffff;
-  color: #0d7a5f;
-  box-shadow: 0 6px 14px -11px rgba(8, 80, 60, 0.48);
-}
-
-.kp-view-switch em {
-  padding: 1px 4px;
-  border-radius: 999px;
-  background: #e7f7f0;
-  color: #3d8a72;
-  font-size: 8px;
-  font-style: normal;
 }
 
 /* ===== 提示 / 空状态 / 骨架 ===== */
@@ -2920,9 +2639,10 @@ function openRelatedEntry(id: number) {
 
 :global(.dish-detail-drawer.el-drawer) {
   overflow: hidden;
-  border-radius: 24px 0 0 24px;
-  background: #f8fbf9;
-  box-shadow: -28px 0 70px rgba(7, 28, 20, 0.28), -2px 0 0 rgba(255, 255, 255, 0.5) inset;
+  border-left: 1px solid rgba(204, 230, 218, 0.9);
+  border-radius: 26px 0 0 26px;
+  background: #f4faf7;
+  box-shadow: -30px 0 80px rgba(5, 35, 24, 0.26), -2px 0 0 rgba(255, 255, 255, 0.72) inset;
 }
 
 :global(.dish-detail-drawer .el-drawer__body) {
@@ -2937,7 +2657,9 @@ function openRelatedEntry(id: number) {
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: linear-gradient(180deg, #f4faf6 0%, #fbfcfb 34%, #ffffff 100%);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(157, 220, 194, 0.2), transparent 35%),
+    linear-gradient(180deg, #f8fdfa 0%, #f2f9f5 100%);
 }
 
 .dish-sheet-head {
@@ -3244,40 +2966,132 @@ function openRelatedEntry(id: number) {
   text-align: right;
 }
 
-.dish-sheet-footer {
-  flex: 0 0 auto;
-  padding: 14px 26px 22px;
-  border-top: 1px solid rgba(24, 74, 55, 0.08);
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 -12px 28px rgba(24, 64, 48, 0.06);
-  backdrop-filter: blur(8px);
+.dish-related {
+  margin-top: 18px;
 }
 
-.dish-sheet-add {
-  width: 100%;
-  min-height: 48px;
-  padding: 0 20px;
-  border: 0;
-  border-radius: 14px;
-  background: #0f6b52;
-  color: #ffffff;
+.dish-related-list {
+  display: grid;
+  gap: 7px;
+}
+
+.dish-related-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: center;
+  min-height: 52px;
+  padding: 9px 12px;
+  border: 1px solid #dcece4;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.74);
+  color: inherit;
   font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 750;
-  letter-spacing: 0.01em;
+  text-align: left;
   cursor: pointer;
-  box-shadow: 0 10px 24px rgba(15, 107, 82, 0.28);
-  transition: background 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
 }
 
-.dish-sheet-add:hover {
-  background: #0b5a45;
-  box-shadow: 0 13px 28px rgba(15, 107, 82, 0.34);
+.dish-related-item:hover {
+  border-color: #b9dccb;
+  background: #ffffff;
   transform: translateY(-1px);
 }
 
-.dish-sheet-add:active {
-  transform: translateY(0);
+.dish-related-item span {
+  overflow: hidden;
+  color: #2a5c47;
+  font-size: 12px;
+  font-weight: 760;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dish-related-item small {
+  grid-column: 1;
+  overflow: hidden;
+  color: #8aa497;
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dish-related-item em {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  color: #7eaa96;
+  font-size: 12px;
+  font-style: normal;
+}
+
+.dish-sheet-footer {
+  flex: 0 0 auto;
+  padding: 12px 24px 11px;
+  border-top: 1px solid rgba(205, 231, 219, 0.9);
+  background: rgba(249, 253, 251, 0.95);
+  box-shadow: 0 -12px 28px -28px rgba(8, 54, 38, 0.5);
+  backdrop-filter: blur(12px);
+}
+
+.dish-sheet-ask {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 45px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #12856a, #0d6b54);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 760;
+  cursor: pointer;
+  box-shadow: 0 10px 22px -12px rgba(9, 88, 66, 0.75);
+  transition: background 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.dish-sheet-ask:hover {
+  background: linear-gradient(135deg, #0f775f, #0a5d49);
+  box-shadow: 0 13px 26px -12px rgba(9, 88, 66, 0.85);
+  transform: translateY(-1px);
+}
+
+.dish-sheet-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.dish-sheet-actions button {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid #d4e8dd;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.78);
+  color: #356b55;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.dish-sheet-actions button:hover {
+  border-color: #a9d2bf;
+  background: #ffffff;
+  color: #145c43;
+}
+
+.dish-sheet-footer > p {
+  margin: 7px 0 0;
+  color: #9aafa4;
+  font-size: 8px;
+  line-height: 1.5;
+  text-align: center;
 }
 
 
@@ -3382,115 +3196,7 @@ function openRelatedEntry(id: number) {
   line-height: 1.6;
 }
 
-/* ===== 星图独立探索舱：深色只存在这一块 ===== */
-.kp-galaxy-view {
-  margin-top: 24px;
-}
-
-.kp-galaxy-bar {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 10px;
-  padding: 0 4px;
-}
-
-.kp-galaxy-title span {
-  display: block;
-  color: #59a18a;
-  font-size: 8px;
-  font-weight: 750;
-  letter-spacing: 0.12em;
-}
-
-.kp-galaxy-title strong {
-  display: block;
-  margin-top: 2px;
-  color: #1e4738;
-  font-size: 17px;
-  font-weight: 750;
-  letter-spacing: -0.2px;
-}
-
-.kp-galaxy-meta {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: #829a8f;
-  font-size: 9px;
-}
-
-.kp-galaxy-meta span + span {
-  padding-left: 9px;
-  border-left: 1px solid #dcece5;
-}
-
-.kp-galaxy-frame {
-  position: relative;
-  padding: 8px;
-  border: 1px solid #dceee7;
-  border-radius: 26px;
-  background: linear-gradient(140deg, #f1fbf7 0%, #edf7fb 100%);
-  box-shadow: 0 24px 50px -38px rgba(8, 70, 55, 0.5);
-}
-
-.kp-galaxy-loading {
-  position: absolute;
-  z-index: 12;
-  inset: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  border-radius: 20px;
-  background: rgba(6, 25, 30, 0.72);
-  color: #b9e9da;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  backdrop-filter: blur(7px);
-}
-
-.kp-galaxy-loader {
-  width: 13px;
-  height: 13px;
-  border: 1.5px solid rgba(185, 233, 218, 0.25);
-  border-top-color: #72e0bd;
-  border-radius: 50%;
-  animation: kp-galaxy-spin 0.8s linear infinite;
-}
-
-@keyframes kp-galaxy-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.kp-galaxy-frame :deep(.kg-shell) {
-  overflow: hidden;
-  border: 0 !important;
-  border-radius: 20px !important;
-  box-shadow: none !important;
-}
-
-.kp-galaxy-frame :deep(.kg-stage) {
-  height: min(66vh, 660px);
-  min-height: 470px;
-}
-
-.kp-galaxy-frame :deep(.kg2d-shell) {
-  overflow: hidden;
-  border-radius: 20px !important;
-}
-
-/* ===== 响应式：桌面 4 列，中屏 3 列，平板 2 列，手机 1 列 ===== */
-@media (max-width: 1366px) {
-  /* 中等宽度下让轨道装饰让位给标题与总数卡，避免压字。 */
-  .kp-orbit {
-    display: none;
-  }
-}
-
+/* ===== 响应式：桌面 4 列，平板 2 列，手机 1 列 ===== */
 @media (max-width: 1280px) {
   .kp-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3522,11 +3228,6 @@ function openRelatedEntry(id: number) {
     min-width: 0;
   }
 
-  .kp-orbit {
-    right: 18px;
-    opacity: 0.38;
-  }
-
   .kp-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -3549,10 +3250,6 @@ function openRelatedEntry(id: number) {
 
   .kp-subtitle {
     font-size: 12px;
-  }
-
-  .kp-orbit {
-    display: none;
   }
 
   .kp-total-card {
@@ -3604,15 +3301,6 @@ function openRelatedEntry(id: number) {
     gap: 9px;
   }
 
-  .kp-view-switch {
-    width: 100%;
-  }
-
-  .kp-view-switch button {
-    flex: 1;
-    justify-content: center;
-  }
-
   .kp-section-head {
     align-items: flex-start;
   }
@@ -3636,22 +3324,6 @@ function openRelatedEntry(id: number) {
     gap: 4px;
   }
 
-  .kp-galaxy-bar {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .kp-galaxy-frame {
-    padding: 5px;
-    border-radius: 20px;
-  }
-
-  .kp-galaxy-frame :deep(.kg-stage) {
-    height: 430px;
-    min-height: 390px;
-  }
-
   .kp-footnote {
     padding: 0 8px;
     font-size: 8px;
@@ -3659,8 +3331,8 @@ function openRelatedEntry(id: number) {
 }
 
 /* ==========================================================================
-   2026 国赛最终版：精选总览 / 高级知识卡片 / 明确双视图
-   说明：旧样式保留在文件上半部分以兼容抽屉与星图，这里做最终视觉覆盖。
+   2026 国赛最终版：精选总览 / 高级知识卡片 / 统一右侧详情抽屉
+   说明：旧样式保留在文件上半部分以兼容抽屉，这里做最终视觉覆盖。
    ========================================================================== */
 
 .knowledge-page {
@@ -3779,56 +3451,6 @@ function openRelatedEntry(id: number) {
   line-height: 1.55;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* 视图切换：右上角，二选一 */
-.kp-view-switch {
-  flex: 0 0 auto;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid #e0ede6;
-  border-radius: 12px;
-  background: rgba(237, 247, 241, 0.88);
-  box-shadow: 0 8px 18px -16px rgba(8, 80, 60, 0.4);
-}
-
-.kp-view-switch button {
-  gap: 5px;
-  height: 31px;
-  padding: 0 11px;
-  border-radius: 9px;
-  color: #628176;
-  font-size: 10.5px;
-  font-weight: 700;
-}
-
-.kp-view-switch button.is-active {
-  background: #1f6d56;
-  color: #ffffff;
-  box-shadow: 0 9px 18px -13px rgba(9, 76, 56, 0.8);
-}
-
-.kp-view-switch button.is-active:hover {
-  color: #ffffff;
-}
-
-.kp-switch-ico {
-  font-size: 11px;
-  line-height: 1;
-  opacity: 0.9;
-}
-
-.kp-view-switch em {
-  padding: 1px 5px;
-  background: rgba(23, 155, 120, 0.12);
-  color: #3d8a72;
-  font-size: 8.5px;
-  font-weight: 750;
-}
-
-.kp-view-switch button.is-active em {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
 }
 
 /* 搜索 / RAG / 计数 */
@@ -4597,23 +4219,10 @@ function openRelatedEntry(id: number) {
   animation: kp-shimmer 1.4s ease-in-out infinite;
 }
 
-/* ===== 星图视图：独立关系探索，不与卡片上下堆叠 ===== */
-.kp-galaxy-view {
-  margin-top: 4px;
-}
-
-.kp-galaxy-bar {
-  border-radius: 18px 18px 0 0;
-}
-
-.kp-galaxy-frame {
-  border-radius: 0 0 22px 22px;
-}
-
 /* ===== 响应式 ===== */
-@media (max-width: 1180px) {
+@media (max-width: 1023px) {
   .kp-collection-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
   }
 
@@ -4647,10 +4256,6 @@ function openRelatedEntry(id: number) {
     white-space: normal;
   }
 
-  .kp-view-switch {
-    order: 0;
-  }
-
   .kp-hub-search-row {
     padding: 0 15px 8px;
   }
@@ -4662,13 +4267,6 @@ function openRelatedEntry(id: number) {
     padding: 0 15px 10px;
   }
 
-  .kp-count-rule {
-    display: none;
-  }
-
-  .kp-count-note {
-    margin-left: auto;
-  }
 }
 
 @media (max-width: 620px) {
@@ -4713,18 +4311,6 @@ function openRelatedEntry(id: number) {
     display: none;
   }
 
-  .kp-view-switch {
-    display: grid;
-    width: 100%;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .kp-view-switch button {
-    justify-content: center;
-    height: 30px;
-    font-size: 10px;
-  }
-
   .kp-hub-search-row {
     flex-wrap: wrap;
     gap: 6px;
@@ -4747,10 +4333,6 @@ function openRelatedEntry(id: number) {
   }
 
   .kp-rag-pill small {
-    display: none;
-  }
-
-  .kp-count-note {
     display: none;
   }
 
@@ -4858,17 +4440,6 @@ function openRelatedEntry(id: number) {
     height: 286px;
   }
 
-  .kp-galaxy-bar {
-    padding: 12px 13px;
-  }
-
-  .kp-galaxy-title strong {
-    font-size: 14px;
-  }
-
-  .kp-galaxy-meta {
-    font-size: 9px;
-  }
 }
 
 </style>
