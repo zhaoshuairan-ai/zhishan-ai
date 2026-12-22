@@ -37,7 +37,6 @@ let observer: ResizeObserver | null = null
 const safeTarget = computed(() => Math.max(1, Math.round(Number(props.target) || 1700)))
 const calories = computed(() => Math.round(Number(props.totals?.calories || 0)))
 const caloriePercent = computed(() => Math.round((calories.value / safeTarget.value) * 100))
-const remainingCalories = computed(() => Math.round(safeTarget.value - calories.value))
 const hasData = computed(() => props.entries.length > 0 && calories.value > 0)
 
 const structure = computed(() => {
@@ -147,13 +146,47 @@ const mealCards = computed(() =>
   }),
 )
 
-const snackCalories = computed(() => {
+const snackEntries = computed(() => {
   const mealCategories = MEALS.map((meal) => meal.match)
-  return Math.round(
-    props.entries
-      .filter((entry) => !mealCategories.some((key) => String(entry.category || '').includes(key)))
-      .reduce((sum, entry) => sum + Number(entry.calories || 0), 0),
+  return props.entries.filter(
+    (entry) => !mealCategories.some((key) => String(entry.category || '').includes(key)),
   )
+})
+
+const snackCalories = computed(() =>
+  Math.round(snackEntries.value.reduce((sum, entry) => sum + Number(entry.calories || 0), 0)),
+)
+
+const snackDishes = computed(() =>
+  [...new Set(snackEntries.value.map((entry) => String(entry.dish_name || '').trim()).filter(Boolean))],
+)
+
+const snackExamples = computed(() => {
+  const names = [...new Set(snackEntries.value.flatMap((entry) => mainIngredientsOf(entry)))]
+  if (!names.length) return '蓝莓 / 酸奶 / 坚果'
+  const produce = names.find((name) => PRODUCE_PATTERN.test(name))
+  const ordered = [produce, ...names.filter((name) => name !== produce)].filter(
+    (name): name is string => Boolean(name),
+  )
+  if (!ordered.some((name) => /坚果|核桃|杏仁|腰果/.test(name))) ordered.push('坚果')
+  return ordered.slice(0, 3).join(' / ')
+})
+
+const mealsCalories = computed(() =>
+  mealCards.value.reduce((sum, meal) => sum + Number(meal.calories || 0), 0),
+)
+
+const progressWord = computed(() => {
+  if (caloriePercent.value > 110) return '已超目标'
+  if (caloriePercent.value >= 80) return '达标'
+  return '进行中'
+})
+
+const balanceLabel = computed(() => {
+  if (!hasData.value) return '等待今日记录'
+  const onTarget = macroBars.value.filter((macro) => macro.percent >= 70 && macro.percent <= 115).length
+  const producePercent = structure.value.find((segment) => segment.key === 'produce')?.percent || 0
+  return onTarget >= 2 && producePercent >= 25 ? '结构均衡良好' : '结构可再优化'
 })
 
 const ringOption = computed<EChartsOption>(() => {
@@ -174,7 +207,7 @@ const ringOption = computed<EChartsOption>(() => {
       extraCssText: 'border-radius:12px;box-shadow:0 12px 28px rgba(10,108,78,.14);backdrop-filter:blur(12px);',
       formatter: (params: unknown) => {
         const item = params as { name?: string; value?: number; percent?: number }
-        return `<b>${item.name || '营养素'}</b><br/>${formatGrams(Number(item.value || 0))}g · 占今日结构 ${Math.round(Number(item.percent || 0))}%`
+        return `<b>${item.name || '营养素'}</b><br/>${formatGrams(Number(item.value || 0))}g · 质量占比 ${Math.round(Number(item.percent || 0))}%`
       },
     },
     series: [
@@ -429,21 +462,26 @@ onBeforeUnmount(() => {
             <div ref="chartEl" class="ring-chart" role="img" aria-label="今日碳水、蛋白质、脂肪、蔬果占比环形图" />
             <div class="ring-center" :class="{ 'is-empty': !hasData }">
               <template v-if="hasData">
-                <span class="ring-center-label">今日已摄入</span>
-                <strong>{{ calories }}<em>kcal</em></strong>
-                <p>目标 {{ safeTarget }} kcal（<b>{{ caloriePercent }}%</b>）</p>
-                <small>{{ remainingCalories >= 0 ? `还可摄入 ${remainingCalories} kcal` : `已超出 ${Math.abs(remainingCalories)} kcal` }}</small>
+                <span class="ring-center-label">目标完成率</span>
+                <strong>{{ caloriePercent }}<em>%</em></strong>
+                <p><b>{{ progressWord }}</b> · {{ balanceLabel }}</p>
+                <small>外圈热量进度 · 内圈质量占比</small>
               </template>
               <template v-else>
                 <span class="ring-center-label">今日还没有饮食记录</span>
-                <strong class="ring-empty-number">0<em>kcal</em></strong>
-                <p>目标 {{ safeTarget }} kcal</p>
+                <strong class="ring-empty-number">0<em>%</em></strong>
+                <p>等待生成今日食谱</p>
               </template>
             </div>
           </div>
         </div>
 
-        <div class="structure-legend" role="list" aria-label="膳食结构图例">
+        <div class="metric-head">
+          <span>膳食结构</span>
+          <em>质量占比</em>
+        </div>
+
+        <div class="structure-legend" role="list" aria-label="膳食结构质量占比图例">
           <button
             v-for="(segment, index) in structure"
             :key="segment.key"
@@ -463,7 +501,12 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="macro-progress" aria-label="营养素目标进度">
+        <div class="metric-head metric-head--progress">
+          <span>营养素进度</span>
+          <em>今日目标完成率</em>
+        </div>
+
+        <div class="macro-progress" aria-label="营养素今日目标完成率">
           <div v-for="macro in macroBars" :key="macro.key" class="macro-row">
             <div class="macro-row-head">
               <span class="macro-name"><i :style="{ background: macro.color }" />{{ macro.label }}</span>
@@ -484,13 +527,16 @@ onBeforeUnmount(() => {
           <button type="button" @click="emit('apply')">生成今日食谱</button>
         </div>
 
-        <p class="board-footnote">按可食部重量估算，蔬果含水果、蔬菜与菌菇 · 目标随健康画像联动</p>
+        <p class="board-footnote">质量占比按可食部克数估算，蔬果含水果、蔬菜与菌菇 · 完成率随健康画像目标联动</p>
       </section>
 
-      <section class="meal-panel" aria-label="今日三餐">
+      <section class="meal-panel" aria-label="今日三餐与加餐">
         <div class="meal-panel-head">
           <span>今日三餐</span>
-          <small v-if="snackCalories > 0">另含加餐 {{ snackCalories }} kcal</small>
+          <small v-if="snackCalories > 0">
+            合计 {{ mealsCalories }} + 加餐 {{ snackCalories }} = <b>{{ calories }}</b> kcal
+          </small>
+          <small v-else-if="hasData">三餐合计 {{ mealsCalories }} kcal · 点击卡片查看规划</small>
           <small v-else>点击卡片查看食谱规划</small>
         </div>
 
@@ -543,6 +589,17 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </article>
+
+        <aside v-if="snackCalories > 0" class="snack-card" aria-label="今日加餐">
+          <span class="snack-icon" aria-hidden="true">🍓</span>
+          <div class="snack-copy">
+            <strong>加餐 · {{ snackCalories }} kcal</strong>
+            <small :title="snackDishes.length ? snackDishes.join(' / ') : snackExamples">
+              示例：{{ snackExamples }}<template v-if="snackDishes.length"> · {{ snackDishes.join(' / ') }}</template>
+            </small>
+          </div>
+          <span class="snack-counted">已计入 {{ calories }} kcal</span>
+        </aside>
       </section>
     </div>
   </article>
@@ -554,35 +611,25 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  height: 100%;
+  height: auto;
   padding: 20px;
   border-radius: 20px;
-  overflow: hidden;
+  scroll-margin-top: 92px;
   background:
     radial-gradient(circle at 8% 0%, rgba(112, 220, 176, 0.14), transparent 34%),
+    radial-gradient(circle at 100% 100%, rgba(241, 188, 101, 0.1), transparent 38%),
     linear-gradient(145deg, rgba(255, 255, 255, 0.95), rgba(240, 253, 247, 0.88));
-}
-
-.meal-board::after {
-  content: '';
-  position: absolute;
-  right: -70px;
-  bottom: -90px;
-  width: 220px;
-  height: 220px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(241, 188, 101, 0.12), transparent 68%);
-  pointer-events: none;
 }
 
 .meal-board-head {
   position: relative;
   z-index: 1;
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .meal-board-title {
@@ -736,10 +783,10 @@ onBeforeUnmount(() => {
 }
 
 .ring-center-label {
-  color: #7b968a;
-  font-size: 9.5px;
-  font-weight: 650;
-  letter-spacing: 0.03em;
+  color: #6f8c7e;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 .ring-center strong {
@@ -761,21 +808,40 @@ onBeforeUnmount(() => {
 }
 
 .ring-center p {
-  margin: 0;
-  color: #54796a;
-  font-size: 10.5px;
-  font-weight: 600;
+  margin: 1px 0 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border: 1px solid rgba(15, 169, 122, 0.13);
+  border-radius: 999px;
+  background: rgba(238, 252, 245, 0.82);
+  color: #52796a;
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .ring-center p b {
-  color: #0c956e;
-  font-size: 12px;
+  color: #0b8f68;
+  font-size: 10px;
 }
 
 .ring-center small {
-  margin-top: 1px;
-  color: #94aa9f;
+  margin-top: 2px;
+  color: #879d92;
   font-size: 9px;
+  line-height: 1.3;
+}
+
+.ring-center.is-empty p {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #7f998c;
+  white-space: normal;
 }
 
 .ring-center.is-empty .ring-center-label {
@@ -789,11 +855,43 @@ onBeforeUnmount(() => {
   color: #9ab2a7 !important;
 }
 
+.metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 0 2px;
+}
+
+.metric-head span {
+  color: #3f6655;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+}
+
+.metric-head em {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(231, 245, 238, 0.9);
+  color: #46745f;
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.metric-head--progress {
+  margin-top: 9px;
+}
+
 .structure-legend {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px;
-  margin-top: 8px;
+  margin-top: 5px;
 }
 
 .legend-item {
@@ -827,7 +925,7 @@ onBeforeUnmount(() => {
 
 .legend-item span {
   overflow: hidden;
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -835,27 +933,27 @@ onBeforeUnmount(() => {
 
 .legend-item b {
   color: #2d5746;
-  font-size: 10px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
 .legend-item em {
   grid-column: 2 / 4;
   margin-top: -3px;
-  color: #96aa9f;
-  font-size: 8.5px;
+  color: #7f998c;
+  font-size: 9px;
   font-style: normal;
   text-align: right;
 }
 
 .macro-progress {
   display: grid;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 10px 11px;
+  gap: 7px;
+  margin-top: 5px;
+  padding: 9px 11px;
   border: 1px solid rgba(15, 169, 122, 0.1);
   border-radius: 13px;
-  background: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.58);
 }
 
 .macro-row {
@@ -975,8 +1073,9 @@ onBeforeUnmount(() => {
 .meal-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
+  min-height: 0;
 }
 
 .meal-panel-head {
@@ -984,7 +1083,9 @@ onBeforeUnmount(() => {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+  min-height: 16px;
   padding: 0 2px;
+  flex: 0 0 auto;
 }
 
 .meal-panel-head span {
@@ -992,18 +1093,30 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .meal-panel-head small {
-  color: #91a79b;
+  color: #748f82;
   font-size: 8.5px;
+  line-height: 1.35;
+  text-align: right;
+}
+
+.meal-panel-head small b {
+  color: #0d8b67;
+  font-size: 9.5px;
 }
 
 .meal-card {
   position: relative;
-  display: grid;
-  gap: 6px;
-  padding: 9px 11px;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  min-height: 104px;
+  padding: 9px 11px 10px;
   border: 1px solid rgba(15, 169, 122, 0.12);
   border-radius: 14px;
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.92), rgba(246, 255, 250, 0.78));
@@ -1110,6 +1223,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
+  margin-top: auto;
+  padding-top: 2px;
 }
 
 .meal-tags {
@@ -1176,6 +1291,61 @@ onBeforeUnmount(() => {
 .meal-kitchen:hover {
   border-color: rgba(15, 169, 122, 0.35);
   background: #fff;
+}
+
+.snack-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px dashed rgba(196, 143, 58, 0.32);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(255, 250, 238, 0.92), rgba(255, 255, 255, 0.8));
+}
+
+.snack-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  border-radius: 8px;
+  background: #fff4de;
+  font-size: 13px;
+}
+
+.snack-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.snack-copy strong {
+  color: #6f5427;
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.snack-copy small {
+  overflow: hidden;
+  color: #8d7b5f;
+  font-size: 8.5px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snack-counted {
+  margin-left: auto;
+  color: #a07c43;
+  font-size: 8px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-align: right;
+  white-space: nowrap;
 }
 
 @media (max-width: 1180px) {
@@ -1248,7 +1418,7 @@ onBeforeUnmount(() => {
   }
 
   .meal-card {
-    min-height: 84px;
+    min-height: 112px;
     padding: 10px 12px;
   }
 
