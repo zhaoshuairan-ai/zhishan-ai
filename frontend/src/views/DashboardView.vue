@@ -1,13 +1,12 @@
 <script setup lang="ts">
 
-import { computed, defineAsyncComponent, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onMounted, ref, watch } from 'vue'
 
 import { useRouter } from 'vue-router'
 
 import { ElMessage } from 'element-plus'
 
 import { familyApi, pantryApi, systemApi } from '@/api'
-import { useBreakpoint } from '@/composables/useBreakpoint'
 import type { HealthProfile } from '@/api/types'
 
 import type {
@@ -29,7 +28,7 @@ import ChartCard from '@/components/ChartCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 import WeatherWidget from '@/components/WeatherWidget.vue'
-const DigitalTwinPlate = defineAsyncComponent(() => import('@/components/DigitalTwinPlate.vue'))
+import DailyMealBoard from '@/components/DailyMealBoard.vue'
 
 import { seedDemoDietLog, useDietLog } from '@/composables/useDietLog'
 
@@ -38,6 +37,8 @@ import { formatRelative } from '@/utils/format'
 import type { EChartsOption } from '@/utils/echarts'
 
 import { baseTextStyle } from '@/utils/echarts'
+
+import { calorieTargetForProfile } from '@/utils/nutritionTarget'
 
 const router = useRouter()
 
@@ -63,15 +64,10 @@ const weatherStore = useWeatherStore()
 // 只读全局天气 store，切换城市后首页提示与天气胶囊同时更新。
 const weather = computed<SystemWeather>(() => weatherStore.current)
 
-const { width } = useBreakpoint()
-const showTwin3D = computed(() => width.value >= 768)
 const healthProfile = ref<HealthProfile | null>(null)
 
 seedDemoDietLog()
 const { totals: dietTotals, replaceToday, entries: dietEntries } = useDietLog()
-const todayLunch = computed(
-  () => dietEntries.value.find((entry) => entry.category.includes('午')) || dietEntries.value[1] || null,
-)
 const morningPlanning = ref(false)
 
 watch(
@@ -108,7 +104,7 @@ const healthyCount = computed(() => healthDistribution.value[0].value)
 const generalCount = computed(() => healthDistribution.value[1].value)
 const riskCount = computed(() => healthDistribution.value[2].value)
 
-const calorieTarget = 1700
+const calorieTarget = computed(() => calorieTargetForProfile(healthProfile.value))
 
 
 
@@ -128,7 +124,7 @@ const attentionCount = computed(() => (totals.value?.suspected || 0) + (totals.v
 
 const todayCalories = computed(() => Math.round(dietTotals.value.calories || 0))
 
-const remainingCalories = computed(() => Math.max(0, calorieTarget - todayCalories.value))
+const remainingCalories = computed(() => Math.max(0, calorieTarget.value - todayCalories.value))
 
 const expiringCount = computed(() => pantryReminder.value?.counts.expiring || 0)
 
@@ -216,7 +212,7 @@ const morningHeadline = computed(() => {
   return '今天状态稳定，按健康画像均衡安排三餐'
 })
 
-async function goMealPlan() {
+async function goMealPlan(navigate = true) {
   if (morningPlanning.value) return
   morningPlanning.value = true
   try {
@@ -245,6 +241,10 @@ async function goMealPlan() {
           protein_g: Number(meal.nutrition?.protein_g || 0),
           fat_g: Number(meal.nutrition?.fat_g || 0),
           carbs_g: Number(meal.nutrition?.carbs_g || 0),
+          main_ingredients: (meal.main_ingredients?.length ? meal.main_ingredients : meal.ingredients || [])
+            .map((item) => item.name)
+            .filter(Boolean)
+            .slice(0, 4),
         })),
       )
       const lunch = meals.find((meal) => String(meal.meal_type || '').includes('午')) || meals[0]
@@ -261,16 +261,37 @@ async function goMealPlan() {
           /* 记录同步失败不阻断配餐，三餐与热量已经写入本地 */
         }
       }
-      ElMessage.success(`已按晨报生成 ${meals.length} 餐，今日热量、购物清单与最近记录已同步`)
+      ElMessage.success(
+        navigate
+          ? `已按晨报生成 ${meals.length} 餐，今日热量、购物清单与最近记录已同步`
+          : `已按晨报同步 ${meals.length} 餐，环形结构与三餐卡片已更新`,
+      )
     } else {
-      ElMessage.info('晨报菜单已生成，请到食谱规划查看')
+      ElMessage.info(navigate ? '晨报菜单已生成，请到食谱规划查看' : '晨报菜单已生成，可继续在三餐卡片中查看')
     }
   } catch {
-    ElMessage.info('已打开食谱规划，可继续按晨报生成三餐')
+    ElMessage.info(
+      navigate
+        ? '已打开食谱规划，可继续按晨报生成三餐'
+        : '暂时未能自动生成，可点击三餐卡片进入食谱规划',
+    )
   } finally {
     morningPlanning.value = false
-    router.push({ name: 'pantry', query: { tab: 'plan' } })
+    // 看板内的一键配餐留在仪表盘并即时联动；AI 晨报按钮仍保持原来的“生成后去规划页”路径。
+    if (navigate) router.push({ name: 'pantry', query: { tab: 'plan' } })
   }
+}
+
+function goRecipePlan(): void {
+  void router.push({ name: 'pantry', query: { tab: 'plan' } })
+}
+
+function goKitchen(): void {
+  void router.push({ name: 'pantry' })
+}
+
+function goHealthProfile(): void {
+  void router.push({ name: 'health-profile' })
 }
 
 function recordEmoji(record: RecordSummary) {
@@ -588,8 +609,33 @@ function openRecord(record: RecordSummary) {
 
 
 
-onMounted(load)
-onActivated(load)
+function resetDashboardScroll(): void {
+  const active = document.activeElement
+  if (active instanceof HTMLElement) active.blur()
+  const main = document.querySelector('.app-main')
+  if (main instanceof HTMLElement) main.scrollTop = 0
+  document.documentElement.scrollTop = 0
+  document.body.scrollTop = 0
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior })
+}
+
+function scheduleDashboardTop(): void {
+  // keep-alive 返回首页时路线滚动恢复不一定触发，这里主动把问候区和天气卡带回视野。
+  void nextTick(() => {
+    resetDashboardScroll()
+    window.requestAnimationFrame(() => resetDashboardScroll())
+  })
+  window.setTimeout(resetDashboardScroll, 120)
+}
+
+onMounted(() => {
+  void load()
+  scheduleDashboardTop()
+})
+onActivated(() => {
+  void load()
+  scheduleDashboardTop()
+})
 
 
 
@@ -671,7 +717,7 @@ async function goAnalyze() {
             <span>📷</span>
             开始检测
           </button>
-          <button type="button" class="home-action home-action--soft" @click="goMealPlan">
+          <button type="button" class="home-action home-action--soft" @click="goMealPlan()">
             <span>🥗</span>
             去配餐
           </button>
@@ -798,29 +844,19 @@ async function goAnalyze() {
 
 
 
-    <!-- 3D 数字孪生餐盘 + 今日 AI 晨报 -->
+    <!-- 今日膳食结构看板 + 今日 AI 晨报 -->
     <section class="twin-morning-grid section">
-      <article class="card twin-card">
-        <div class="card-title">
-          <h3>3D 智膳数字孪生餐盘</h3>
-          <span class="hint">拖动旋转 · 悬停查看营养 · 支持全屏</span>
-        </div>
-        <DigitalTwinPlate
-          v-if="showTwin3D"
-          :calories="todayLunch?.calories ?? 454"
-          :protein="todayLunch?.protein_g ?? 41"
-        />
-        <div v-else class="twin-mobile-fallback">
-          <div class="twin-mobile-plate">
-            <span style="background:#f2d99f">糙米饭<small>216 kcal</small></span>
-            <span style="background:#e8a47f">鸡胸肉<small>165 kcal</small></span>
-            <span style="background:#4fb981">西兰花<small>55 kcal</small></span>
-            <span style="background:#ef7d70">番茄<small>18 kcal</small></span>
-          </div>
-          <p>移动端已自动降级为 2D 餐盘视图 · 午餐 {{ Math.round(todayLunch?.calories ?? 454) }} kcal</p>
-        </div>
-        <p class="twin-footnote">低多边形 + 薄荷玻璃拟态 · 悬停查看单品热量 · 支持全屏</p>
-      </article>
+      <DailyMealBoard
+        :entries="dietEntries"
+        :totals="dietTotals"
+        :profile="healthProfile"
+        :target="calorieTarget"
+        :planning="morningPlanning"
+        @apply="goMealPlan(false)"
+        @open-plan="goRecipePlan"
+        @open-kitchen="goKitchen"
+        @open-profile="goHealthProfile"
+      />
 
       <article class="card morning-card">
         <div class="card-title">
@@ -844,12 +880,12 @@ async function goAnalyze() {
         </div>
         <p class="morning-advice">{{ weatherAdvice }}</p>
         <div class="morning-actions">
-          <el-button type="primary" round :loading="morningPlanning" @click="goMealPlan">
+          <el-button type="primary" round :loading="morningPlanning" @click="goMealPlan()">
             {{ morningPlanning ? '正在按晨报配餐…' : '一键按晨报配餐' }}
           </el-button>
           <el-button text @click="goAnalyze">去检测</el-button>
         </div>
-        <button type="button" class="agent-pipeline" @click="goMealPlan">
+        <button type="button" class="agent-pipeline" @click="goMealPlan()">
           <span class="agent-pipeline-label">Multi-Agent 协作流水线</span>
           <span class="agent-pipeline-flow">
             <b>识别 Agent</b><i>→</i><b>营养 Agent</b><i>→</i><b>配餐 Agent</b><i>→</i><b>审核 Agent</b>
@@ -2562,90 +2598,25 @@ async function goAnalyze() {
 
 
 
-/* ===== 3D 数字孪生餐盘 + 今日 AI 晨报 ===== */
+/* ===== 今日膳食结构看板 + 今日 AI 晨报 ===== */
 .twin-morning-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   gap: 16px;
+  align-items: stretch;
 }
 
-.twin-card,
+.twin-morning-grid > .card {
+  margin-top: 0 !important;
+}
+
 .morning-card {
   padding: 20px;
   border-radius: 20px;
 }
 
-.twin-card .card-title,
 .morning-card .card-title {
   margin-bottom: 12px;
-}
-
-.twin-footnote {
-  margin: 9px 0 0;
-  color: #6c8f80;
-  font-size: 11px;
-}
-
-.twin-mobile-fallback {
-  min-height: 310px;
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 12px;
-  padding: 18px 10px;
-  border-radius: 20px;
-  background: linear-gradient(145deg, #f8fffc, #e8fbf2);
-  border: 1px solid rgba(15, 169, 122, 0.14);
-}
-
-.twin-mobile-fallback p {
-  color: #6c8f80;
-  font-size: 12px;
-}
-
-.twin-mobile-plate {
-  width: 220px;
-  height: 220px;
-  border-radius: 50%;
-  background: radial-gradient(circle, #fff 0 56%, #dff5e9 57% 64%, #fff 65%);
-  border: 8px solid #f7fffc;
-  box-shadow: 0 14px 30px rgba(10, 108, 78, 0.12);
-  display: flex;
-  flex-wrap: wrap;
-  align-content: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 28px;
-}
-
-.twin-mobile-plate span {
-  width: 76px;
-  height: 64px;
-  border-radius: 46% 54% 52% 48% / 56% 44% 56% 44%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: #234b3c;
-  font-size: 12px;
-  font-weight: 750;
-  box-shadow: inset 0 -6px 12px rgba(73, 99, 82, 0.08);
-}
-
-.twin-mobile-plate span:nth-child(2) {
-  width: 92px;
-  height: 60px;
-  margin-top: 8px;
-}
-
-.twin-mobile-plate span:nth-child(3) {
-  width: 72px;
-  height: 58px;
-}
-
-.twin-mobile-plate small {
-  font-size: 9px;
-  font-weight: 500;
 }
 
 .morning-headline {
@@ -2788,24 +2759,12 @@ async function goAnalyze() {
 }
 
 @media (max-width: 560px) {
-  .twin-card,
   .morning-card {
     padding: 16px;
   }
 
   .morning-lights {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .twin-mobile-plate {
-    width: 190px;
-    height: 190px;
-    padding: 22px;
-  }
-
-  .twin-mobile-plate span {
-    width: 64px;
-    height: 56px;
   }
 }
 

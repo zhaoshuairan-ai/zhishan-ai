@@ -14,6 +14,8 @@ export interface DietLogEntry {
   protein_g: number
   fat_g: number
   carbs_g: number
+  /** 由食谱方案带入的主食材，旧记录没有该字段时由看板按菜名推断。 */
+  main_ingredients?: string[]
   created_at: string
   day: string
 }
@@ -72,6 +74,7 @@ const DEMO_MEALS: Array<Omit<DietLogEntry, 'id' | 'day' | 'created_at' | 'slug'>
     protein_g: 18,
     fat_g: 11,
     carbs_g: 52,
+    main_ingredients: ['蓝莓', '燕麦', '无糖酸奶'],
     hour: 8,
     minute: 15,
   },
@@ -83,6 +86,7 @@ const DEMO_MEALS: Array<Omit<DietLogEntry, 'id' | 'day' | 'created_at' | 'slug'>
     protein_g: 41,
     fat_g: 13,
     carbs_g: 46,
+    main_ingredients: ['鸡胸肉', '糙米', '西兰花'],
     hour: 11,
     minute: 45,
   },
@@ -94,6 +98,7 @@ const DEMO_MEALS: Array<Omit<DietLogEntry, 'id' | 'day' | 'created_at' | 'slug'>
     protein_g: 26,
     fat_g: 14,
     carbs_g: 62,
+    main_ingredients: ['番茄', '北豆腐', '杂粮饭'],
     hour: 18,
     minute: 20,
   },
@@ -105,6 +110,7 @@ const DEMO_MEALS: Array<Omit<DietLogEntry, 'id' | 'day' | 'created_at' | 'slug'>
     protein_g: 8,
     fat_g: 4,
     carbs_g: 22,
+    main_ingredients: ['无糖酸奶', '蓝莓'],
     hour: 15,
     minute: 30,
   },
@@ -134,6 +140,7 @@ export function seedDemoDietLog(): boolean {
     protein_g: meal.protein_g,
     fat_g: meal.fat_g,
     carbs_g: meal.carbs_g,
+    main_ingredients: meal.main_ingredients,
     created_at: atToday(meal.hour, meal.minute),
     day: todayKey(),
   }))
@@ -213,6 +220,7 @@ export function useDietLog() {
       carbs_g: number
       weight_g?: number
       category?: string
+      main_ingredients?: string[]
     }>,
   ) {
     entries.value = meals.map((meal, index) => ({
@@ -225,6 +233,7 @@ export function useDietLog() {
       protein_g: Math.round(Number(meal.protein_g) * 10) / 10,
       fat_g: Math.round(Number(meal.fat_g) * 10) / 10,
       carbs_g: Math.round(Number(meal.carbs_g) * 10) / 10,
+      main_ingredients: (meal.main_ingredients || []).map((item) => String(item).trim()).filter(Boolean).slice(0, 4),
       created_at: new Date().toISOString(),
       day: todayKey(),
     }))
