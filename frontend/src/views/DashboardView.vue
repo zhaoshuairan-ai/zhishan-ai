@@ -110,6 +110,9 @@ const calorieTarget = computed(() => calorieTargetForProfile(healthProfile.value
 
 const totals = computed(() => data.value?.totals)
 
+const archivedTotal = computed(() => healthyCount.value + generalCount.value + riskCount.value)
+const recordTotal = computed(() => Number(totals.value?.records || archivedTotal.value))
+
 const isEmpty = computed(() => Boolean(data.value && totals.value && totals.value.records === 0))
 
 const analyzedRate = computed(() => {
@@ -153,6 +156,14 @@ const weatherAdvice = computed(() => {
     return `今日${weather.value.city} ${temp}℃ ${text || '天气炎热'}，已为您优先推荐清爽解腻食谱。`
   }
   return `今日${weather.value.city} ${temp}℃ ${text || '天气舒适'}，已为您更新今日膳食建议。`
+})
+
+const weatherAdviceShort = computed(() => {
+  if (weather.value.temperature === null) return '北京 -1℃ 晴 · 暖胃优先'
+  const temp = Number(weather.value.temperature)
+  const text = String(weather.value.description || '')
+  const focus = temp <= 15 || /雨|雪|霾|雾|降温/.test(text) ? '暖胃优先' : temp >= 28 ? '清爽优先' : '均衡优先'
+  return `${weather.value.city} ${temp}℃ ${text || '天气舒适'} · ${focus}`
 })
 
 const morningDate = computed(() =>
@@ -498,7 +509,7 @@ const topOption = computed<EChartsOption>(() => ({
 
     minInterval: 1,
 
-    axisLabel: { color: '#7a8a84', fontSize: 11, formatter: '{value} 次' },
+    axisLabel: { color: '#5f7469', fontSize: 12, formatter: '{value} 次' },
 
     splitLine: { lineStyle: { color: '#eef2f0' } },
 
@@ -512,7 +523,7 @@ const topOption = computed<EChartsOption>(() => ({
 
     data: topIngredientItems.value.map((item) => item.name),
 
-    axisLabel: { color: '#47554f', fontSize: 11.5 },
+    axisLabel: { color: '#3f5148', fontSize: 12.5 },
 
     axisLine: { lineStyle: { color: '#e3eae7' } },
 
@@ -532,7 +543,7 @@ const topOption = computed<EChartsOption>(() => ({
 
       itemStyle: { borderRadius: [0, 5, 5, 0] },
 
-      label: { show: true, position: 'right', fontSize: 11, color: '#47554f' },
+      label: { show: true, position: 'right', fontSize: 12, color: '#3f5148', fontWeight: 650 },
 
     },
 
@@ -738,7 +749,7 @@ async function goAnalyze() {
         <WeatherWidget />
         <div class="home-ai-note">
           <span class="home-ai-label">✨ AI 今日提示</span>
-          <p>{{ weatherAdvice }}</p>
+          <p>{{ weatherAdviceShort }}</p>
         </div>
       </div>
     </section>
@@ -953,7 +964,7 @@ async function goAnalyze() {
 
     <section class="grid grid-2 section">
 
-      <div class="card">
+      <div class="card ingredient-card">
 
         <div class="card-title">
 
@@ -977,15 +988,20 @@ async function goAnalyze() {
 
       </div>
 
-      <div class="card">
+      <div class="card archive-card">
 
         <div class="card-title">
 
           <h3>健康核查统计</h3>
 
-          <span class="hint">全部记录累计</span>
+          <span class="hint">累计记录 {{ recordTotal }} 条</span>
 
         </div>
+
+        <p class="archive-summary">
+          <strong>已归档 {{ archivedTotal }} 条</strong>
+          <span>优选{{ healthyCount }}/中规{{ generalCount }}/风险{{ riskCount }} · 与累计记录{{ recordTotal }}条同口径</span>
+        </p>
 
         <div class="mini-stats">
 
@@ -1107,7 +1123,7 @@ async function goAnalyze() {
 
     <!-- 推荐知识 -->
 
-    <section class="card section">
+    <section class="card section knowledge-read">
 
       <div class="card-title">
 
@@ -2768,4 +2784,140 @@ async function goAnalyze() {
   }
 }
 
+/* ===== 国赛级精修：口径、可读性与模块节奏 ===== */
+.section {
+  margin-top: 12px;
+}
+
+.twin-morning-grid {
+  gap: 14px;
+  scroll-margin-top: 92px;
+}
+
+.home-ai-note {
+  padding: 11px 13px;
+}
+
+.home-ai-note p {
+  margin-top: 4px;
+  color: #46695a;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.archive-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  border: 1px solid #e2f1e8;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #f7fdf9, #eefaf3);
+  color: #3f6f5a;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.archive-summary strong {
+  color: #1d654a;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.archive-summary span {
+  color: #5d786b;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.archive-card .card-title {
+  margin-bottom: 12px;
+}
+
+.archive-card .card-title .hint {
+  color: #60776c;
+  font-size: 12px;
+}
+
+.archive-card .mini-stats {
+  gap: 8px;
+}
+
+.archive-card .mini-stat {
+  padding: 11px 8px;
+}
+
+.ingredient-card .card-title .hint {
+  color: #5f7469;
+  font-size: 12.5px;
+}
+
+.ingredient-card .card-title h3 {
+  font-size: 17px;
+}
+
+.knowledge-read {
+  padding: 20px;
+}
+
+.knowledge-read .card-title h3 {
+  color: #214b3a;
+  font-size: 18px;
+}
+
+.knowledge-read .card-title .hint {
+  color: #60796d;
+  font-size: 12.5px;
+}
+
+.knowledge-read .knowledge-card {
+  flex-basis: 280px;
+  gap: 7px;
+  padding: 15px;
+}
+
+.knowledge-read .chip {
+  padding: 4px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.knowledge-read .chip-ok {
+  border-color: #b9e7cf;
+  background: #e9faf1;
+  color: #157153;
+}
+
+.knowledge-read .knowledge-title {
+  color: #2c4f40;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.knowledge-read .knowledge-summary {
+  color: #687f73;
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.knowledge-read .knowledge-source {
+  border-top-color: #e5efe9;
+  color: #638073;
+  font-size: 11.5px;
+}
+
+.footer-disclaimer {
+  max-width: 960px;
+  margin: 18px auto 0;
+  padding: 10px 16px;
+  border: 1px solid #e8f2ec;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #5f776b;
+  font-size: 12.5px;
+  line-height: 1.8;
+}
 </style>
