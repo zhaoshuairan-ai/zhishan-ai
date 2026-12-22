@@ -30,10 +30,10 @@ const contentRef = ref<HTMLElement | null>(null)
 const ADMIN_NAV: PortalNavItem[] = [
   {
     key: 'overview',
-    label: '总部指挥台（可选）',
+    label: '总部指挥台',
     short: '总部',
     icon: 'DataAnalysis',
-    description: '总部/连锁/演示管理员才需要的全局 KPI、趋势、状态分布与加急预警',
+    description: '全局 KPI、履约、门店需求、加急预警与审计追踪',
   },
   {
     key: 'command-invites',
