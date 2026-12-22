@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { supplyApi } from '@/api'
 import type { SupplyDashboard, SupplyJoinResult } from '@/api/types'
 import { useSupplyPortalStore } from '@/stores/supplyPortal'
+import { apiErrorMessage, isForbidden, notifyOnce } from '@/utils/notice'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -25,6 +26,8 @@ const networkName = computed(
   () => supplier.value?.network_name || scope.value?.supplier_name || supplier.value?.name || '尚未绑定供货网络',
 )
 const stores = computed(() => props.dashboard?.stores || [])
+const demoMode = computed(() => Boolean(portal.identity?.demo_mode))
+const demoBound = computed(() => demoMode.value && bound.value)
 
 function normalize(value: string): string {
   return value.trim().toUpperCase()
@@ -50,7 +53,24 @@ async function submit(): Promise<void> {
     emit('bound', result)
     emit('refresh')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '绑定失败，请核对邀请码类型')
+    // 并发点击 / 多个接口同时 403 时只保留一条温和提示，不刷屏、不误报成功。
+    if (isForbidden(error) && demoMode.value) {
+      notifyOnce(
+        '当前为供货商端演示身份，绑定变更需正式供货商账号或 SUP 邀请码',
+        'warning',
+        'supplier-bind:forbidden',
+        3600,
+      )
+    } else if (isForbidden(error)) {
+      notifyOnce(
+        '当前账号没有绑定权限；新账号可自助注册成为 Owner，旧账号请使用有效 SUP 邀请码',
+        'warning',
+        'supplier-bind:forbidden',
+        3600,
+      )
+    } else {
+      notifyOnce(apiErrorMessage(error, '绑定失败，请核对邀请码类型'), 'error', 'supplier-bind:error')
+    }
   } finally {
     binding.value = false
   }
@@ -70,6 +90,17 @@ function fillDemoCode(): void {
         新注册供货商会自动创建自己的网络并成为 Owner，通常无需此页；旧账号可输入平台 / 总部签发的 SUP 邀请码进入独立网络工作台，门店邀请码 ST-XXXX 不能在此使用。
       </p>
     </header>
+
+    <div v-if="demoMode" class="demo-bind-note">
+      <el-icon><InfoFilled /></el-icon>
+      <span v-if="demoBound">
+        当前为供货商端演示身份（{{ portal.identity?.account_name || '华北优鲜供货商' }}），已拥有演示网络的查看与绑定权限；
+        演示操作不会修改正式网络。
+      </span>
+      <span v-else>
+        当前为供货商端演示身份，可直接体验绑定流程；正式版绑定变更需正式供货商账号或 SUP 邀请码。
+      </span>
+    </div>
 
     <div class="bind-grid">
       <article class="bind-card">
@@ -156,6 +187,8 @@ function fillDemoCode(): void {
 .kicker { color: #7da48e; font-size: 9px; font-weight: 750; letter-spacing: 0.15em; }
 .bind-head h2 { margin: 5px 0 5px; color: #173f2f; font-size: clamp(23px, 2vw, 31px); font-weight: 760; }
 .bind-head p { max-width: 760px; margin: 0; color: #7e9387; font-size: 11px; line-height: 1.6; }
+.demo-bind-note { display: flex; align-items: flex-start; gap: 7px; padding: 10px 13px; border: 1px solid #cfe8d9; border-radius: 11px; color: #2a6e52; background: #f3fbf6; font-size: 10px; line-height: 1.6; }
+.demo-bind-note .el-icon { flex: 0 0 auto; margin-top: 2px; }
 .bind-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, 0.75fr); gap: 14px; }
 .bind-card, .guide-card { padding: 20px; border: 1px solid #dceae0; border-radius: 16px; background: #fff; box-shadow: 0 10px 22px rgba(22, 77, 57, 0.045); }
 .bind-status { display: flex; align-items: center; gap: 9px; padding: 10px 12px; margin-bottom: 15px; border-radius: 11px; background: #f7fbf8; }

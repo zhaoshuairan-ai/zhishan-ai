@@ -66,6 +66,21 @@ const acceptedRequests = computed(() =>
 const shippingRequests = computed(() =>
   requests.value.filter((item) => item.status === 'allocating'),
 )
+const receivedRequests = computed(() =>
+  requests.value.filter((item) => item.status === 'received'),
+)
+// 缺口按“食材组”统计，和 AI 洞察的结构化 groups 使用同一口径。
+const gapGroups = computed(() =>
+  (props.dashboard?.ai?.groups || []).filter((group) => group.gap > 0),
+)
+const statusTotal = computed(
+  () =>
+    pendingRequests.value.length +
+    acceptedRequests.value.length +
+    shippingRequests.value.length +
+    metrics.value.shipped +
+    receivedRequests.value.length,
+)
 
 const urgent = computed(() =>
   [...requests.value]
@@ -80,8 +95,17 @@ const kpis = computed(() => [
     label: '待接单',
     value: pendingRequests.value.length,
     suffix: '单',
-    hint: `${metrics.value.urgent_open} 单加急`,
-    trend: { ...metrics.value.trends.requests, label: '今日新增' },
+    hint: `${metrics.value.urgent_open} 单加急 · 五状态合计 ${statusTotal.value} 单`,
+    // “今日新增”展示今日绝对增量，不再把“较昨日 -6”挂在今日新增后面。
+    trend: {
+      ...metrics.value.trends.requests,
+      current: metrics.value.today_requests,
+      previous: metrics.value.yesterday_requests,
+      value: metrics.value.today_requests,
+      display: `+${metrics.value.today_requests}`,
+      direction: 'flat',
+      label: '今日新增',
+    },
     tone: 'amber',
   },
   {
@@ -89,16 +113,24 @@ const kpis = computed(() => [
     label: '已接单待备货',
     value: acceptedRequests.value.length,
     suffix: '单',
-    hint: `${shippingRequests.value.length} 单配货中`,
-    trend: { ...metrics.value.trends.received, label: '今日签收' },
+    hint: `${shippingRequests.value.length} 单配货中 · 累计 ${statusTotal.value} 单`,
+    trend: {
+      ...metrics.value.trends.received,
+      current: metrics.value.today_received,
+      previous: metrics.value.yesterday_received,
+      value: metrics.value.today_received,
+      display: `+${metrics.value.today_received}`,
+      direction: 'flat',
+      label: '今日签收',
+    },
     tone: 'teal',
   },
   {
     key: 'shortage',
-    label: '今日缺口 / 替代',
-    value: metrics.value.today_shortage,
-    suffix: '项',
-    hint: `当前开放 ${metrics.value.shortage_open} 项，优先处理加急与临期`,
+    label: '缺口 / 替代组',
+    value: gapGroups.value.length,
+    suffix: '组',
+    hint: `当前 ${metrics.value.shortage_open} 单待补 · 与 AI 洞察同口径`,
     trend: metrics.value.trends.shortage,
     tone: 'coral',
   },
@@ -213,11 +245,14 @@ function currentItem(item: SupplyRequest): void {
             <button type="button" class="queue-cell indigo" @click="emit('navigate', 'supplier-logistics')">
               <span>在途</span><strong>{{ metrics.shipped }}</strong><small>物流与批次</small>
             </button>
+            <button type="button" class="queue-cell green" @click="emit('navigate', 'supplier-orders')">
+              <span>已签收</span><strong>{{ receivedRequests.length }}</strong><small>历史完成</small>
+            </button>
           </div>
           <div class="queue-note">
-            <span>加急 {{ metrics.urgent_open }} 单</span>
-            <span>缺口 / 替代 {{ metrics.shortage_open }} 项</span>
-            <span>临期批次优先</span>
+            <span>进行中 {{ metrics.open_requests }} 单 / 累计 {{ metrics.requests }} 单</span>
+            <span>五状态合计 {{ statusTotal }} 单</span>
+            <span>加急 {{ metrics.urgent_open }} 单 · 缺口 {{ gapGroups.length }} 组</span>
           </div>
         </article>
 
@@ -332,7 +367,7 @@ function currentItem(item: SupplyRequest): void {
 .soft-chip.danger { color: #b54b35; background: #fff0eb; }
 .link-btn { padding: 0; border: 0; color: #1c7557; background: transparent; font-size: 9px; font-weight: 700; cursor: pointer; }
 
-.queue-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+.queue-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; }
 .queue-cell { display: flex; flex-direction: column; gap: 2px; padding: 10px; border: 1px solid #e2ece6; border-radius: 10px; background: #f9fcfa; text-align: left; cursor: pointer; }
 .queue-cell:hover { border-color: #b4d9c4; }
 .queue-cell span { color: #5a7466; font-size: 9px; }
@@ -342,6 +377,7 @@ function currentItem(item: SupplyRequest): void {
 .queue-cell.teal { background: #f4fcf8; border-color: #cfe9dc; }
 .queue-cell.blue { background: #f5faff; border-color: #cfe3f4; }
 .queue-cell.indigo { background: #f7f7ff; border-color: #dde0f4; }
+.queue-cell.green { background: #f3fbf6; border-color: #d2e9dc; }
 .queue-note { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; color: #84998c; font-size: 8px; }
 
 .store-list { display: flex; flex-direction: column; gap: 8px; }
@@ -376,6 +412,7 @@ function currentItem(item: SupplyRequest): void {
 
 @media (max-width: 1050px) {
   .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  .queue-grid { grid-template-columns: repeat(3, 1fr); }
   .overview-grid { grid-template-columns: 1fr; }
 }
 

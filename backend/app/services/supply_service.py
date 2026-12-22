@@ -2339,7 +2339,8 @@ def _metrics(stores: list[Store], inventory: list[SupplyInventory], requests: li
             "shortage": {
                 "current": today_shortage,
                 "previous": yesterday_shortage,
-                **_delta(len(shortage_open), yesterday_shortage, " 项"),
+                # current 与 display 必须来自同一个口径，避免出现“今日 0 项，却显示 -1 项”。
+                **_delta(today_shortage, yesterday_shortage, " 项"),
                 "label": "较昨日",
             },
             "fulfillment": {
@@ -2525,7 +2526,10 @@ def _build_ai_groups(
         category = group["category"]
         unit = group["unit"]
         pending = [item for item in group["requests"] if item.status == "pending"]
+        # 已接单但尚未配货的需求同样要占库存，缺口口径与前端“待接单+已接单”保持一致。
+        demand = [item for item in group["requests"] if item.status in ("pending", "accepted")]
         pending_quantity = sum(item.quantity for item in pending)
+        demand_quantity = sum(item.quantity for item in demand)
         total_open = sum(item.quantity for item in group["requests"])
         urgent_pending = any(item.urgency == "urgent" for item in pending)
         stock_rows = [
@@ -2549,10 +2553,10 @@ def _build_ai_groups(
         weather_factor = 1.03 if context["cold_weather"] else 1.0
         urgency_factor = 1.1 if urgent_pending else 1.0
         target = history_daily * coverage * weather_factor * urgency_factor
-        # 避免过量：建议要货量不超过当前待确认需求，且库存已覆盖目标时不建议追加。
-        recommended_order = min(pending_quantity, max(0, round(target - stock, 1)))
-        suggested_allocate = min(pending_quantity, stock)
-        gap = max(0, round(pending_quantity - stock, 1))
+        # 避免过量：建议要货量不超过当前待处理需求（待接单+已接单），库存已覆盖目标时不建议追加。
+        recommended_order = min(demand_quantity, max(0, round(target - stock, 1)))
+        suggested_allocate = min(demand_quantity, stock)
+        gap = max(0, round(demand_quantity - stock, 1))
         substitute = _substitute_for(ingredient, category, inventory)
 
         factors = [
@@ -2576,20 +2580,26 @@ def _build_ai_groups(
         ]
 
         if gap > 0 and substitute:
+            fill = min(gap, substitute["available"])
+            remaining = round(gap - fill, 1)
+            tail = (
+                f"，剩余 {remaining:g}{unit} 建议跨仓调拨"
+                if remaining > 0
+                else ""
+            )
             explanation = (
-                f"当前可供 {stock:g}{unit}，缺口 {gap:g}{unit}；"
-                f"建议优先锁定临期批次，并用「{substitute['name']}」"
-                f"（可补 {substitute['available']:g}{substitute['unit']}）同规格替代。"
+                f"当前缺口 {gap:g}{unit}，AI 建议优先用「{substitute['name']}」"
+                f"替代补足 {fill:g}{substitute['unit']}{tail}。"
             )
         elif gap > 0:
             explanation = (
-                f"当前可供 {stock:g}{unit}，缺口 {gap:g}{unit}；"
-                "暂无可替代库存，建议跨仓调拨并优先保障加急单。"
+                f"当前缺口 {gap:g}{unit}，暂无可替代库存，"
+                "建议跨仓调拨并优先保障加急单。"
             )
-        elif pending_quantity:
+        elif demand_quantity:
             explanation = (
-                f"库存可覆盖本组 {pending_quantity:g}{unit} 需求，"
-                f"建议配货 {suggested_allocate:g}{unit}，无需过量追加。"
+                f"可供库存覆盖本组 {demand_quantity:g}{unit} 需求，无需追加；"
+                f"建议配货 {suggested_allocate:g}{unit}。"
             )
         else:
             explanation = "本组已进入配货/发货阶段，建议关注临期批次优先出库。"
@@ -2600,6 +2610,8 @@ def _build_ai_groups(
                 "total_open": round(total_open, 1),
                 "pending_quantity": round(pending_quantity, 1),
                 "pending_count": len(pending),
+                "demand_quantity": round(demand_quantity, 1),
+                "demand_count": len(demand),
                 "urgent": urgent_pending,
                 "stock": stock,
                 "gap": gap,
@@ -2638,11 +2650,14 @@ def build_ai_insights(
     ]
     near_batches = _near_expiry_batches(inventory)
 
+    gap_units = {item["unit"] for item in gap_groups}
+    gap_unit = gap_units.pop() if len(gap_units) == 1 else "单位"
     gap_text = (
-        f"{len(gap_groups)} 个食材组存在缺口，合计 {round(sum(item['gap'] for item in gap_groups), 1)} 单位；"
+        f"{len(gap_groups)} 个食材组存在缺口，合计 "
+        f"{round(sum(item['gap'] for item in gap_groups), 1):g}{gap_unit}；"
         "建议先锁定现有库存，再使用同分类替代或跨仓调拨。"
         if gap_groups
-        else "今日没有食材组缺口，库存可覆盖当前待确认需求。"
+        else "当前没有食材组缺口，库存可覆盖待处理需求。"
     )
     urgent_text = (
         f"{len(urgent_requests)} 张加急单待确认；最早一单来自"

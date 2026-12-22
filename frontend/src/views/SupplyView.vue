@@ -19,6 +19,7 @@ import type {
 import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
 import { switchSupplyDemo } from '@/utils/supplySession'
 import { localDateTimeToIso } from '@/utils/supply'
+import { isForbidden, notifyPermissionOnce } from '@/utils/notice'
 import SupplyAuditPanel from './supply/SupplyAuditPanel.vue'
 import SupplyCommandOverviewPanel from './supply/SupplyCommandOverviewPanel.vue'
 import SupplyInviteManagerPanel from './supply/SupplyInviteManagerPanel.vue'
@@ -346,56 +347,31 @@ const detailTimeline = computed(() => {
   return steps
 })
 
-const STORE_VIEWS: SupplyPortalView[] = ['overview', 'store', 'receipt', 'trace']
-
 /**
- * 门店端切换视图时强制回顶：先释放搜索框/输入框焦点，再同步复位滚动容器，
- * 避免 Element Plus 下拉或日期面板把页面自动带到下方。
+ * 企业版所有端统一回顶：释放焦点，并同时复位外层页面与内部滚动容器。
+ * 不再按视图查找 section 做 scrollIntoView——那正是切菜单后页面跳到中部的根因。
  */
 function resetViewport(): void {
   const active = document.activeElement
   if (active instanceof HTMLElement) active.blur()
+  const content = document.querySelector('.supply-content') as HTMLElement | null
+  if (content) content.scrollTop = 0
   document.documentElement.scrollTop = 0
   document.body.scrollTop = 0
-  window.scrollTo({ top: 0, behavior: 'auto' })
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior })
 }
 
 function openView(view: SupplyPortalView) {
   if (!canAccess(view)) {
-    ElMessage.warning('当前登录账号无权访问该端功能')
+    notifyPermissionOnce()
     return
   }
   portal.setView(view)
   const nextQuery = { ...route.query } as Record<string, string | string[]>
   nextQuery.view = view
   delete nextQuery.store
+  // 回顶交给 route.query.view watcher，避免在组件内再做 scrollIntoView 造成二次跳动。
   void router.replace({ name: 'supply', query: nextQuery })
-  if (role.value === 'store' && STORE_VIEWS.includes(view)) {
-    void nextTick(() => resetViewport())
-    return
-  }
-  window.setTimeout(() => {
-    if (view === 'overview') {
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-      return
-    }
-    const selectors: Record<string, string> = {
-      store: '#supply-store-workspace',
-      supplier: '#supply-supplier-overview',
-      'supplier-orders': '#supply-supplier-orders',
-      'supplier-fulfillment': '#supply-supplier-fulfillment',
-      'supplier-logistics': '#supply-supplier-logistics',
-      'supplier-network': '#supply-supplier-network',
-      'supplier-bind': '#supply-supplier-bind',
-      'command-invites': '#supply-command-invites',
-      'command-network': '#supply-command-network',
-      audit: '#supply-audit',
-      trace: '#supply-trace-workspace',
-      receipt: '#supply-receipt-workspace',
-      binding: '#supply-binding-workspace',
-    }
-    document.querySelector(selectors[view])?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, 180)
 }
 
 function onSupplierBound(result: SupplyJoinResult): void {
@@ -433,7 +409,14 @@ async function load(options: { silent?: boolean } = {}) {
   } catch (error) {
     if (sequence !== loadSequence) return
     loadError.value = errorMessage(error)
-    if (!dashboard.value) ElMessage.error(loadError.value)
+    // 403 用页面内错误条说明边界，不再叠加多条红色 toast；轮询也不会反复弹。
+    if (isForbidden(error)) {
+      if (pollTimer !== undefined) window.clearInterval(pollTimer)
+      if (pollTimer !== undefined) pollTimer = undefined
+      notifyPermissionOnce('当前账号无权读取该供货网络数据，请检查绑定关系')
+    } else if (!dashboard.value) {
+      ElMessage.error(loadError.value)
+    }
   } finally {
     if (sequence === loadSequence) {
       loading.value = false
@@ -885,14 +868,13 @@ watch(
   () => route.query.view,
   () => {
     portal.setView(activeView.value)
-    if (role.value === 'store' && STORE_VIEWS.includes(activeView.value)) {
-      void nextTick(() => {
-        resetViewport()
-        // 路由切换后组件可能刚挂载，再用一帧兜底，确保没有被输入框滚动锚点带偏。
-        window.requestAnimationFrame(() => resetViewport())
-      })
-    }
+    void nextTick(() => {
+      resetViewport()
+      // 路由切换后组件可能刚挂载，再用一帧兜底，确保没有被输入框滚动锚点带偏。
+      window.requestAnimationFrame(() => resetViewport())
+    })
     if (sessionReady.value && !canAccess(activeView.value)) {
+      notifyPermissionOnce('当前账号无权查看该视图，已返回本角色默认工作台')
       void router.replace({ name: 'supply', query: { ...route.query, view: defaultViewForRole() } })
     }
   },

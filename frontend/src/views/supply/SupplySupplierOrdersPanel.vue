@@ -60,6 +60,9 @@ const urgentCount = computed(
       (item) => item.status === 'pending' && item.urgency === 'urgent',
     ).length,
 )
+const shortageGroupCount = computed(
+  () => (props.dashboard?.ai?.groups || []).filter((group) => group.gap > 0).length,
+)
 const selectableIds = computed(() =>
   requests.value.filter((item) => item.status === 'pending').map((item) => item.id),
 )
@@ -77,22 +80,28 @@ function toggle(id: number): void {
     : [...selected.value, id]
 }
 
-function stockFor(item: SupplyRequest): number {
-  const name = item.substitute_name || item.ingredient_name
+function stockOf(name: string, unit: string): number {
   return Number(
     inventory.value
-      .filter((row) => row.ingredient_name === name && row.unit === item.unit)
+      .filter((row) => row.ingredient_name === name && row.unit === unit)
       .reduce((sum, row) => sum + row.available_quantity, 0)
       .toFixed(1),
   )
 }
 
-function aiGroup(item: SupplyRequest) {
-  return aiGroups.value.find((group) => group.ingredient_name === item.ingredient_name)
+// 可供量必须按“原品”统计；替代品库存单独展示，不能拿替代库存把原品缺口抹成 0。
+function stockFor(item: SupplyRequest): number {
+  return stockOf(item.ingredient_name, item.unit)
 }
 
-function suggested(item: SupplyRequest): number {
-  return aiGroup(item)?.suggested_allocate ?? Math.min(item.quantity, stockFor(item))
+function substituteStockFor(item: SupplyRequest): number {
+  const substitute = substituteFor(item)
+  if (!substitute) return 0
+  return stockOf(substitute.name, substitute.unit || item.unit)
+}
+
+function aiGroup(item: SupplyRequest) {
+  return aiGroups.value.find((group) => group.ingredient_name === item.ingredient_name)
 }
 
 function substituteFor(item: SupplyRequest) {
@@ -101,6 +110,10 @@ function substituteFor(item: SupplyRequest) {
 
 function gapFor(item: SupplyRequest): number {
   return Number(Math.max(0, item.quantity - stockFor(item)).toFixed(1))
+}
+
+function substituteFillFor(item: SupplyRequest): number {
+  return Number(Math.min(gapFor(item), substituteStockFor(item)).toFixed(1))
 }
 
 function formatQty(value: number | null | undefined, unit: string): string {
@@ -165,10 +178,21 @@ function setUrgency(value: 'all' | 'urgent' | 'normal'): void {
 
 function openSubstitute(item: SupplyRequest): void {
   const substitute = substituteFor(item)
+  const gap = gapFor(item)
+  if (gap <= 0) {
+    ElMessage.info('可供库存覆盖，无需追加替代；接单后按原品配货即可。')
+    return
+  }
+  if (!substitute) {
+    ElMessage.info(`当前缺口 ${formatQty(gap, item.unit)}，暂无同分类替代库存，建议跨仓调拨。`)
+    return
+  }
+  const fill = substituteFillFor(item)
+  const remaining = Number((gap - fill).toFixed(1))
   ElMessage.info(
-    substitute
-      ? `建议用「${substitute.name}」替代，可补 ${substitute.available}${substitute.unit}；接单后在备货页确认。`
-      : '暂无同分类替代库存，建议接单后跨仓调拨。',
+    remaining > 0
+      ? `当前缺口 ${formatQty(gap, item.unit)}，AI 建议优先用「${substitute.name}」补 ${formatQty(fill, substitute.unit || item.unit)}，剩余 ${formatQty(remaining, item.unit)} 跨仓调拨。`
+      : `当前缺口 ${formatQty(gap, item.unit)}，AI 建议优先用「${substitute.name}」替代补足 ${formatQty(fill, substitute.unit || item.unit)}。`,
   )
 }
 </script>
@@ -201,10 +225,15 @@ function openSubstitute(item: SupplyRequest): void {
         <span>已接单待备货</span><strong>{{ acceptedCount }}</strong><small>进入备货队列</small>
       </article>
       <article class="summary-card coral">
-        <span>缺口 / 替代</span><strong>{{ dashboard?.metrics?.shortage_open ?? 0 }}</strong><small>优先替代或调拨</small>
+        <span>缺口 / 替代组</span><strong>{{ shortageGroupCount }}</strong>
+        <small>当前 {{ dashboard?.metrics?.shortage_open ?? 0 }} 单待处理</small>
       </article>
       <article class="summary-card green">
         <span>绑定门店</span><strong>{{ dashboard?.stores?.length ?? 0 }}</strong><small>仅本网络可见</small>
+      </article>
+      <article class="summary-card blue">
+        <span>网络累计</span><strong>{{ dashboard?.metrics?.requests ?? 0 }}</strong>
+        <small>进行中 {{ dashboard?.metrics?.open_requests ?? 0 }} / 已签收 {{ dashboard?.metrics?.received ?? 0 }}</small>
       </article>
     </div>
 
@@ -272,15 +301,19 @@ function openSubstitute(item: SupplyRequest): void {
             <span class="subs-label"><el-icon><MagicStick /></el-icon>AI 替代建议</span>
             <template v-if="item.substitute_name || substituteFor(item)">
               <b>{{ item.substitute_name || substituteFor(item)?.name }}</b>
-              <small>
-                可由 {{ formatQty(item.substitute_name ? stockFor(item) : substituteFor(item)?.available ?? 0, item.unit) }} 替代
-                · 建议配 {{ formatQty(suggested(item), item.unit) }}
+              <small v-if="gapFor(item) > 0 && substituteFillFor(item) > 0">
+                当前缺口 {{ formatQty(gapFor(item), item.unit) }}，AI 建议优先用「{{
+                  item.substitute_name || substituteFor(item)?.name
+                }}」替代补足 {{ formatQty(substituteFillFor(item), substituteFor(item)?.unit || item.unit) }}
               </small>
+              <small v-else-if="gapFor(item) > 0">当前缺口 {{ formatQty(gapFor(item), item.unit) }}，替代库存不足，建议跨仓调拨</small>
+              <small v-else>可供库存覆盖，无需追加替代</small>
               <button type="button" class="subs-link" @click="openSubstitute(item)">查看可用库存</button>
             </template>
             <template v-else>
-              <b>库存可覆盖</b>
-              <small>建议配货 {{ formatQty(suggested(item), item.unit) }}，无需替代</small>
+              <b>{{ gapFor(item) > 0 ? '暂无替代库存' : '库存可覆盖' }}</b>
+              <small v-if="gapFor(item) > 0">当前缺口 {{ formatQty(gapFor(item), item.unit) }}，建议跨仓调拨</small>
+              <small v-else>可供库存覆盖，无需追加</small>
             </template>
           </div>
           <div class="order-actions">
@@ -312,7 +345,7 @@ function openSubstitute(item: SupplyRequest): void {
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .scope-chip { padding: 5px 9px; border-radius: 999px; color: #416d58; background: #eff8f3; font-size: 9px; }
 .count { margin-left: 5px; padding: 0 5px; border-radius: 999px; background: rgba(255, 255, 255, 0.28); font-size: 9px; }
-.summary-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; }
+.summary-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 9px; }
 .summary-card { padding: 12px 14px; border: 1px solid #e1ece5; border-radius: 13px; background: #fff; }
 .summary-card span { color: #718b7c; font-size: 9px; }
 .summary-card strong { display: block; margin: 5px 0 1px; color: #173f2f; font-size: 24px; font-weight: 760; }
@@ -321,6 +354,7 @@ function openSubstitute(item: SupplyRequest): void {
 .summary-card.teal { border-color: #cfe9dc; background: #f6fdf9; }
 .summary-card.coral { border-color: #f3d1c8; background: #fff9f7; }
 .summary-card.green { border-color: #d7eadf; background: #f7fcf9; }
+.summary-card.blue { border-color: #d4e4f2; background: #f7fbff; }
 .filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 9px 11px; border: 1px solid #e1ece5; border-radius: 11px; background: #fff; }
 .tabs { display: flex; gap: 4px; }
 .tabs button { padding: 6px 11px; border: 0; border-radius: 7px; color: #5e7b6b; background: transparent; font-size: 10px; font-weight: 650; cursor: pointer; }

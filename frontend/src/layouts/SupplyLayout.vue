@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
@@ -8,6 +8,7 @@ import SupplyAccessPanel from '@/components/SupplyAccessPanel.vue'
 import EnterpriseContactDialog from '@/components/EnterpriseContactDialog.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
+import { notifyPermissionOnce } from '@/utils/notice'
 
 interface PortalNavItem {
   key: SupplyPortalView
@@ -24,6 +25,7 @@ const portal = useSupplyPortalStore()
 const mobileMenuOpen = ref(false)
 const refreshing = ref(false)
 const accessOpen = ref(false)
+const contentRef = ref<HTMLElement | null>(null)
 
 const ADMIN_NAV: PortalNavItem[] = [
   {
@@ -191,7 +193,8 @@ const canDemoSwitch = computed(
 )
 const identityBadge = computed(() => {
   if (portal.identity?.onboarding_required) return '当前：待绑定'
-  return canDemoSwitch.value ? `当前：${roleLabel.value}演示` : `当前：${roleLabel.value}`
+  // 演示身份统一显示账号名，避免出现“当前：供货商端演示”与“华北优鲜供货商”两套叫法。
+  return canDemoSwitch.value ? `当前：${accountName.value} · 演示` : `当前：${roleLabel.value}`
 })
 const currentStoreLabel = computed(() => {
   if (portal.storeId === 'all') return '全部门店'
@@ -277,14 +280,22 @@ function viewQuery(view: SupplyPortalView, includeStore = false): Record<string,
   return query
 }
 
-const STORE_VIEWS: SupplyPortalView[] = ['overview', 'store', 'receipt', 'trace']
-
 function resetViewport(): void {
   const active = document.activeElement
   if (active instanceof HTMLElement) active.blur()
+  // 双保险：外层页面和内部 .supply-content 可能分别持有滚动位置。
+  if (contentRef.value) contentRef.value.scrollTop = 0
   document.documentElement.scrollTop = 0
   document.body.scrollTop = 0
-  window.scrollTo({ top: 0, behavior: 'auto' })
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior })
+}
+
+function scheduleViewportReset(): void {
+  // 等 v-if 视图和列表数据完成本轮渲染后再回顶，避免高度变化把位置带回中部。
+  void nextTick(() => {
+    resetViewport()
+    window.requestAnimationFrame(() => resetViewport())
+  })
 }
 
 function goView(view: SupplyPortalView) {
@@ -297,45 +308,28 @@ function goView(view: SupplyPortalView) {
       'supplier-orders',
       'supplier-fulfillment',
       'supplier-logistics',
+      'supplier-network',
       'supplier-bind',
       'trace',
     ],
     admin: ['overview', 'command-invites', 'command-network', 'audit', 'binding'],
   }
   if (!(roleViews[portal.role] || []).includes(view)) {
-    portalTip('当前登录账号无权访问该端功能', 'warning')
+    // 同一越权视图连续点击也只提示一次，不再刷屏。
+    notifyPermissionOnce()
     return
   }
   portal.setView(view)
-  router.replace({ name: 'supply', query: viewQuery(view) })
-  if (portal.role === 'store' && STORE_VIEWS.includes(view)) {
-    // 门店端四个视图统一强制回顶，不再滚动到某个 section 锚点。
-    window.setTimeout(() => resetViewport(), 0)
-    return
-  }
-  window.setTimeout(() => {
-    if (view === 'overview') {
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-      return
-    }
-    const selectors: Record<string, string> = {
-      store: '#supply-store-workspace',
-      supplier: '#supply-supplier-overview',
-      'supplier-orders': '#supply-supplier-orders',
-      'supplier-fulfillment': '#supply-supplier-fulfillment',
-      'supplier-logistics': '#supply-supplier-logistics',
-      'supplier-bind': '#supply-supplier-bind',
-      'command-invites': '#supply-command-invites',
-      'command-network': '#supply-command-network',
-      audit: '#supply-audit',
-      trace: '#supply-trace-workspace',
-      receipt: '#supply-receipt-workspace',
-      binding: '#supply-binding-workspace',
-    }
-    const element = document.querySelector(selectors[view]) as HTMLElement | null
-    element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, 220)
+  void router.replace({ name: 'supply', query: viewQuery(view) })
+  scheduleViewportReset()
 }
+
+// 浏览器前进/后退或任何 query 变化也必须回顶；内部滚动容器由 scheduleViewportReset 清零。
+watch(
+  () => route.query.view,
+  () => scheduleViewportReset(),
+  { flush: 'post' },
+)
 
 function handleContactSaved() {
   portal.requestRefresh()
@@ -393,7 +387,7 @@ function portalTip(message: string, type: 'success' | 'warning' = 'success') {
 
 onMounted(() => {
   rememberReturnPath()
-  window.scrollTo({ top: 0, behavior: 'auto' })
+  scheduleViewportReset()
 })
 </script>
 
@@ -536,7 +530,7 @@ onMounted(() => {
               <el-icon><Refresh /></el-icon>
               刷新
             </button>
-            <button type="button" class="utility-btn reset-btn" :disabled="!canReset" @click="resetDemo">
+            <button v-if="canReset" type="button" class="utility-btn reset-btn" @click="resetDemo">
               <el-icon><RefreshLeft /></el-icon>
               演示重置
             </button>
@@ -559,7 +553,7 @@ onMounted(() => {
         </div>
       </header>
 
-      <main class="supply-content">
+      <main ref="contentRef" class="supply-content">
         <slot />
       </main>
     </div>
@@ -640,8 +634,10 @@ onMounted(() => {
   --supply-line: #d9e7dc;
   --supply-text: #18352b;
   --supply-muted: #6f8679;
-  min-height: 100vh;
+  height: 100vh;
+  min-height: 0;
   display: flex;
+  overflow: hidden;
   background: #eef4ef;
   color: var(--supply-text);
 }
@@ -862,15 +858,19 @@ onMounted(() => {
 
 .supply-main {
   min-width: 0;
+  height: 100vh;
+  min-height: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .supply-topbar {
-  position: sticky;
-  top: 0;
+  position: relative;
+  top: auto;
   z-index: 40;
+  flex: 0 0 auto;
   padding: 18px 26px 16px;
   border-bottom: 1px solid rgba(41, 105, 76, 0.13);
   background: rgba(247, 251, 247, 0.94);
@@ -1173,9 +1173,31 @@ onMounted(() => {
 .supply-content {
   width: 100%;
   max-width: 1660px;
+  flex: 1 1 auto;
+  min-height: 0;
   margin: 0 auto;
   padding: 20px 26px 34px;
   box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-behavior: auto;
+  scrollbar-gutter: stable;
+}
+
+.supply-content::-webkit-scrollbar {
+  width: 8px;
+}
+
+.supply-content::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: #bfd5c8;
+  background-clip: padding-box;
+}
+
+.supply-content::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .mobile-menu-btn {
