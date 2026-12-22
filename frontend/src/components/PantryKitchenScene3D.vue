@@ -357,17 +357,18 @@ let chefArmSpatula: any = null
 let chefEyes: any[] = []
 let chefShadow: any = null
 let chefRimLight: any = null
-let chefWeightLeg: any = null
-let chefFreeLeg: any = null
-/** 待机时轻微侧身，重心落在左腿；脸仍朝向镜头，不摆成对称站桩。 */
-let chefBaseRotation = 0.22
 /**
- * 厨师站在操作台左端，而不是房间正中：
- * - x=-0.55 位于台面左沿之外，让出中间的冰箱标签和右侧灶台；
- * - z=0.62 站在台前一步，既能看到围裙，也不压住菜谱书；
- * - yaw=0.22 让身体朝灶台方向轻侧，形成“冰箱—厨师—灶台”动线。
+ * 角色只保留很小的 Y 轴偏转，正面站立：
+ * 5.7° 已足够让身体略朝操作台，又不会让中轴线看起来歪斜。
  */
-const CHEF_HOME = { x: -0.55, z: 0.62, yaw: 0.22 }
+let chefBaseRotation = 0.1
+/**
+ * 厨师移到操作台正前方、地毯中心偏左的位置：
+ * - x=0.3 离开冰箱与台面之间的缝隙，站在地毯主要区域；
+ * - z=0.82 在台前一步，双脚完整落在毯面上；
+ * - yaw=0.1 仅 5.7°，正对镜头、略偏向操作台。
+ */
+const CHEF_HOME = { x: 0.3, z: 0.82, yaw: 0.1 }
 /** 角色整体缩到 86%，约比原版小 14%，避免像手办一样顶满画面。 */
 const CHEF_SCALE = 0.86
 // 灶台在厨师右前方，进入烹饪时先转身面向灶台，再走到台前；完成后回到 3/4 正面。
@@ -2843,13 +2844,6 @@ function buildChefArm(
   thumb.name = 'chef-thumb'
   forearmPivot.add(thumb)
 
-  if (side < 0) {
-    // 指向食材柜的食指：沿小臂方向多出一小截，抬手时自然形成“指向”而不是挥手。
-    const finger = chefCapsule(0.016, 0.095, skinMaterial, -0.018, -0.345, 0.012)
-    finger.name = 'chef-point-finger'
-    forearmPivot.add(finger)
-  }
-
   return shoulder
 }
 
@@ -2857,37 +2851,40 @@ function buildChef() {
 
   chefRoot = new THREE.Group()
   chefRoot.position.set(CHEF_HOME.x, 0, CHEF_HOME.z)
-  chefRoot.rotation.y = chefBaseRotation
+  // 根节点只允许 Y 轴偏转；X/Z 必须严格为 0，身体中轴线才能垂直地面。
+  chefRoot.rotation.set(0, chefBaseRotation, 0)
   chefRoot.scale.setScalar(CHEF_SCALE)
   scene.add(chefRoot)
 
   // 柔和接触阴影：径向渐变贴片比硬边圆形更像真实 AO，
-  // 脚下中心更深、边缘完全透明，角色不会再像悬浮的手办。
+  // 脚下中心更深、边缘完全透明；贴在毯面上、鞋底下方，脚底不会悬空。
   const shadowTexture = makeCanvasTexture(128, 128, (ctx, w, h) => {
     const gradient = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w * 0.48)
-    gradient.addColorStop(0, 'rgba(29, 24, 19, 0.58)')
-    gradient.addColorStop(0.38, 'rgba(29, 24, 19, 0.34)')
-    gradient.addColorStop(0.76, 'rgba(29, 24, 19, 0.1)')
-    gradient.addColorStop(1, 'rgba(29, 24, 19, 0)')
+    gradient.addColorStop(0, 'rgba(24, 19, 15, 0.76)')
+    gradient.addColorStop(0.3, 'rgba(24, 19, 15, 0.52)')
+    gradient.addColorStop(0.64, 'rgba(24, 19, 15, 0.2)')
+    gradient.addColorStop(1, 'rgba(24, 19, 15, 0)')
     ctx.fillStyle = gradient
     ctx.fillRect(0, 0, w, h)
   })
   chefShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.95, 1.18),
+    new THREE.PlaneGeometry(1.84, 1.1),
     new THREE.MeshBasicMaterial({
       map: shadowTexture,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.98,
       depthWrite: false,
       toneMapped: false,
     }),
   )
   chefShadow.rotation.x = -Math.PI / 2
-  chefShadow.position.set(CHEF_HOME.x, 0.018, CHEF_HOME.z)
+  // 地毯面在 y=0.014，阴影落在毯面上、脚底 0.016 之下。
+  chefShadow.position.set(CHEF_HOME.x, 0.015, CHEF_HOME.z)
   chefShadow.renderOrder = 1
   scene.add(chefShadow)
 
   chefBody = new THREE.Group()
+  chefBody.rotation.set(0, 0, 0)
   chefRoot.add(chefBody)
 
   const skin = clay(0xf4c6a3, { roughness: 0.82, clearcoat: 0.02, sheen: 0.22 })
@@ -2915,41 +2912,25 @@ function buildChef() {
   const buttonMat = clay(0xefd9b6, { roughness: 0.7, clearcoat: 0.05 })
   const hatMat = clay(0xfffdf5, { roughness: 0.92, clearcoat: 0.01, sheen: 0.3 })
 
-  // 不对称站姿：左腿承重、右腿微屈并向前外侧打开，避免双脚对称“站桩”。
+  // 自然直立站姿：双腿微开、脚掌完全朝前并平贴地面，不旋转任何腿骨。
+  // 鞋底最低点约为 y=0.016，刚好落在地毯面 y=0.014 上方。
   for (const side of [-1, 1]) {
-    const legRoot = new THREE.Group()
-    legRoot.position.set(side * 0.18, 0.51, 0)
-    legRoot.name = side < 0 ? 'chef-weight-leg' : 'chef-free-leg'
-    if (side < 0) {
-      // 承重腿：脚掌略外八，身体重量压在脚跟上。
-      legRoot.rotation.y = -0.055
-      legRoot.rotation.z = 0.032
-      chefWeightLeg = legRoot
-    } else {
-      // 放松腿：向前收半步、脚尖外开，形成自然的重心偏移。
-      legRoot.position.z = 0.035
-      legRoot.rotation.x = -0.085
-      legRoot.rotation.y = 0.24
-      legRoot.rotation.z = -0.052
-      chefFreeLeg = legRoot
-    }
-
-    const hip = sphere(0.16, pants, -side * 0.02, -0.005, 0, 1, 0.92, 1.02)
-    hip.name = 'chef-pants-hip'
-    const leg = chefCapsule(0.10, 0.22, pants, 0, -0.15, 0)
-    leg.name = 'chef-pants-leg'
-    const ankleCuff = cylinder(0.112, 0.105, 0.055, coatShade, 0, -0.31, 0)
+    const x = side * 0.19
+    const hip = sphere(0.16, pants, x, 0.506, 0, 1, 0.92, 1.02)
+    hip.name = side < 0 ? 'chef-pants-hip-left' : 'chef-pants-hip-right'
+    const leg = chefCapsule(0.10, 0.22, pants, x, 0.356, 0)
+    leg.name = side < 0 ? 'chef-pants-leg-left' : 'chef-pants-leg-right'
+    const ankleCuff = cylinder(0.112, 0.105, 0.055, coatShade, x, 0.196, 0)
     ankleCuff.name = 'chef-pants-cuff'
-    const sole = roundedBox(0.26, 0.055, 0.36, 0.065, shoeSole, 0, -0.462, 0.055)
+    const sole = roundedBox(0.26, 0.055, 0.36, 0.065, shoeSole, x, 0.0435, 0.055)
     sole.name = 'chef-shoe-sole'
-    const heel = roundedBox(0.12, 0.07, 0.12, 0.03, shoeSole, 0, -0.43, -0.08)
+    const heel = roundedBox(0.12, 0.07, 0.12, 0.03, shoeSole, x, 0.0755, -0.08)
     heel.name = 'chef-shoe-heel'
-    const shoeUpper = sphere(0.15, shoe, 0, -0.375, 0.072, 1.18, 0.7, 1.55)
+    const shoeUpper = sphere(0.15, shoe, x, 0.1305, 0.072, 1.18, 0.7, 1.55)
     shoeUpper.name = 'chef-shoe'
-    const toeHighlight = sphere(0.07, shoeHighlight, 0, -0.385, 0.205, 1.25, 0.5, 1.05)
+    const toeHighlight = sphere(0.07, shoeHighlight, x, 0.1205, 0.205, 1.25, 0.5, 1.05)
     toeHighlight.name = 'chef-shoe-toe'
-    legRoot.add(hip, leg, ankleCuff, sole, heel, shoeUpper, toeHighlight)
-    chefBody.add(legRoot)
+    chefBody.add(hip, leg, ankleCuff, sole, heel, shoeUpper, toeHighlight)
   }
 
   // 圆润的厨师服躯干（Lathe 曲面，不再是雪人球）
@@ -3084,19 +3065,19 @@ function buildChef() {
   bow.add(bowKnot)
   chefBody.add(bow)
 
-  // 手臂（肩部枢轴，肘部自然微屈；保留待机挥手与拿锅铲的动画接口）
+  // 手臂（肩部枢轴，肘部自然微屈；待机保持自然下垂/小幅前弯）
   chefArmWave = buildChefArm(-1, coat, skin, coatShade)
   chefArmWave.position.set(-0.43, 1.10, 0.02)
-  // 待机默认：左手抬起指向食材柜，而不是双臂垂直贴身体。
-  chefArmWave.rotation.z = -0.92
-  chefArmWave.rotation.x = -0.34
+  // 左臂贴近身体，向前弯约 10°，手轻放在身前。
+  chefArmWave.rotation.z = -0.16
+  chefArmWave.rotation.x = -0.18
   chefBody.add(chefArmWave)
 
   chefArmSpatula = buildChefArm(1, coat, skin, coatShade)
   chefArmSpatula.position.set(0.43, 1.10, 0.02)
-  // 右手在腰前握锅铲，肘部微收，形成非对称的“工作准备”姿态。
-  chefArmSpatula.rotation.z = 0.24
-  chefArmSpatula.rotation.x = -0.52
+  // 右臂在腰前握小锅铲，肘部微收，不向侧面张开。
+  chefArmSpatula.rotation.z = 0.12
+  chefArmSpatula.rotation.x = -0.28
   chefBody.add(chefArmSpatula)
 
   // 锅铲：木柄 + 有厚度的圆角铲头
@@ -3803,39 +3784,28 @@ function animateChef(t: number) {
     chefRoot.rotation.y = lerp(chefRoot.rotation.y, targetYaw, 0.075)
   }
 
-  // 待机只保留 4mm 的呼吸起伏，不再让整个人整体悬浮 2cm；
-  // 走路和庆祝才允许更大的上下位移，脚底始终贴着接触阴影。
+  // 待机时根节点不上下浮动，双脚始终踩实毯面；只有走路和庆祝才允许位移。
   const breath = Math.sin(t * 1.55)
   const bob =
-    breath * 0.004 +
     (walking ? Math.abs(Math.sin(t * 10.5)) * 0.05 : 0) +
-    (actionsActive ? Math.sin(t * 7) * 0.012 : 0) +
     (celebrate ? Math.abs(Math.sin(t * 8)) * 0.08 : 0)
   chefRoot.position.y = bob
+  // 身体中轴线严格垂直：X/Z 不参与任何待机或呼吸动画。
+  chefRoot.rotation.x = 0
+  chefRoot.rotation.z = 0
   if (chefShadow) {
     chefShadow.position.x = chefRoot.position.x
     chefShadow.position.z = chefRoot.position.z
-    // 走路时阴影稍稍拉开，站立/呼吸时保持稳定的落地接触。
-    chefShadow.scale.setScalar((1 - bob * 0.35) * (walking ? 1.04 : 1))
+    // 走路时阴影稍稍拉开；站立时保持稳定，不被呼吸缩放带跑。
+    chefShadow.scale.setScalar(walking ? 1.06 : 1)
   }
+  chefBody.rotation.set(0, 0, 0)
+  // 呼吸只做很轻微的躯干体积变化，从脚底向上生长，不带动身体倾斜。
   chefBody.scale.set(
-    1 + breath * 0.006,
-    1 + breath * 0.011,
-    1 + breath * 0.006,
+    1 + breath * 0.004,
+    1 + breath * 0.008,
+    1 + breath * 0.004,
   )
-  // 重心压在左腿，身体有非常轻的侧向偏移；右脚为放松腿，动作不同步。
-  chefBody.rotation.z = lerp(
-    chefBody.rotation.z,
-    (deploying || atStoveWindow ? 0 : 0.012) + Math.sin(t * 0.62) * 0.006,
-    0.05,
-  )
-  if (chefWeightLeg) {
-    chefWeightLeg.rotation.z = 0.032 + Math.sin(t * 0.62) * 0.004
-  }
-  if (chefFreeLeg) {
-    chefFreeLeg.rotation.x = -0.085 + Math.sin(t * 0.9 + 1.2) * 0.008
-    chefFreeLeg.rotation.y = 0.24 + Math.sin(t * 0.52) * 0.012
-  }
 
   // 眨眼
   if (t > nextBlink) {
@@ -3856,14 +3826,14 @@ function animateChef(t: number) {
     let focusNod = 0
     if (!atStoveWindow && !deploying && chefGestureWeight > 0.01) {
       if (chefFocus === 'ingredients') {
-        focusYaw = -0.44
-        focusNod = 0.035
+        focusYaw = -0.32
+        focusNod = 0.03
       } else if (chefFocus === 'stove') {
-        focusYaw = 0.38
-        focusNod = -0.025
+        focusYaw = 0.28
+        focusNod = -0.02
       } else if (chefFocus === 'book') {
-        focusYaw = 0.3
-        focusNod = 0.055
+        focusYaw = 0.24
+        focusNod = 0.045
       }
     }
     const idleYaw = Math.sin(t * 0.48) * 0.045 + Math.sin(t * 0.17 + 1.1) * 0.018
@@ -3871,8 +3841,8 @@ function animateChef(t: number) {
     chefHeadYaw = lerp(chefHeadYaw, targetHeadYaw, 0.075)
     chefHead.rotation.y = chefHeadYaw
     const headTilt = planning
-      ? Math.sin(t * 1.2) * 0.08
-      : Math.sin(t * 1.1) * 0.022 + focusYaw * 0.035
+      ? Math.sin(t * 1.2) * 0.04
+      : Math.sin(t * 1.1) * 0.012 + focusYaw * 0.015
     chefHead.rotation.z = lerp(chefHead.rotation.z, headTilt, 0.06)
     chefHead.rotation.x = lerp(
       chefHead.rotation.x,
@@ -3882,7 +3852,7 @@ function animateChef(t: number) {
   }
   if (chefHat) {
     // 帽子滞后于头部的微小晃动，增加柔软织物的感觉。
-    chefHat.rotation.z = Math.sin(t * 1.5) * 0.022 - chefHeadYaw * 0.18
+    chefHat.rotation.z = Math.sin(t * 1.5) * 0.018 - chefHeadYaw * 0.1
     chefHat.position.y = 0.35 + Math.sin(t * 1.7) * 0.007
   }
 
@@ -3891,24 +3861,24 @@ function animateChef(t: number) {
   const prepReady = atStoveWindow && !actionsActive && t < chefCookActionAt && prepPose > 0
   if (chefArmWave) {
     if (celebrate) {
-      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, -2.55, 0.14)
-      chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, 0, 0.1)
+      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, -0.72, 0.14)
+      chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, -0.18, 0.1)
     } else if (prepReady) {
-      chefArmWave.rotation.z = lerp(-0.06, 0.3, prepPose)
-      chefArmWave.rotation.x = lerp(-0.08, -0.95, prepPose)
+      chefArmWave.rotation.z = lerp(-0.16, 0.22, prepPose)
+      chefArmWave.rotation.x = lerp(-0.18, -0.82, prepPose)
     } else if (atStoveWindow && actionsActive) {
       chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, -0.18, 0.14)
       chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, -0.2, 0.1)
     } else if (t < waveUntil) {
-      // 只有用户点击厨师时才挥手；不再每 6 秒自动抬手，避免机械循环。
-      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, -2.12 + Math.sin(t * 11) * 0.2, 0.2)
-      chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, 0, 0.12)
+      // 只有用户点击厨师时才抬手；幅度收在身体轮廓附近，不再大幅横摆。
+      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, -0.62 + Math.sin(t * 11) * 0.08, 0.2)
+      chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, -0.2, 0.12)
     } else {
-      // 待机主手势：左手抬到胸肩高度，食指指向左侧食材柜。
-      const idleZ = -0.92 + Math.sin(t * 0.9) * 0.045
-      const idleX = -0.34 + Math.sin(t * 0.66 + 0.7) * 0.035
-      const focusZ = chefFocus === 'ingredients' ? -1.4 : chefFocus === 'idle' ? idleZ : -0.46
-      const focusX = chefFocus === 'ingredients' ? -0.6 : chefFocus === 'idle' ? idleX : -0.16
+      // 待机：左臂自然下垂、微微前弯；选中食材时只做小幅抬手示意。
+      const idleZ = -0.16 + Math.sin(t * 0.9) * 0.02
+      const idleX = -0.18 + Math.sin(t * 0.66 + 0.7) * 0.018
+      const focusZ = chefFocus === 'ingredients' ? -0.32 : -0.1
+      const focusX = chefFocus === 'ingredients' ? -0.3 : -0.12
       const targetZ = lerp(idleZ, focusZ, chefGestureWeight)
       const targetX = lerp(idleX, focusX, chefGestureWeight)
       chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, targetZ, 0.13)
@@ -3917,11 +3887,11 @@ function animateChef(t: number) {
   }
   if (chefArmSpatula) {
     if (celebrate) {
-      chefArmSpatula.rotation.z = lerp(chefArmSpatula.rotation.z, 2.35, 0.16)
-      chefArmSpatula.rotation.x = lerp(chefArmSpatula.rotation.x, -0.2, 0.12)
+      chefArmSpatula.rotation.z = lerp(chefArmSpatula.rotation.z, 0.9, 0.16)
+      chefArmSpatula.rotation.x = lerp(chefArmSpatula.rotation.x, -0.3, 0.12)
     } else if (prepReady) {
-      chefArmSpatula.rotation.z = lerp(0.16, -0.3, prepPose)
-      chefArmSpatula.rotation.x = lerp(-0.16, -0.95, prepPose)
+      chefArmSpatula.rotation.z = lerp(0.12, -0.22, prepPose)
+      chefArmSpatula.rotation.x = lerp(-0.28, -0.88, prepPose)
     } else if (atStoveWindow) {
       if (actionsActive) {
         chefArmSpatula.rotation.z = lerp(chefArmSpatula.rotation.z, 0.5, 0.14)
@@ -3931,14 +3901,14 @@ function animateChef(t: number) {
         chefArmSpatula.rotation.x = lerp(chefArmSpatula.rotation.x, -0.16, 0.12)
       }
     } else if (planning) {
-      chefArmSpatula.rotation.z = lerp(chefArmSpatula.rotation.z, 1.75, 0.1)
-      chefArmSpatula.rotation.x = lerp(chefArmSpatula.rotation.x, -0.4, 0.1)
+      chefArmSpatula.rotation.z = lerp(chefArmSpatula.rotation.z, 0.52, 0.1)
+      chefArmSpatula.rotation.x = lerp(chefArmSpatula.rotation.x, -0.55, 0.1)
     } else {
-      // 右手握锅铲放在腰前；指向灶台/菜谱时抬起锅铲，形成第二层交互反馈。
-      const idleZ = 0.24 + Math.sin(t * 1.15 + 0.4) * 0.025
-      const idleX = -0.52 + Math.sin(t * 0.84) * 0.028
-      const focusZ = chefFocus === 'stove' ? 0.82 : chefFocus === 'book' ? 0.62 : idleZ
-      const focusX = chefFocus === 'stove' ? -0.92 : chefFocus === 'book' ? -0.78 : idleX
+      // 右手始终握着小锅铲放在腰前；关注灶台/菜谱时只做小幅抬起。
+      const idleZ = 0.12 + Math.sin(t * 1.15 + 0.4) * 0.018
+      const idleX = -0.28 + Math.sin(t * 0.84) * 0.02
+      const focusZ = chefFocus === 'stove' ? 0.34 : chefFocus === 'book' ? 0.28 : idleZ
+      const focusX = chefFocus === 'stove' ? -0.45 : chefFocus === 'book' ? -0.4 : idleX
       chefArmSpatula.rotation.z = lerp(
         chefArmSpatula.rotation.z,
         lerp(idleZ, focusZ, chefGestureWeight),
