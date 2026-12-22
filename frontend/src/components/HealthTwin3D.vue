@@ -108,8 +108,6 @@ const dragging = ref(false)
 
 let modelGroup: any = null
 let modelRoot: any = null
-let modelShell: any = null
-let modelHalo: any = null
 let modelAura: any = null
 let modelAuraParticles: any = null
 let modelAuraTexture: any = null
@@ -397,8 +395,6 @@ function disposeModel() {
   disposeObject3D(modelGroup)
   modelGroup = null
   modelRoot = null
-  modelShell = null
-  modelHalo = null
   modelHitMeshes = []
   accentGroup = null
   heartGlow = null
@@ -807,97 +803,6 @@ function animateHologramAccents() {
 }
 
 /**
- * 在玻璃人体外再叠一层很薄的青色菲涅尔边缘光。
- * 只勾轮廓，不覆盖胸腹内部，避免把青蓝人体重新洗成暖色。
- */
-function addHoloShell(root: any, sourceMesh: any) {
-  const material = new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 } },
-    vertexShader: `
-      varying vec3 vNormal;
-      varying vec3 vView;
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        vNormal = normalize(normalMatrix * normal);
-        vView = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: `
-      precision highp float;
-      uniform float uTime;
-      varying vec3 vNormal;
-      varying vec3 vView;
-      varying vec2 vUv;
-      void main() {
-        float rim = pow(1.0 - clamp(dot(normalize(vNormal), normalize(vView)), 0.0, 1.0), 2.6);
-        float scanBand = 0.035 * smoothstep(0.035, 0.0, abs(vUv.y - fract(uTime * 0.045)));
-        float pulse = 0.84 + 0.16 * sin(uTime * 1.8);
-        vec3 color = vec3(0.1, 0.7, 0.92);
-        float alpha = (rim * 0.42 + scanBand * 0.7) * pulse;
-        gl_FragColor = vec4(color * (0.75 + rim * 0.9), alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.FrontSide,
-  })
-  const shell = new THREE.Mesh(sourceMesh.geometry, material)
-  shell.position.copy(sourceMesh.position)
-  shell.quaternion.copy(sourceMesh.quaternion)
-  shell.scale.copy(sourceMesh.scale).multiplyScalar(1.008)
-  shell.renderOrder = 3
-  shell.frustumCulled = false
-  // 放到与原 Mesh 同一个父节点下，嵌套节点的局部变换也能严格对齐。
-  const shellParent = sourceMesh.parent || root
-  shellParent.add(shell)
-  modelShell = shell
-
-  // 第二层更宽的外发光只渲染背面，只在轮廓外侧形成柔和光晕，不覆盖面罩和少量热区。
-  const haloMaterial = new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 } },
-    vertexShader: `
-      varying vec3 vNormal;
-      varying vec3 vView;
-      void main() {
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        vNormal = normalize(normalMatrix * normal);
-        vView = normalize(-mv.xyz);
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: `
-      precision highp float;
-      uniform float uTime;
-      varying vec3 vNormal;
-      varying vec3 vView;
-      void main() {
-        float edge = 1.0 - clamp(dot(normalize(vNormal), normalize(vView)), 0.0, 1.0);
-        float glow = pow(edge, 1.45);
-        float pulse = 0.72 + 0.28 * sin(uTime * 1.25);
-        gl_FragColor = vec4(vec3(0.12, 0.72, 0.9) * (0.8 + glow), glow * 0.18 * pulse);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.BackSide,
-  })
-  const halo = new THREE.Mesh(sourceMesh.geometry, haloMaterial)
-  halo.position.copy(sourceMesh.position)
-  halo.quaternion.copy(sourceMesh.quaternion)
-  halo.scale.copy(sourceMesh.scale).multiplyScalar(1.035)
-  halo.renderOrder = 1
-  halo.frustumCulled = false
-  const haloParent = sourceMesh.parent || root
-  haloParent.add(halo)
-  modelHalo = halo
-}
-
-/**
  * 隐形器官命中体：跟随模型旋转，尺寸很小，不影响画面；
  * 用于保留原来“点人体器官切换建议”的交互。
  */
@@ -989,13 +894,8 @@ function loadModel(urlIndex = 0) {
         sizeZ: size.z,
       }
 
-      let sourceMesh: any = null
-      root.traverse((object: any) => {
-        if (object.isMesh && object.material && !sourceMesh) sourceMesh = object
-      })
       // 保留原 GLB 的解剖 baseColor 贴图，重新打光做成青蓝全息材质。
       applyHologramMaterial(root)
-      if (sourceMesh) addHoloShell(root, sourceMesh)
       addModelHits(root)
 
       modelRoot = root
@@ -1249,12 +1149,6 @@ function tick(now: number) {
   if (modelGroup) {
     applyModelTransform()
   }
-  if (modelShell?.material?.uniforms?.uTime) {
-    modelShell.material.uniforms.uTime.value = elapsed
-  }
-  if (modelHalo?.material?.uniforms?.uTime) {
-    modelHalo.material.uniforms.uTime.value = elapsed
-  }
   animateHologramAccents()
   updateAuraParticles(delta)
   renderer.render(scene, camera)
@@ -1282,8 +1176,6 @@ function cleanup() {
   }
   modelGroup = null
   modelRoot = null
-  modelShell = null
-  modelHalo = null
   modelAura = null
   modelAuraParticles = null
   modelAuraTexture = null
