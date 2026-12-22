@@ -11,7 +11,7 @@ import FavoritesView from '@/views/FavoritesView.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
 import { useWeatherStore } from '@/stores/weather'
 import OfflineShoppingMemo from '@/components/OfflineShoppingMemo.vue'
-import HealthTwin2D from '@/components/HealthTwin2D.vue'
+import HealthTwin3D from '@/components/HealthTwin3D.vue'
 import HealthProfileEmptyGuide from '@/components/HealthProfileEmptyGuide.vue'
 import PantryKitchen3D from '@/components/PantryKitchen3D.vue'
 import PantryRecipeBook from '@/components/PantryRecipeBook.vue'
@@ -219,8 +219,8 @@ let previousBodyOverflow = ''
 const isHealthProfilePage = computed(() => route.name === 'health-profile')
 const healthTwinScanTick = ref(0)
 const healthTwinSelected = ref('')
-// 全息人体统一走 SVG 医学绘制：桌面与移动端同一比例、同一套护盾/热区，避免 GLB 头罩与爪状手。
-const healthTwinComponent = HealthTwin2D
+// 桌面大屏加载本地人体解剖 GLB；WebGL 不可用时由组件内部降级为 SVG 医学人体。
+const healthTwinComponent = HealthTwin3D
 const loading = ref(false)
 const errorMessage = ref('')
 const items = ref<PantryItem[]>([])

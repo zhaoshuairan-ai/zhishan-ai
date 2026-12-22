@@ -79,18 +79,31 @@ let elapsed = 0
 
 const BASE_TARGET_Y = -0.16
 const CAMERA_Z = 7.2
-const MODEL_URL = '/assets/anatomy-body.glb'
+/**
+ * public 下的中文文件必须逐段 encodeURI，否则部分静态服务器/浏览器组合会把
+ * 中文路径直接转成乱码。再保留 human-anatomy.glb 作为部署时的兼容文件名。
+ */
+const MODEL_FILE_NAME = '人体解剖3d模型.glb'
+const MODEL_URLS = [
+  `/assets/${encodeURI(MODEL_FILE_NAME)}`,
+  '/assets/human-anatomy.glb',
+]
 const MODEL_BASE_YAW = -Math.PI / 2
 const MODEL_HEIGHT_RATIO = 0.62
-const MODEL_YAW_LIMIT = Math.PI / 4
+// 拖拽允许完整观察一周；双击恢复到正面。
+const MODEL_YAW_LIMIT = Math.PI
 const MODEL_RING_GAP = 20
 const MODEL_MIN_HEIGHT = 2.7
 const MODEL_MAX_HEIGHT = 3.65
+const MODEL_ZOOM_MIN = 0.9
+const MODEL_ZOOM_MAX = 1.1
+const MODEL_WHEEL_SENSITIVITY = 0.0012
 
 const modelState = ref<'loading' | 'ready' | 'error'>('loading')
 const modelProgress = ref(0)
 const modelError = ref('')
 const modelYaw = ref(0)
+const modelZoom = ref(1)
 const dragging = ref(false)
 
 let modelGroup: any = null
@@ -101,7 +114,6 @@ let modelAura: any = null
 let modelAuraParticles: any = null
 let modelAuraTexture: any = null
 let accentGroup: any = null
-let holoMaterials: any[] = []
 let heartGlow: any = null
 let heartRing: any = null
 let heartLine: any = null
@@ -110,8 +122,14 @@ let metabolicNode: any = null
 let jointMotes: any[] = []
 let allergyMotes: any[] = []
 let allergyGroup: any = null
-let headRim: any = null
-let modelBaseMetrics: { minY: number; centerX: number; centerZ: number; sizeY: number } | null = null
+let modelBaseMetrics: {
+  minY: number
+  centerX: number
+  centerZ: number
+  sizeX: number
+  sizeY: number
+  sizeZ: number
+} | null = null
 let modelDisplayHeight = 0
 let modelHitMeshes: any[] = []
 let modelLoadSeq = 0
@@ -348,7 +366,8 @@ function targetModelHeight() {
 
 function fitModelToViewport() {
   if (!modelRoot || !modelBaseMetrics) return
-  const height = targetModelHeight()
+  // 先按绿圈内框自适应，再叠加有限的滚轮缩放；缩放从脚底向上发生。
+  const height = targetModelHeight() * modelZoom.value
   modelDisplayHeight = height
   const scale = height / Math.max(0.0001, modelBaseMetrics.sizeY)
   modelRoot.scale.setScalar(scale)
@@ -382,7 +401,6 @@ function disposeModel() {
   modelHalo = null
   modelHitMeshes = []
   accentGroup = null
-  holoMaterials = []
   heartGlow = null
   heartRing = null
   heartLine = null
@@ -391,7 +409,6 @@ function disposeModel() {
   jointMotes = []
   allergyMotes = []
   allergyGroup = null
-  headRim = null
   if (modelAura) modelAura.visible = false
   if (modelAuraParticles) modelAuraParticles.visible = false
 }
@@ -545,138 +562,6 @@ function makeSoftGlowTexture() {
   return texture
 }
 
-function registerHoloMaterial(material: any) {
-  holoMaterials.push(material)
-  return material
-}
-
-function makeBodyMaterial() {
-  return registerHoloMaterial(
-    new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uDeep: { value: new THREE.Color('#031826') },
-        uCyan: { value: new THREE.Color('#44dcff') },
-      },
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vView;
-        varying vec3 vLocal;
-        void main() {
-          vLocal = position;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vNormal = normalize(normalMatrix * normal);
-          vView = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        precision highp float;
-        uniform float uTime;
-        uniform vec3 uDeep;
-        uniform vec3 uCyan;
-        varying vec3 vNormal;
-        varying vec3 vView;
-        varying vec3 vLocal;
-
-        void main() {
-          float ndv = abs(dot(normalize(vNormal), normalize(vView)));
-          float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.15);
-          // 极细扫描线：只做一层很淡的呼吸光，不产生肌肉噪点。
-          float scanPhase = fract(vLocal.y * 21.0 - uTime * 0.14);
-          float scan = 1.0 - smoothstep(0.0, 0.032, abs(scanPhase - 0.5));
-          float lowerCool = smoothstep(0.0, 0.34, vLocal.y);
-          vec3 color = mix(uDeep, uCyan, clamp(rim * 1.05 + scan * 0.08, 0.0, 1.0));
-          color += uCyan * lowerCool * 0.018;
-          float alpha = 0.135 + rim * 0.33 + scan * 0.032;
-          gl_FragColor = vec4(color, alpha);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      depthTest: true,
-      side: THREE.DoubleSide,
-      blending: THREE.NormalBlending,
-    }),
-  )
-}
-
-function makeHeadMaterial() {
-  return registerHoloMaterial(
-    new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vView;
-        varying vec3 vLocal;
-        void main() {
-          vLocal = position;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vNormal = normalize(normalMatrix * normal);
-          vView = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        precision highp float;
-        uniform float uTime;
-        varying vec3 vNormal;
-        varying vec3 vView;
-        varying vec3 vLocal;
-        void main() {
-          float ndv = abs(dot(normalize(vNormal), normalize(vView)));
-          float rim = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.75);
-          float visor = smoothstep(0.35, 0.82, vLocal.x) * (1.0 - smoothstep(0.48, 0.82, abs(vLocal.y)));
-          float band = 1.0 - smoothstep(0.0, 0.055, abs(fract(vLocal.y * 8.0 - uTime * 0.07) - 0.5));
-          vec3 deep = vec3(0.025, 0.13, 0.22);
-          vec3 cyan = vec3(0.22, 0.82, 1.0);
-          vec3 color = mix(deep, cyan, clamp(rim * 0.95 + visor * 0.12 + band * 0.05, 0.0, 1.0));
-          float alpha = 0.3 + rim * 0.34 + visor * 0.06 + band * 0.02;
-          gl_FragColor = vec4(color, alpha);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.NormalBlending,
-    }),
-  )
-}
-
-function makeHeadGlowMaterial() {
-  return registerHoloMaterial(
-    new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vView;
-        void main() {
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vNormal = normalize(normalMatrix * normal);
-          vView = normalize(-mv.xyz);
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        precision highp float;
-        uniform float uTime;
-        varying vec3 vNormal;
-        varying vec3 vView;
-        void main() {
-          float edge = 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vView))), 0.0, 1.0);
-          float glow = pow(edge, 1.5);
-          float pulse = 0.82 + 0.18 * sin(uTime * 1.4);
-          gl_FragColor = vec4(vec3(0.16, 0.72, 1.0) * (0.9 + glow), glow * 0.22 * pulse);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.BackSide,
-    }),
-  )
-}
-
 function addGlowSprite(
   parent: any,
   texture: any,
@@ -717,63 +602,8 @@ function buildHologramAccents(root: any) {
   const glowTexture = makeSoftGlowTexture()
   if (!glowTexture) return
 
-  // 头部：光滑的青色面罩 + 一圈很细的轮廓光，彻底盖掉骷髅眼窝/牙齿等贴图细节。
-  const head = new THREE.Group()
-  head.position.set(0.012, 0.895, 0)
-  group.add(head)
-
-  const maskGeometry = new THREE.SphereGeometry(1, 64, 48)
-  const mask = new THREE.Mesh(maskGeometry, makeHeadMaterial())
-  mask.scale.set(0.078, 0.104, 0.071)
-  mask.renderOrder = 4
-  head.add(mask)
-
-  headRim = new THREE.Mesh(maskGeometry, makeHeadGlowMaterial())
-  headRim.scale.set(0.082, 0.109, 0.075)
-  headRim.renderOrder = 3
-  head.add(headRim)
-
-  // 面罩前脸只给一层柔光，不画眼睛/嘴，避免任何“人脸恐怖谷”。
-  const visor = new THREE.Mesh(
-    new THREE.SphereGeometry(1, 48, 32),
-    new THREE.MeshBasicMaterial({
-      color: 0x57ddff,
-      transparent: true,
-      opacity: 0.1,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    }),
-  )
-  visor.position.set(0.064, 0.004, 0)
-  visor.scale.set(0.009, 0.072, 0.056)
-  visor.renderOrder = 5
-  head.add(visor)
-
-  // 极细椭圆面罩轮廓，只做“全息显示面”的边界，不形成五官。
-  const faceRingPoints: any[] = []
-  for (let index = 0; index < 64; index += 1) {
-    const angle = (index / 64) * Math.PI * 2
-    faceRingPoints.push(
-      new THREE.Vector3(
-        0.078,
-        0.004 + Math.cos(angle) * 0.071,
-        Math.sin(angle) * 0.052,
-      ),
-    )
-  }
-  const faceRing = new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints(faceRingPoints),
-    new THREE.LineBasicMaterial({
-      color: 0x83ecff,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }),
-  )
-  faceRing.renderOrder = 6
-  head.add(faceRing)
+  // 头部不再套光滑面罩：保留 GLB 真实的颅骨/面部解剖轮廓，
+  // 青蓝边缘光由模型外层的 Fresnel shell 统一负责。
 
   // 心脏：一小团红/琥珀柔光 + 细线环 + 极小心电折线。
   heartGlow = addGlowSprite(group, glowTexture, 0xff4f4d, [0.116, 0.682, 0.018], 0.086, 0.58)
@@ -898,17 +728,47 @@ function syncAccentScale() {
   if (accentGroup) accentGroup.scale.setScalar(modelDisplayHeight || targetModelHeight())
 }
 
+/**
+ * 保留 GLB 自带的 baseColor 解剖贴图，再用冷色 PBR + 轻微自发光压成全息质感。
+ * 不再把整个模型替换成纯色半透明 Shader，避免肌肉、器官纹理被洗成一块蓝色。
+ */
 function applyHologramMaterial(root: any) {
-  const bodyMaterial = makeBodyMaterial()
+  const disposedSources = new Set<any>()
+  const maxAnisotropy = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 1)
+
   root.traverse((object: any) => {
     if (!object.isMesh || !object.material) return
-    const materials = Array.isArray(object.material) ? object.material : [object.material]
-    for (const material of materials) {
-      material?.map?.dispose?.()
-      if (material?.emissiveMap && material.emissiveMap !== material.map) material.emissiveMap.dispose?.()
-      material?.dispose?.()
-    }
-    object.material = bodyMaterial
+    const sourceMaterials = Array.isArray(object.material) ? object.material : [object.material]
+    const converted = sourceMaterials.map((source: any) => {
+      const map = source?.map || null
+      if (map) {
+        map.colorSpace = THREE.SRGBColorSpace
+        map.anisotropy = Math.max(map.anisotropy || 1, maxAnisotropy)
+        map.needsUpdate = true
+      }
+      const material = new THREE.MeshStandardMaterial({
+        name: 'health-twin-anatomy-holo',
+        map,
+        color: new THREE.Color(map ? '#c6f4ff' : '#78ddff'),
+        emissive: new THREE.Color('#0a4052'),
+        emissiveMap: map,
+        emissiveIntensity: map ? 0.32 : 0.18,
+        metalness: 0.06,
+        roughness: 0.58,
+        transparent: true,
+        opacity: 0.94,
+        side: THREE.DoubleSide,
+        depthWrite: true,
+      })
+      // 只释放原材质，复用它的贴图；下方 holo shell 与模型仍共享几何。
+      if (source && !disposedSources.has(source)) {
+        source.dispose?.()
+        disposedSources.add(source)
+      }
+      return material
+    })
+
+    object.material = converted.length === 1 ? converted[0] : converted
     object.renderOrder = 2
     object.frustumCulled = false
   })
@@ -991,7 +851,9 @@ function addHoloShell(root: any, sourceMesh: any) {
   shell.scale.copy(sourceMesh.scale).multiplyScalar(1.008)
   shell.renderOrder = 3
   shell.frustumCulled = false
-  root.add(shell)
+  // 放到与原 Mesh 同一个父节点下，嵌套节点的局部变换也能严格对齐。
+  const shellParent = sourceMesh.parent || root
+  shellParent.add(shell)
   modelShell = shell
 
   // 第二层更宽的外发光只渲染背面，只在轮廓外侧形成柔和光晕，不覆盖面罩和少量热区。
@@ -1030,7 +892,8 @@ function addHoloShell(root: any, sourceMesh: any) {
   halo.scale.copy(sourceMesh.scale).multiplyScalar(1.035)
   halo.renderOrder = 1
   halo.frustumCulled = false
-  root.add(halo)
+  const haloParent = sourceMesh.parent || root
+  haloParent.add(halo)
   modelHalo = halo
 }
 
@@ -1062,11 +925,17 @@ function addModelHits(root: any) {
   })
   const group = new THREE.Group()
   group.name = 'health-twin-region-hits'
+  const metrics = modelBaseMetrics
   for (const hit of hits) {
     const mesh = new THREE.Mesh(geometry, material)
-    // GLB 原始坐标：Y 为身高，Z 为左右，+X 为正面（模型最终会旋转到面向镜头）。
-    mesh.position.set(0.085, 1 - hit.y / 700, ((hit.x - 200) / 400) * 0.56)
-    mesh.scale.setScalar(hit.r)
+    // 以 GLB 的真实包围盒归一化：Y 为身高，Z 为左右，+X 为正面（模型最终转向镜头）。
+    const y = metrics
+      ? metrics.minY + (1 - hit.y / 700) * metrics.sizeY
+      : 1 - hit.y / 700
+    const z = metrics ? ((hit.x - 200) / 400) * metrics.sizeZ * 0.96 : 0
+    const x = metrics ? metrics.centerX + metrics.sizeX * 0.46 : 0.085
+    mesh.position.set(x, y, z)
+    mesh.scale.setScalar(hit.r * (metrics?.sizeY || 1))
     mesh.userData.region = hit.key
     mesh.frustumCulled = false
     group.add(mesh)
@@ -1083,9 +952,11 @@ function applyModelTransform() {
   modelGroup.scale.setScalar(1)
 }
 
-function loadModel() {
+function loadModel(urlIndex = 0) {
   if (!scene || disposed) return
   const sequence = ++modelLoadSeq
+  const sourceUrl = MODEL_URLS[urlIndex]
+  if (!sourceUrl) return
   disposeModel()
   modelState.value = 'loading'
   modelProgress.value = 0
@@ -1093,7 +964,7 @@ function loadModel() {
 
   const loader = new GLTFLoader()
   loader.load(
-    MODEL_URL,
+    sourceUrl,
     (gltf: any) => {
       if (disposed || sequence !== modelLoadSeq) {
         disposeObject3D(gltf.scene)
@@ -1103,18 +974,26 @@ function loadModel() {
       const box = new THREE.Box3().setFromObject(root)
       const size = box.getSize(new THREE.Vector3())
       const center = box.getCenter(new THREE.Vector3())
+      if (!Number.isFinite(size.y) || size.y <= 0.0001) {
+        modelState.value = 'error'
+        modelError.value = '模型内容为空，请检查 GLB 文件是否完整。'
+        disposeObject3D(root)
+        return
+      }
       modelBaseMetrics = {
         minY: box.min.y,
         centerX: center.x,
         centerZ: center.z,
+        sizeX: size.x,
         sizeY: size.y,
+        sizeZ: size.z,
       }
 
       let sourceMesh: any = null
       root.traverse((object: any) => {
         if (object.isMesh && object.material && !sourceMesh) sourceMesh = object
       })
-      // 不再使用解剖贴图；全身统一重绘为青蓝透明玻璃材质。
+      // 保留原 GLB 的解剖 baseColor 贴图，重新打光做成青蓝全息材质。
       applyHologramMaterial(root)
       if (sourceMesh) addHoloShell(root, sourceMesh)
       addModelHits(root)
@@ -1146,8 +1025,18 @@ function loadModel() {
     },
     (error: any) => {
       if (disposed || sequence !== modelLoadSeq) return
+      const nextIndex = urlIndex + 1
+      if (nextIndex < MODEL_URLS.length) {
+        console.warn(
+          `[health-twin] 模型 ${sourceUrl} 加载失败，尝试兼容文件名 ${MODEL_URLS[nextIndex]}。`,
+          error,
+        )
+        loadModel(nextIndex)
+        return
+      }
       modelState.value = 'error'
-      modelError.value = '模型文件无法加载，请检查网络或资源路径后重试。'
+      modelError.value =
+        '模型文件无法加载。请确认 public/assets/人体解剖3d模型.glb 存在；若部署环境不支持中文文件名，可将文件改名为 human-anatomy.glb 后刷新。'
       setModelAuraVisible(false)
       console.warn('[health-twin] 3D 人体模型加载失败，保留全息底座。', error)
     },
@@ -1156,7 +1045,7 @@ function loadModel() {
 
 function retryModel() {
   if (disposed || !scene) return
-  loadModel()
+  loadModel(0)
 }
 
 function pickRegion(event: PointerEvent) {
@@ -1237,8 +1126,20 @@ function onStageClick(event: MouseEvent) {
   if (key) chooseRegion(key)
 }
 
+function onWheel(event: WheelEvent) {
+  if (modelState.value !== 'ready') return
+  const unit =
+    event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? Math.max(1, window.innerHeight) : 1
+  const next = modelZoom.value - event.deltaY * unit * MODEL_WHEEL_SENSITIVITY
+  modelZoom.value = clamp(next, MODEL_ZOOM_MIN, MODEL_ZOOM_MAX)
+  fitModelToViewport()
+}
+
 function resetModelView() {
   modelYaw.value = 0
+  modelZoom.value = 1
+  fitModelToViewport()
+  applyModelTransform()
 }
 
 function buildScene() {
@@ -1259,6 +1160,9 @@ function buildScene() {
   renderer.setSize(width, height, false)
   renderer.setClearColor(0x000000, 0)
   renderer.outputColorSpace = THREE.SRGBColorSpace
+  // 解剖贴图比原来的纯色 Shader 更亮，用 ACES 压住高光，保留肌肉/器官层次。
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 0.9
   host.value.appendChild(renderer.domElement)
   const canvasElement = renderer.domElement as HTMLCanvasElement
   canvas = canvasElement
@@ -1275,18 +1179,18 @@ function buildScene() {
   scene.add(particles)
 
   // 模型需要真实光照；底色仍然由透明 WebGL 画布和深蓝舞台提供。
-  scene.add(new THREE.AmbientLight(0x9ed9e4, 1.75))
-  const keyLight = new THREE.DirectionalLight(0xdcf9ff, 3.15)
+  scene.add(new THREE.AmbientLight(0x9ed9e4, 1.2))
+  const keyLight = new THREE.DirectionalLight(0xdcf9ff, 2.1)
   keyLight.position.set(3.4, 5.2, 5.5)
   scene.add(keyLight)
-  const rimLight = new THREE.DirectionalLight(0x59c9df, 1.35)
+  const rimLight = new THREE.DirectionalLight(0x59c9df, 1.7)
   rimLight.position.set(-4.2, 2.4, 3.4)
   scene.add(rimLight)
-  const frontFill = new THREE.PointLight(0x8fe8ff, 3.0, 6.5, 2)
+  const frontFill = new THREE.PointLight(0x8fe8ff, 1.8, 6.5, 2)
   frontFill.position.set(0, 2.2, 2.7)
   scene.add(frontFill)
   // 全身只保留冷色补光；红/橙/金只由热区 Sprite 局部表达。
-  const chestFill = new THREE.PointLight(0x3fcfff, 1.8, 3.2, 2)
+  const chestFill = new THREE.PointLight(0x3fcfff, 1.1, 3.2, 2)
   chestFill.position.set(0.3, 0.8, 1.2)
   scene.add(chestFill)
 
@@ -1351,9 +1255,6 @@ function tick(now: number) {
   if (modelHalo?.material?.uniforms?.uTime) {
     modelHalo.material.uniforms.uTime.value = elapsed
   }
-  for (const material of holoMaterials) {
-    if (material?.uniforms?.uTime) material.uniforms.uTime.value = elapsed
-  }
   animateHologramAccents()
   updateAuraParticles(delta)
   renderer.render(scene, camera)
@@ -1387,7 +1288,6 @@ function cleanup() {
   modelAuraParticles = null
   modelAuraTexture = null
   accentGroup = null
-  holoMaterials = []
   heartGlow = null
   heartRing = null
   heartLine = null
@@ -1396,7 +1296,6 @@ function cleanup() {
   jointMotes = []
   allergyMotes = []
   allergyGroup = null
-  headRim = null
   modelBaseMetrics = null
   modelDisplayHeight = 0
   modelHitMeshes = []
@@ -1547,16 +1446,20 @@ onBeforeUnmount(() => {
       <div
         class="health-twin-3d-stage"
         :class="{ 'is-dragging': dragging }"
+        :data-model-state="modelState"
+        :data-model-yaw="modelYaw.toFixed(3)"
+        :data-model-zoom="modelZoom.toFixed(3)"
         @pointerdown="beginDrag"
         @pointermove="onPointerMove"
         @pointerleave="onPointerLeave"
         @click="onStageClick"
         @dblclick="resetModelView"
+        @wheel.prevent="onWheel"
       >
         <div ref="host" class="health-twin-base3d" aria-hidden="true" />
         <div v-if="modelState === 'loading'" class="health-twin-model-status" role="status" aria-live="polite">
           <i class="health-twin-model-spinner" aria-hidden="true" />
-          <span>正在载入 3D 人体模型{{ modelProgress > 0 ? ` · ${Math.round(modelProgress * 100)}%` : '…' }}</span>
+          <span>正在载入 3D 解剖模型{{ modelProgress > 0 ? ` · ${Math.round(modelProgress * 100)}%` : '…' }}</span>
         </div>
         <div v-else-if="modelState === 'error'" class="health-twin-model-status is-error" role="alert">
           <strong>3D 人体模型加载失败</strong>
@@ -1574,7 +1477,7 @@ onBeforeUnmount(() => {
   inset: 0;
   overflow: hidden;
   cursor: grab;
-  /* 只接管水平旋转，垂直手势仍交给页面滚动；滚轮不再绑定缩放。 */
+  /* 水平拖拽旋转；滚轮缩放由组件接管，垂直触控手势仍交给页面滚动。 */
   touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
