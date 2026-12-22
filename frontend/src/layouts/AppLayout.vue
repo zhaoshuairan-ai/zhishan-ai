@@ -197,6 +197,15 @@ function navigate(target: string | NavItem) {
   const sameTab = !query || String(route.query.tab || '') === String(query.tab || '')
   if (route.name !== name || !sameTab) {
     router.replace({ name, ...(query ? { query: { ...route.query, ...query } } : {}) })
+  } else if (name === 'home') {
+    // 已经在仪表盘时再次点击导航不会触发路由切换，主动回到问候区。
+    const active = document.activeElement
+    if (active instanceof HTMLElement) active.blur()
+    const main = document.querySelector('.app-main')
+    if (main instanceof HTMLElement) main.scrollTop = 0
+    document.documentElement.scrollTop = 0
+    document.body.scrollTop = 0
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior })
   }
 
   drawerOpen.value = false
