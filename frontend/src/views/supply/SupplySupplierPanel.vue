@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
@@ -189,6 +189,13 @@ function groupSuggested(group: SupplierGroup): number {
   return aiFor(group)?.suggested_allocate ?? group.suggested
 }
 
+function groupSubstituteFill(group: SupplierGroup): number {
+  const alternative = alternativeFor(group.ingredient_name)
+  return alternative && alternative.available > 0
+    ? Number(Math.min(group.gap, alternative.available).toFixed(1))
+    : 0
+}
+
 function groupNearExpiry(group: SupplierGroup): number {
   return aiFor(group)?.near_expiry_quantity ?? 0
 }
@@ -368,9 +375,9 @@ const kpis = computed(() => [
   },
   {
     key: 'shortage',
-    label: '缺口预警数',
+    label: '缺口预警组数',
     value: String(shortageGroupCount.value),
-    hint: '按食材汇总的待补缺口',
+    hint: '按食材组汇总，与 AI 洞察同口径',
     tone: 'red',
   },
   {
@@ -398,15 +405,16 @@ function groupAdvice(group: SupplierGroup): string {
     return '该组已完成配货流转，仅保留批次与签收记录。'
   }
   if (group.gap <= 0) {
-    return `现有库存可覆盖本组需求，建议配货 ${formatQty(group.suggested, group.unit)}；加急需求优先安排。`
+    return `可供库存覆盖，无需追加；本组建议配货 ${formatQty(group.suggested, group.unit)}，加急需求优先安排。`
   }
   const alternative = alternativeFor(group.ingredient_name)
-  const substituteText = alternative
-    ? alternative.available > 0
-      ? `建议用「${alternative.name}」补足 ${formatQty(Math.min(group.gap, alternative.available), alternative.unit)}。`
-      : `建议联系「${alternative.name}」供应商调拨补位。`
-    : '暂无可替代库存，建议跨仓调拨后人工确认。'
-  return `当前可供 ${formatQty(group.stock, group.unit)}，缺口 ${formatQty(group.gap, group.unit)}；${substituteText}`
+  if (alternative && alternative.available > 0) {
+    const fill = Math.min(group.gap, alternative.available)
+    const remaining = Math.max(0, Number((group.gap - fill).toFixed(1)))
+    const tail = remaining > 0 ? `，剩余 ${formatQty(remaining, group.unit)} 建议跨仓调拨` : ''
+    return `当前缺口 ${formatQty(group.gap, group.unit)}，AI 建议优先用「${alternative.name}」替代补足 ${formatQty(fill, alternative.unit || group.unit)}${tail}。`
+  }
+  return `当前缺口 ${formatQty(group.gap, group.unit)}，暂无同分类可替代库存，建议跨仓调拨后人工确认。`
 }
 
 function groupAlternatives(group: SupplierGroup): AlternativeIngredient[] {
@@ -965,9 +973,19 @@ const aiContextLabel = computed(() => {
                 <b>{{ formatQty(group.gap, group.unit) }}</b>
               </div>
               <div class="suggested">
-                <span><el-icon><MagicStick /></el-icon> AI 建议配货量</span>
-                <b>{{ group.pending_count ? formatQty(groupSuggested(group), group.unit) : '—' }}</b>
-                <small v-if="aiFor(group)" class="suggested-note">
+                <span>
+                  <el-icon><MagicStick /></el-icon>
+                  {{ group.gap > 0 ? 'AI 替代补货量' : 'AI 建议配货量' }}
+                </span>
+                <b v-if="group.gap > 0 && groupSubstituteFill(group) > 0">
+                  {{ formatQty(groupSubstituteFill(group), group.unit) }}
+                </b>
+                <b v-else-if="group.gap > 0" class="danger">待跨仓调拨</b>
+                <b v-else>{{ group.pending_count ? formatQty(groupSuggested(group), group.unit) : '—' }}</b>
+                <small v-if="group.gap > 0 && groupSubstituteFill(group) > 0" class="suggested-note">
+                  用「{{ alternativeFor(group.ingredient_name)?.name }}」替代 · 与 AI 洞察同口径
+                </small>
+                <small v-else-if="aiFor(group)" class="suggested-note">
                   覆盖 {{ aiFor(group)?.coverage_days }} 天 · 已计入天气与节日
                 </small>
               </div>
@@ -1932,6 +1950,7 @@ const aiContextLabel = computed(() => {
 
 .group-metrics .danger b { color: #b45e37; }
 .group-metrics .suggested b { color: #0f7b6c; }
+.group-metrics .suggested b.danger { color: #b45e37; }
 .suggested-note {
   display: block;
   margin-top: 2px;

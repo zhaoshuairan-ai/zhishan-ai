@@ -1524,6 +1524,8 @@ export interface SupplyAiGroup {
   total_open: number
   pending_quantity: number
   pending_count: number
+  demand_quantity?: number
+  demand_count?: number
   urgent: boolean
   stock: number
   gap: number

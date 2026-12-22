@@ -10,17 +10,37 @@ import { getSupplyToken } from '@/api/client'
 
 
 
+// 浏览器自带的滚动恢复会和企业版“切视图回顶”互相打架；统一交给 scrollBehavior。
+
+if (typeof history !== 'undefined' && 'scrollRestoration' in history) {
+
+  history.scrollRestoration = 'manual'
+
+}
+
+
+
 const router = createRouter({
 
   history: createWebHistory(import.meta.env.BASE_URL),
 
-  scrollBehavior(to, _from, savedPosition) {
+  scrollBehavior(to, from, savedPosition) {
+
+    // 企业版同一页面切换 view 只改 query：必须立即回到顶部，不能保留上一屏滚动位置。
+
+    // 其它页面切换也统一用 instant，避免平滑滚动与内部滚动容器互相抢焦点。
+
+    if (to.path === from.path && to.query.view !== from.query.view) {
+
+      return { top: 0, left: 0 }
+
+    }
 
     if (savedPosition) return savedPosition
 
-    if (to.hash) return { el: to.hash, top: 80, behavior: 'smooth' }
+    if (to.hash) return { el: to.hash, top: 80 }
 
-    return { top: 0, behavior: 'smooth' }
+    return { top: 0, left: 0 }
 
   },
 
