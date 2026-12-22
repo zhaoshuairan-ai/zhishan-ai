@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import type { SupplyDashboard, SupplyMetrics, SupplyRequest } from '@/api/types'
+import { computed, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { supplyApi } from '@/api'
+import type { SupplyDashboard, SupplyInvite, SupplyMetrics, SupplyRequest } from '@/api/types'
 import type { SupplyPortalView } from '@/stores/supplyPortal'
 
 const props = defineProps<{
@@ -51,6 +53,7 @@ const stores = computed(() => props.dashboard?.stores || [])
 const inventory = computed(() => props.dashboard?.inventory || [])
 const invites = computed(() => props.dashboard?.invites || [])
 const networks = computed(() => props.dashboard?.supplier_options || [])
+const inviteBusy = ref<number | null>(null)
 
 const fulfillment = computed(() => {
   const raw = Number(metrics.value.fulfillment_rate || 0)
@@ -87,21 +90,52 @@ const urgentRequests = computed(() =>
     .slice(0, 6),
 )
 
+function unitSummary(list: SupplyRequest[]): string {
+  const grouped = new Map<string, number>()
+  for (const item of list) {
+    const unit = item.unit || '单位'
+    grouped.set(unit, (grouped.get(unit) || 0) + Number(item.quantity || 0))
+  }
+  return [...grouped.entries()]
+    .map(([unit, quantity]) => `${Number(quantity.toFixed(1))}${unit}`)
+    .join(' / ')
+}
+
 const storeDemand = computed(() => {
   const rows = stores.value.map((store) => {
-    const list = requests.value.filter((item) => item.store_id === store.id && item.status !== 'received')
+    const list = requests.value.filter((item) => item.store_id === store.id)
+    const openList = list.filter((item) => item.status !== 'received')
     return {
       id: store.id,
       name: store.name,
       code: store.code,
-      demand: list.reduce((sum, item) => sum + item.quantity, 0),
       count: list.length,
-      urgent: list.filter((item) => item.urgency === 'urgent').length,
-      open: list.filter((item) => ['pending', 'accepted'].includes(item.status)).length,
+      open: openList.length,
+      received: list.length - openList.length,
+      units: unitSummary(list) || '暂无要货',
+      urgent: openList.filter((item) => item.urgency === 'urgent').length,
     }
   })
-  const max = Math.max(1, ...rows.map((row) => row.demand))
-  return rows.sort((a, b) => b.demand - a.demand).map((row) => ({ ...row, ratio: row.demand / max }))
+  const max = Math.max(1, ...rows.map((row) => row.count))
+  return rows
+    .sort((a, b) => b.count - a.count || a.id - b.id)
+    .map((row) => ({ ...row, ratio: row.count / max }))
+})
+
+const storeTotals = computed(() => {
+  const allUnits = new Map<string, number>()
+  for (const item of requests.value) {
+    const unit = item.unit || '单位'
+    allUnits.set(unit, (allUnits.get(unit) || 0) + Number(item.quantity || 0))
+  }
+  return {
+    count: storeDemand.value.reduce((sum, store) => sum + store.count, 0),
+    open: storeDemand.value.reduce((sum, store) => sum + store.open, 0),
+    received: storeDemand.value.reduce((sum, store) => sum + store.received, 0),
+    units: [...allUnits.entries()]
+      .map(([unit, quantity]) => `${Number(quantity.toFixed(1))}${unit}`)
+      .join(' / '),
+  }
 })
 
 const inviteSummary = computed(() => {
@@ -110,10 +144,87 @@ const inviteSummary = computed(() => {
   return {
     store: store.length,
     supplier: supplier.length,
-    storeUsed: store.reduce((sum, item) => sum + item.used_count, 0),
-    supplierUsed: supplier.reduce((sum, item) => sum + item.used_count, 0),
   }
 })
+
+function pickInvite(type: 'store' | 'supplier'): SupplyInvite | null {
+  return (
+    invites.value.find((item) => item.code_type === type && item.is_valid) ||
+    invites.value.find((item) => item.code_type === type && item.status === 'active') ||
+    null
+  )
+}
+
+const activeStoreInvite = computed(() => pickInvite('store'))
+const activeSupplierInvite = computed(() => pickInvite('supplier'))
+
+function inviteUsage(invite: SupplyInvite): string {
+  return invite.single_use ? '一次性' : '多次使用'
+}
+
+function inviteBound(invite: SupplyInvite): string {
+  return invite.code_type === 'store' ? `${invite.used_count} 家` : `${invite.used_count} 个网络`
+}
+
+async function copyInvite(invite: SupplyInvite | null): Promise<void> {
+  if (!invite) return
+  try {
+    await navigator.clipboard.writeText(invite.code)
+    ElMessage.success(`已复制 ${invite.code}`)
+  } catch {
+    ElMessage.info(`请手动复制：${invite.code}`)
+  }
+}
+
+function openInviteManager(): void {
+  emit('navigate', 'command-invites')
+}
+
+async function refreshInvite(invite: SupplyInvite | null): Promise<void> {
+  if (!invite || inviteBusy.value) return
+  try {
+    await ElMessageBox.confirm(
+      `刷新后旧码 ${invite.code} 立即失效，并重新计算有效期与使用次数。`,
+      '刷新邀请码',
+      { confirmButtonText: '刷新', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  inviteBusy.value = invite.id
+  try {
+    await supplyApi.refreshInvite(invite.id)
+    ElMessage.success('邀请码已刷新')
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '刷新邀请码失败')
+  } finally {
+    inviteBusy.value = null
+  }
+}
+
+async function revokeInvite(invite: SupplyInvite | null): Promise<void> {
+  if (!invite || inviteBusy.value) return
+  try {
+    await ElMessageBox.confirm(
+      `作废后 ${invite.code} 将无法再用于绑定，是否继续？`,
+      '作废邀请码',
+      { confirmButtonText: '确认作废', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  inviteBusy.value = invite.id
+  try {
+    await supplyApi.revokeInvite(invite.id)
+    ElMessage.success('邀请码已作废')
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '作废邀请码失败')
+  } finally {
+    inviteBusy.value = null
+  }
+}
 
 const trendRows = computed(() => [
   { key: 'requests', label: '今日需求', value: metrics.value.today_requests, suffix: '单', trend: metrics.value.trends.requests, icon: 'Document' },
@@ -143,8 +254,23 @@ const weekTrend = computed(() => {
     })
   }
   const max = Math.max(1, ...days.map((item) => item.requests))
-  return days.map((item) => ({ ...item, height: Math.max(6, (item.requests / max) * 100) }))
+  return days.map((item) => ({
+    ...item,
+    height: item.requests ? Math.max(8, (item.requests / max) * 100) : 0,
+    receivedHeight: item.received ? Math.max(8, (item.received / max) * 100) : 0,
+    zero: item.requests === 0,
+  }))
 })
+
+const weekTotals = computed(() =>
+  weekTrend.value.reduce(
+    (total, day) => ({
+      requests: total.requests + day.requests,
+      received: total.received + day.received,
+    }),
+    { requests: 0, received: 0 },
+  ),
+)
 
 function formatDate(value?: string | null): string {
   if (!value) return '—'
@@ -178,9 +304,9 @@ function openRequest(item: SupplyRequest): void {
         </p>
         <div class="hero-meta">
           <span><i class="hero-dot" /> {{ businessDate }} · {{ weather }}</span>
-          <span>{{ metrics.stores }} 家网络门店</span>
+          <span>{{ metrics.stores }} 家绑定门店</span>
           <span>{{ networks.length }} 个供货网络</span>
-          <span>履约 {{ fulfillment }}%</span>
+          <span>履约 {{ fulfillment }}% · 已签收 {{ metrics.received }}/{{ metrics.requests }} 单</span>
         </div>
       </div>
       <div class="hero-actions">
@@ -220,7 +346,7 @@ function openRequest(item: SupplyRequest): void {
           <p>
             今日 {{ row.trend.current }} / 昨日 {{ row.trend.previous }}
             <template v-if="row.key === 'shortage'"> · 加急 {{ metrics.urgent_open }} 单</template>
-            <template v-if="row.key === 'fulfillment'"> · 累计签收 {{ metrics.received }} 单</template>
+            <template v-if="row.key === 'fulfillment'"> · 已签收 {{ metrics.received }} / 累计 {{ metrics.requests }} 单 = {{ fulfillment }}%</template>
           </p>
         </article>
       </section>
@@ -245,9 +371,16 @@ function openRequest(item: SupplyRequest): void {
               <div><span class="legend-dot green" />已签收 <b>{{ metrics.received }}</b></div>
               <div><span class="legend-dot amber" />进行中 <b>{{ metrics.open_requests }}</b></div>
               <div><span class="legend-dot coral" />加急未完成 <b>{{ metrics.urgent_open }}</b></div>
-              <p>待接单 {{ metrics.pending }} · 已接单 {{ metrics.accepted }} · 备货 {{ metrics.allocating }} · 在途 {{ metrics.shipped }}</p>
+              <p>待接单 {{ metrics.pending }} · 已接单 {{ metrics.accepted }} · 配货中 {{ metrics.allocating }} · 已发货 {{ metrics.shipped }}</p>
             </div>
           </div>
+          <p class="fulfillment-formula">
+            已签收 <b>{{ metrics.received }}</b> / 累计 <b>{{ metrics.requests }}</b> 单 =
+            <strong>{{ fulfillment }}%</strong>
+          </p>
+          <p class="fulfillment-subset">
+            加急未完成 {{ metrics.urgent_open }} 单为进行中 {{ metrics.open_requests }} 单的子集，不重复相加。
+          </p>
         </article>
 
         <article class="command-card status-card">
@@ -268,7 +401,8 @@ function openRequest(item: SupplyRequest): void {
             </div>
           </div>
           <p class="status-note">
-            待接单与已接单均计入未完成；已签收才计入履约率，避免状态求和与履约率口径不一致。
+            待接单 / 已接单 / 配货中 / 已发货均计入未完成；仅已签收计入履约率（已签收{{ metrics.received }} /
+            累计{{ metrics.requests }}单 = {{ fulfillment }}%）。
           </p>
         </article>
 
@@ -278,23 +412,42 @@ function openRequest(item: SupplyRequest): void {
               <span class="card-kicker">BOUND STORES</span>
               <h3>绑定门店需求分布</h3>
             </div>
-            <span class="soft-chip">{{ stores.length }} 家</span>
+            <span class="soft-chip">{{ stores.length }} 家 · {{ storeTotals.count }} 单</span>
           </header>
+          <div class="store-summary">
+            <span><b>{{ storeTotals.count }}</b> 单需求</span>
+            <span><b>{{ storeTotals.open }}</b> 单未完成</span>
+            <span><b>{{ storeTotals.received }}</b> 单已签收</span>
+          </div>
+          <p class="store-units">单位分列：{{ storeTotals.units || '暂无要货' }}</p>
           <div class="store-demand-list">
-            <div v-for="row in storeDemand" :key="row.id" class="store-demand-row">
+            <div
+              v-for="row in storeDemand"
+              :key="row.id"
+              class="store-demand-row"
+              :class="{ 'is-empty-store': row.count === 0 }"
+            >
               <div class="store-demand-head">
                 <span><b>{{ row.name }}</b><small>{{ row.code }}</small></span>
-                <span class="store-demand-num">{{ Number(row.demand.toFixed(1)) }} 单位</span>
+                <span class="store-demand-num">{{ row.count ? `${row.count} 单` : '暂无要货' }}</span>
               </div>
-              <span class="demand-bar"><i :style="{ width: `${Math.max(4, row.ratio * 100)}%` }" /></span>
-              <div class="store-demand-meta">
-                <span>{{ row.count }} 单未完成</span>
-                <span v-if="row.urgent" class="urgent-text">{{ row.urgent }} 单加急</span>
-                <span v-else>无加急</span>
-              </div>
+              <template v-if="row.count">
+                <span class="demand-bar"><i :style="{ width: `${Math.max(8, row.ratio * 100)}%` }" /></span>
+                <div class="store-demand-meta">
+                  <span class="store-unit-text">{{ row.units }}</span>
+                  <span>未完成 {{ row.open }} 单</span>
+                  <span v-if="row.urgent" class="urgent-text">{{ row.urgent }} 单加急</span>
+                  <span v-else>无加急</span>
+                </div>
+              </template>
+              <p v-else class="store-empty">该门店当前没有要货需求</p>
             </div>
             <p v-if="!storeDemand.length" class="empty-line">暂无绑定门店</p>
           </div>
+          <p class="store-total">
+            {{ stores.length }} 家合计 <b>{{ storeTotals.count }}</b> 单 · 未完成 <b>{{ storeTotals.open }}</b> 单 ·
+            已签收 <b>{{ storeTotals.received }}</b> 单，与全局 {{ metrics.requests }} 单同口径。
+          </p>
         </article>
 
         <article class="command-card alert-card">
@@ -305,22 +458,41 @@ function openRequest(item: SupplyRequest): void {
             </div>
             <span class="soft-chip danger">{{ urgentRequests.length }} 条待处理</span>
           </header>
+          <div class="alert-summary">
+            <span class="alert-summary-urgent">加急 {{ metrics.urgent_open }}</span>
+            <span class="alert-summary-shortage">缺口 {{ metrics.shortage_open }}</span>
+            <span>替代建议已标注</span>
+          </div>
           <div class="alert-list">
-            <button
+            <article
               v-for="item in urgentRequests"
               :key="item.id"
-              type="button"
               class="alert-row"
-              @click="openRequest(item)"
+              :class="{
+                'is-urgent': item.urgency === 'urgent',
+                'is-shortage': item.stock_status === 'shortage' || !!item.substitute_name,
+              }"
             >
-              <span class="alert-tags">
-                <span v-if="item.urgency === 'urgent'" class="tag coral">加急</span>
-                <span v-if="item.stock_status === 'shortage' || item.substitute_name" class="tag amber">缺口</span>
-                <span v-if="item.substitute_name" class="tag mint">替代 {{ item.substitute_name }}</span>
-              </span>
-              <span class="alert-name">{{ item.store_name }} · {{ item.ingredient_name }}</span>
-              <span class="alert-meta">{{ formatQty(item.quantity, item.unit) }} · {{ item.status_label }} · {{ formatDate(item.expected_at) }}</span>
-            </button>
+              <div class="alert-main">
+                <span class="alert-tags">
+                  <span v-if="item.urgency === 'urgent'" class="tag coral">加急</span>
+                  <span v-if="item.stock_status === 'shortage' || item.substitute_name" class="tag amber">缺口</span>
+                  <span v-if="item.substitute_name" class="tag mint">替代建议</span>
+                  <span class="tag plain">{{ item.status_label }}</span>
+                </span>
+                <span class="alert-name">{{ item.store_name }} · {{ item.ingredient_name }}</span>
+                <span class="alert-meta">
+                  需求 {{ formatQty(item.quantity, item.unit) }} · 期望 {{ formatDate(item.expected_at) }}
+                </span>
+                <span v-if="item.substitute_name" class="alert-substitute">
+                  替代建议：<b>{{ item.substitute_name }} {{ formatQty(item.quantity, item.unit) }}</b>
+                </span>
+              </div>
+              <div class="alert-actions">
+                <button type="button" class="alert-action" @click="openRequest(item)">查看需求</button>
+                <button type="button" class="alert-action primary" @click="openRequest(item)">去处理</button>
+              </div>
+            </article>
             <p v-if="!urgentRequests.length" class="empty-line">当前没有加急或缺口需求，履约链路平稳。</p>
           </div>
         </article>
@@ -336,10 +508,32 @@ function openRequest(item: SupplyRequest): void {
             <button type="button" class="link-btn" @click="emit('refresh')">刷新数据</button>
           </header>
           <div class="week-chart">
-            <div v-for="day in weekTrend" :key="day.date" class="week-col">
-              <span class="week-bars">
-                <i class="week-bar requests" :style="{ height: `${day.height}%` }" :title="`${day.requests} 单需求`" />
-                <i class="week-bar received" :style="{ height: `${Math.max(4, (day.received / Math.max(1, day.requests)) * 100)}%` }" :title="`${day.received} 单签收`" />
+            <div
+              v-for="day in weekTrend"
+              :key="day.date"
+              class="week-col"
+              :class="{ 'is-zero-day': day.zero }"
+            >
+              <span
+                class="week-bars"
+                :aria-label="`${day.label}：需求提交 ${day.requests} 单，已完成签收 ${day.received} 单`"
+              >
+                <i
+                  class="week-bar requests"
+                  :class="{ 'is-zero': day.requests === 0 }"
+                  :style="{ height: `${day.height}%` }"
+                  :title="`${day.label} 需求提交：${day.requests} 单`"
+                />
+                <i
+                  class="week-bar received"
+                  :class="{ 'is-zero': day.received === 0 }"
+                  :style="{ height: `${day.receivedHeight}%` }"
+                  :title="`${day.label} 已完成签收：${day.received} 单`"
+                />
+              </span>
+              <span class="week-values">
+                <b :class="{ zero: day.requests === 0 }">{{ day.requests }}</b>
+                <i :class="{ zero: day.received === 0 }">{{ day.received }}</i>
               </span>
               <small>{{ day.label }}</small>
             </div>
@@ -347,7 +541,7 @@ function openRequest(item: SupplyRequest): void {
           <div class="chart-legend">
             <span><i class="dot-green" />需求提交</span>
             <span><i class="dot-mint" />已完成签收</span>
-            <span class="chart-note">累计 {{ metrics.requests }} 单 · 库存 {{ inventory.length }} 条</span>
+            <span class="chart-note">7 日提交 {{ weekTotals.requests }} 单 · 签收 {{ weekTotals.received }} 单</span>
           </div>
         </article>
 
@@ -360,21 +554,85 @@ function openRequest(item: SupplyRequest): void {
             <span class="soft-chip">不可混用</span>
           </header>
           <div class="invite-two">
-            <button type="button" class="invite-type store" @click="emit('navigate', 'command-invites')">
-              <span class="invite-icon">ST</span>
-              <span><b>门店邀请码</b><small>ST-XXXX · 绑定单个门店</small></span>
-              <strong>{{ inviteSummary.store }}<small>个有效</small></strong>
-              <em>已使用 {{ inviteSummary.storeUsed }} 次</em>
-            </button>
-            <button type="button" class="invite-type supplier" @click="emit('navigate', 'command-invites')">
-              <span class="invite-icon">SUP</span>
-              <span><b>供货商邀请码</b><small>SUP-XXXX · 绑定供货网络</small></span>
-              <strong>{{ inviteSummary.supplier }}<small>个有效</small></strong>
-              <em>已使用 {{ inviteSummary.supplierUsed }} 次</em>
-            </button>
+            <article class="invite-type store">
+              <div class="invite-type-head">
+                <span class="invite-icon">ST</span>
+                <span class="invite-title"><b>门店邀请码</b><small>ST-XXXX · 绑定单个门店</small></span>
+                <strong>{{ inviteSummary.store }}<small>个有效</small></strong>
+              </div>
+              <template v-if="activeStoreInvite">
+                <div class="invite-code-row">
+                  <code>{{ activeStoreInvite.code }}</code>
+                  <span class="invite-status">{{ activeStoreInvite.status_label }}</span>
+                </div>
+                <div class="invite-facts">
+                  <span><em>有效期</em>{{ activeStoreInvite.remaining_time_label }}</span>
+                  <span><em>使用方式</em>{{ inviteUsage(activeStoreInvite) }} · {{ activeStoreInvite.usage_label }}</span>
+                  <span><em>已绑定</em>{{ inviteBound(activeStoreInvite) }}</span>
+                </div>
+              </template>
+              <p v-else class="invite-empty">暂无有效门店邀请码</p>
+              <div class="invite-actions">
+                <button type="button" :disabled="!activeStoreInvite" @click="copyInvite(activeStoreInvite)">复制</button>
+                <button type="button" @click="openInviteManager">管理/查看</button>
+                <button
+                  type="button"
+                  :disabled="!activeStoreInvite || inviteBusy !== null"
+                  @click="refreshInvite(activeStoreInvite)"
+                >
+                  刷新
+                </button>
+                <button
+                  type="button"
+                  class="danger"
+                  :disabled="!activeStoreInvite || inviteBusy !== null"
+                  @click="revokeInvite(activeStoreInvite)"
+                >
+                  作废
+                </button>
+              </div>
+            </article>
+            <article class="invite-type supplier">
+              <div class="invite-type-head">
+                <span class="invite-icon">SUP</span>
+                <span class="invite-title"><b>供货商邀请码</b><small>SUP-XXXX · 绑定供货网络</small></span>
+                <strong>{{ inviteSummary.supplier }}<small>个有效</small></strong>
+              </div>
+              <template v-if="activeSupplierInvite">
+                <div class="invite-code-row">
+                  <code>{{ activeSupplierInvite.code }}</code>
+                  <span class="invite-status">{{ activeSupplierInvite.status_label }}</span>
+                </div>
+                <div class="invite-facts">
+                  <span><em>有效期</em>{{ activeSupplierInvite.remaining_time_label }}</span>
+                  <span><em>使用方式</em>{{ inviteUsage(activeSupplierInvite) }} · {{ activeSupplierInvite.usage_label }}</span>
+                  <span><em>已绑定</em>{{ inviteBound(activeSupplierInvite) }}</span>
+                </div>
+              </template>
+              <p v-else class="invite-empty">暂无有效供货商邀请码</p>
+              <div class="invite-actions">
+                <button type="button" :disabled="!activeSupplierInvite" @click="copyInvite(activeSupplierInvite)">复制</button>
+                <button type="button" @click="openInviteManager">管理/查看</button>
+                <button
+                  type="button"
+                  :disabled="!activeSupplierInvite || inviteBusy !== null"
+                  @click="refreshInvite(activeSupplierInvite)"
+                >
+                  刷新
+                </button>
+                <button
+                  type="button"
+                  class="danger"
+                  :disabled="!activeSupplierInvite || inviteBusy !== null"
+                  @click="revokeInvite(activeSupplierInvite)"
+                >
+                  作废
+                </button>
+              </div>
+            </article>
           </div>
           <p class="invite-note">
-            错误类型会被后端直接拒绝；邀请码支持有效期、使用上限、一次性开关、刷新、作废与复制。
+            错误类型会被后端直接拒绝；刷新或作废后旧码立即失效，已绑定门店/网络不受影响。
           </p>
           <div class="audit-strip">
             <span><el-icon><Document /></el-icon>审计日志累计 {{ dashboard?.audit_summary?.total ?? 0 }} 条，今日 {{ dashboard?.audit_summary?.today ?? 0 }} 条</span>
@@ -633,7 +891,8 @@ function openRequest(item: SupplyRequest): void {
   border-radius: 999px;
   color: #517362;
   background: #eff7f2;
-  font-size: 9px;
+  font-size: 9.5px;
+  font-weight: 650;
   white-space: nowrap;
 }
 
@@ -710,9 +969,35 @@ function openRequest(item: SupplyRequest): void {
 
 .donut-legend p {
   margin: 2px 0 0;
-  color: #90a498;
-  font-size: 9px;
-  line-height: 1.5;
+  color: #6f8679;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.fulfillment-formula {
+  margin: 12px 0 0;
+  padding: 9px 11px;
+  border: 1px solid #dcefe5;
+  border-radius: 10px;
+  background: #f5fcf8;
+  color: #365d4a;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.fulfillment-formula b,
+.fulfillment-formula strong {
+  color: #176b50;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.fulfillment-subset {
+  margin: 6px 0 0;
+  color: #70877a;
+  font-size: 10px;
+  line-height: 1.55;
 }
 
 .legend-dot {
@@ -743,7 +1028,8 @@ function openRequest(item: SupplyRequest): void {
   align-items: center;
   gap: 5px;
   color: #506c5d;
-  font-size: 10px;
+  font-size: 10.5px;
+  font-weight: 650;
 }
 
 .status-dot {
@@ -789,15 +1075,58 @@ function openRequest(item: SupplyRequest): void {
   margin: 14px 0 0;
   padding-top: 10px;
   border-top: 1px dashed #e1ece5;
-  color: #91a498;
-  font-size: 9px;
-  line-height: 1.55;
+  color: #6c8376;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.store-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.store-summary span {
+  padding: 3px 8px;
+  border-radius: 999px;
+  color: #5a7567;
+  background: #f1f8f4;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.store-summary b {
+  color: #1b664d;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.store-units {
+  margin: 0 0 10px;
+  color: #6f8678;
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .store-demand-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+.store-demand-row {
+  padding-bottom: 9px;
+  border-bottom: 1px dashed #e7f0ea;
+}
+
+.store-demand-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.store-demand-row.is-empty-store {
+  opacity: 0.86;
 }
 
 .store-demand-head {
@@ -809,18 +1138,24 @@ function openRequest(item: SupplyRequest): void {
 
 .store-demand-head b {
   color: #234a38;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .store-demand-head small {
   margin-left: 6px;
-  color: #94a99d;
-  font-size: 9px;
+  color: #849d90;
+  font-size: 9.5px;
 }
 
 .store-demand-num {
-  color: #3e6854;
-  font-size: 10px;
+  color: #2f624d;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.is-empty-store .store-demand-num {
+  color: #9aac9f;
   font-weight: 650;
 }
 
@@ -842,14 +1177,69 @@ function openRequest(item: SupplyRequest): void {
 
 .store-demand-meta {
   display: flex;
-  justify-content: space-between;
-  color: #93a79a;
-  font-size: 9px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: #718b7d;
+  font-size: 9.5px;
+}
+
+.store-unit-text {
+  color: #345e4a;
+  font-weight: 650;
+}
+
+.store-empty {
+  margin: 5px 0 0;
+  color: #91a598;
+  font-size: 9.5px;
+}
+
+.store-total {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed #e3eee7;
+  color: #6d8578;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.store-total b {
+  color: #1d694f;
+  font-weight: 800;
 }
 
 .urgent-text {
-  color: #cf6a4e;
-  font-weight: 650;
+  color: #c55637;
+  font-weight: 700;
+}
+
+.alert-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -3px 0 9px;
+  color: #7b8f83;
+  font-size: 9.5px;
+}
+
+.alert-summary span {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f4f8f5;
+}
+
+.alert-summary-urgent {
+  color: #b84b32 !important;
+  background: #fff0ea !important;
+  font-weight: 700;
+}
+
+.alert-summary-shortage {
+  color: #956111 !important;
+  background: #fff5dd !important;
+  font-weight: 700;
 }
 
 .alert-list {
@@ -860,46 +1250,110 @@ function openRequest(item: SupplyRequest): void {
 
 .alert-row {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   padding: 9px 10px;
-  border: 1px solid #f0e1d8;
+  border: 1px solid #efdfd5;
+  border-left: 3px solid #edb28f;
   border-radius: 10px;
   background: #fffaf7;
   text-align: left;
-  cursor: pointer;
 }
 
-.alert-row:hover {
-  border-color: #e7bda9;
-  background: #fff5ef;
+.alert-row.is-urgent {
+  border-left-color: #d95f43;
+  background: #fff7f4;
+}
+
+.alert-row.is-shortage {
+  border-left-color: #d7a13e;
+  background: #fffaf0;
+}
+
+.alert-row.is-urgent.is-shortage {
+  border-left-color: #d95f43;
+}
+
+.alert-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .alert-tags {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 .tag {
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 8px;
+  font-size: 8.5px;
   font-weight: 700;
 }
 
 .tag.coral { color: #b84931; background: #ffe4dc; }
 .tag.amber { color: #9a6616; background: #fff0ce; }
 .tag.mint { color: #1f7b59; background: #e2f6ec; }
+.tag.plain { color: #6c8074; background: #edf3ef; }
 
 .alert-name {
   color: #3a5546;
-  font-size: 10px;
-  font-weight: 650;
+  font-size: 10.5px;
+  font-weight: 700;
 }
 
 .alert-meta {
-  color: #9baca1;
-  font-size: 9px;
+  color: #80968a;
+  font-size: 9.5px;
+}
+
+.alert-substitute {
+  color: #6d8578;
+  font-size: 9.5px;
+}
+
+.alert-substitute b {
+  color: #1b7556;
+  font-weight: 750;
+}
+
+.alert-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.alert-action {
+  padding: 3px 7px;
+  border: 1px solid #d9e8df;
+  border-radius: 7px;
+  color: #2c6a51;
+  background: #fff;
+  font-size: 8.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.alert-action:hover {
+  border-color: #a9d6bf;
+  background: #f3fbf7;
+}
+
+.alert-action.primary {
+  border-color: #b7ddca;
+  color: #fff;
+  background: #1b7658;
+}
+
+.alert-action.primary:hover {
+  background: #155f47;
 }
 
 .lower-grid {
@@ -910,9 +1364,9 @@ function openRequest(item: SupplyRequest): void {
 
 .week-chart {
   display: flex;
-  height: 108px;
+  height: 128px;
   align-items: flex-end;
-  gap: 12px;
+  gap: 10px;
   padding: 4px 4px 0;
 }
 
@@ -921,10 +1375,11 @@ function openRequest(item: SupplyRequest): void {
   flex: 1;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
 }
 
 .week-bars {
+  position: relative;
   display: flex;
   width: 100%;
   height: 88px;
@@ -933,32 +1388,81 @@ function openRequest(item: SupplyRequest): void {
   gap: 3px;
 }
 
+.week-col.is-zero-day .week-bars::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 58%;
+  max-width: 30px;
+  border: 1px dashed #dce9e2;
+  border-radius: 5px;
+  background: #f6faf8;
+  content: '';
+  transform: translateX(-50%);
+}
+
 .week-bar {
+  position: relative;
+  z-index: 1;
   width: 9px;
-  min-height: 4px;
+  min-height: 0;
   border-radius: 4px 4px 2px 2px;
+  transition: height 0.25s ease;
 }
 
 .week-bar.requests {
-  background: linear-gradient(180deg, #79d2ad, #2f9c74);
+  background: linear-gradient(180deg, #78d4ac, #278c68);
 }
 
 .week-bar.received {
-  background: #d5e9df;
+  background: linear-gradient(180deg, #a9deca, #64b89d);
+}
+
+.week-bar.is-zero {
+  height: 4px !important;
+  min-height: 4px;
+  border: 1px solid #dce9e2;
+  background: #eaf3ee;
+}
+
+.week-values {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9px;
+  line-height: 1;
+}
+
+.week-values b {
+  color: #176d52;
+  font-weight: 800;
+}
+
+.week-values i {
+  color: #4e927b;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.week-values .zero {
+  color: #a6b6ab;
+  font-weight: 600;
 }
 
 .week-col small {
-  color: #91a79a;
-  font-size: 8px;
+  color: #71897c;
+  font-size: 9px;
 }
 
 .chart-legend {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
   margin-top: 8px;
-  color: #758d7f;
-  font-size: 9px;
+  color: #60796c;
+  font-size: 10px;
 }
 
 .chart-legend span {
@@ -969,17 +1473,18 @@ function openRequest(item: SupplyRequest): void {
 
 .dot-green,
 .dot-mint {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
 }
 
-.dot-green { background: #2f9c74; }
-.dot-mint { background: #d5e9df; }
+.dot-green { background: #278c68; }
+.dot-mint { background: #64b89d; }
 
 .chart-note {
   margin-left: auto;
-  color: #9bada2;
+  color: #71897c;
+  font-weight: 600;
 }
 
 .invite-two {
@@ -989,21 +1494,26 @@ function openRequest(item: SupplyRequest): void {
 }
 
 .invite-type {
-  display: grid;
-  grid-template-columns: 34px 1fr auto;
-  align-items: center;
-  gap: 8px;
-  padding: 10px;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 11px;
   border: 1px solid #dcebe1;
   border-radius: 12px;
-  background: #f8fcf9;
+  background: linear-gradient(145deg, #fbfefc, #f4fbf7);
   text-align: left;
-  cursor: pointer;
 }
 
-.invite-type:hover {
-  border-color: #acd8c0;
-  background: #f2fbf6;
+.invite-type.supplier {
+  border-color: #dbe9f2;
+  background: linear-gradient(145deg, #fbfdff, #f1f8fc);
+}
+
+.invite-type-head {
+  display: grid;
+  grid-template-columns: 32px 1fr auto;
+  align-items: center;
+  gap: 7px;
 }
 
 .invite-icon {
@@ -1014,7 +1524,7 @@ function openRequest(item: SupplyRequest): void {
   border-radius: 10px;
   color: #1b674c;
   background: #e1f5ea;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 800;
 }
 
@@ -1023,41 +1533,141 @@ function openRequest(item: SupplyRequest): void {
   background: #e3f2fa;
 }
 
-.invite-type b {
+.invite-title {
+  min-width: 0;
+}
+
+.invite-title b {
   display: block;
   color: #29503d;
-  font-size: 10px;
+  font-size: 10.5px;
 }
 
-.invite-type small {
+.invite-title small {
   display: block;
   margin-top: 2px;
-  color: #91a699;
-  font-size: 8px;
+  overflow: hidden;
+  color: #849b8e;
+  font-size: 8.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.invite-type strong {
+.invite-type-head > strong {
   color: #1b644c;
   font-size: 17px;
+  line-height: 1;
 }
 
-.invite-type strong small {
-  display: inline;
-  margin-left: 1px;
-  font-size: 7px;
+.invite-type-head > strong small {
+  display: block;
+  margin-top: 2px;
+  color: #89a093;
+  font-size: 7.5px;
+  font-weight: 500;
+  text-align: right;
 }
 
-.invite-type em {
-  grid-column: 1 / -1;
-  color: #9bada1;
-  font-size: 8px;
+.invite-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 7px 8px;
+  border: 1px dashed #cfe4d8;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.invite-code-row code {
+  color: #165b43;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.invite-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #1a7355;
+  background: #e5f7ee;
+  font-size: 7.5px;
+  font-weight: 700;
+}
+
+.invite-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 7px;
+  color: #5e796b;
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.invite-facts em {
+  display: inline-block;
+  width: 42px;
+  margin-right: 3px;
+  color: #8ca195;
   font-style: normal;
 }
 
-.invite-note {
-  margin: 10px 0;
-  color: #8fa298;
+.invite-empty {
+  margin: 10px 0 0;
+  color: #90a498;
   font-size: 9px;
+}
+
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed #e1ece6;
+}
+
+.invite-actions button {
+  flex: 1;
+  min-width: 38px;
+  padding: 4px 5px;
+  border: 1px solid #d8e9df;
+  border-radius: 6px;
+  color: #2b624d;
+  background: #fff;
+  font-size: 8.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.invite-actions button:hover:not(:disabled) {
+  border-color: #a7d6be;
+  background: #f2fbf7;
+}
+
+.invite-actions button.danger {
+  border-color: #f0d4c8;
+  color: #b34e36;
+  background: #fff8f5;
+}
+
+.invite-actions button.danger:hover:not(:disabled) {
+  border-color: #e4b5a3;
+  background: #fff1ea;
+}
+
+.invite-actions button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.invite-note {
+  margin: 9px 0;
+  color: #768d80;
+  font-size: 9.5px;
   line-height: 1.55;
 }
 

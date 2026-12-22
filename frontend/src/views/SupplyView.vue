@@ -1100,7 +1100,7 @@ onUnmounted(() => {
             ? `本店口径：${dashboard?.scope?.store_name || '当前门店'} / ${inventory.length} 条本店库存 / ${metrics.requests} 条本店要货`
             : role === 'supplier'
               ? `供货网络口径：${dashboard?.scope?.supplier_name || dashboard?.collaboration?.supplier?.name || '绑定网络'} / ${inventory.length} 条网络库存 / ${metrics.requests} 条网络要货`
-              : `指挥台全局口径：${metrics.stores} 家绑定门店 / ${inventory.length} 条库存 / ${metrics.requests} 条要货（含 ${metrics.urgent_open} 条紧急、${metrics.shortage_open} 条缺口 / 替代）`
+              : `指挥台全局口径：${metrics.stores} 家绑定门店 / ${metrics.requests} 单需求 / 库存 ${inventory.length} 条 / 未完成 ${metrics.open_requests} 单 / 已签收 ${metrics.received} 单 / 履约 ${Math.round(Number(metrics.fulfillment_rate || 0))}%（加急未完成 ${metrics.urgent_open} 单为进行中子集，不重复相加）`
         }}
       </span>
       <span>角色与门店范围变化后自动重载 · 正式版按账号与邀请码隔离</span>
@@ -3001,9 +3001,13 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 16px;
-  padding: 0 4px;
-  color: #9ba9a2;
-  font-size: 9px;
+  padding: 8px 10px;
+  border: 1px solid #e5efe9;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.55);
+  color: #6f8378;
+  font-size: 10px;
+  line-height: 1.6;
 }
 
 .supply-footnote span {
@@ -3822,7 +3826,7 @@ onUnmounted(() => {
     align-items: flex-start;
     flex-direction: column;
     gap: 4px;
-    font-size: 8.5px;
+    font-size: 9.5px;
   }
 
   :global(.supply-dialog) {
