@@ -29,6 +29,9 @@ interface ItemEntry {
   baseScale: number
   tone: KitchenTone
   phase: number
+  /** 食材在 3×3 柜格中的列/行，用于把标签排成稳定的弧形分列。 */
+  slotColumn: number
+  slotRow: number
 }
 
 interface LabelRect {
@@ -180,6 +183,8 @@ const overflowText = computed(() => {
   const total = props.items.length
   if (!total) return ''
   if (!props.cabinetOpen) {
+    // 选中食材或悬停柜体时标签已经自动展开，不再重复显示“查看全部”入口。
+    if (showItemLabels.value) return ''
     return total > previewItemIds.value.size ? `查看全部 ${total} 项 · 打开柜门` : ''
   }
   if (overflowSummary.value) return `${overflowSummary.value} · 收起`
@@ -351,11 +356,21 @@ let chefArmWave: any = null
 let chefArmSpatula: any = null
 let chefEyes: any[] = []
 let chefShadow: any = null
-/** 待机时保持轻微 3/4 侧身，脸和围裙都朝向镜头；不要让他默认背对用户。 */
-let chefBaseRotation = 0.28
-// 厨师站在视觉中心偏左，右臂和锅铲不会压住台面上的 3D 菜谱书与右侧灶台。
-const CHEF_HOME = { x: 0.2, z: 0.6, yaw: 0.28 }
-// 灶台在厨师身后，进入烹饪时先转身 180° 面向灶台，再走到台前；完成后回到 3/4 正面。
+let chefRimLight: any = null
+let chefWeightLeg: any = null
+let chefFreeLeg: any = null
+/** 待机时轻微侧身，重心落在左腿；脸仍朝向镜头，不摆成对称站桩。 */
+let chefBaseRotation = 0.22
+/**
+ * 厨师站在操作台左端，而不是房间正中：
+ * - x=-0.55 位于台面左沿之外，让出中间的冰箱标签和右侧灶台；
+ * - z=0.62 站在台前一步，既能看到围裙，也不压住菜谱书；
+ * - yaw=0.22 让身体朝灶台方向轻侧，形成“冰箱—厨师—灶台”动线。
+ */
+const CHEF_HOME = { x: -0.55, z: 0.62, yaw: 0.22 }
+/** 角色整体缩到 86%，约比原版小 14%，避免像手办一样顶满画面。 */
+const CHEF_SCALE = 0.86
+// 灶台在厨师右前方，进入烹饪时先转身面向灶台，再走到台前；完成后回到 3/4 正面。
 const CHEF_STOVE = { x: 1.82, z: -0.25, yaw: CHEF_HOME.yaw + Math.PI }
 const CHEF_COOK_TURN_TIME = 0.7
 const CHEF_COOK_WALK_TIME = 1.1
@@ -364,32 +379,34 @@ const CHEF_COOK_PREP_TIME = 0.38
 const CHEF_COOK_DEPLOY_TIME =
   CHEF_COOK_TURN_TIME + CHEF_COOK_WALK_TIME + CHEF_COOK_SETTLE_TIME + CHEF_COOK_PREP_TIME
 /**
- * 相机固定在房间内部，但不再贴脸：
- * - 机位比旧版后退约 23%，从 4.85m 退到 6.15m；
- * - FOV 从 68° 收到 60°，抵消后退带来的人物缩小，厨师约占视口 38%；
- * - 视线略微下压，让冰箱、窗户、灶台、菜谱书和地毯同时留在画面内。
+ * 相机固定在房间中轴线上，形成接近一点透视的正面构图：
+ * - FOV 收到 38°，避免广角把地板网格和侧墙拉斜；
+ * - 机位移到 z=9.3m 的正前方，略高于角色胸口，只保留约 7° 的轻俯角；
+ * - lookAt 落在后墙与角色之间，后墙水平、左右墙线对称收束；
+ * - 房间前墙顺势延到 10.6m，给窄 FOV 留足取景距离，不裁掉冰箱和灶台。
  */
-const DEFAULT_FOV = 60
+const DEFAULT_FOV = 38
 const DRAWER_MAX_SHIFT = 4.2
 const BOOK_SHIFT_PX = 96
 /** 抽屉打开时额外后撤约 7%，让厨师和灶台退到抽屉左侧安全区。 */
 const DRAWER_DOLLY = 0.55
 /** 烹饪步骤是更宽的右侧抽屉；同样要给厨师和灶台让出可见区域。 */
 const COOK_DRAWER_WIDTH = 680
-const CAMERA_TARGET = new THREE.Vector3(-0.12, 1.44, -1.25)
-const CAMERA_POSITION = new THREE.Vector3(0.35, 3.06, 6.15)
+const CAMERA_TARGET = new THREE.Vector3(0, 1.5, -1.8)
+const CAMERA_POSITION = new THREE.Vector3(0, 2.8, 9.3)
 
 /**
- * 围合房间尺寸。相机 z 最大约 6.9，始终在前墙 7.2 以内；
- * 地面/天花板向四周多铺 0.6m，避免任何旋转角度看到地台边缘。
+ * 围合房间尺寸。正面机位需要比旧版更长的进深：
+ * 相机 z=9.3，前墙在 10.6，始终留在室内；
+ * 地面/天花板向四周多铺 1m 以上，避免任何轻微旋转看到地台边缘。
  */
 const ROOM = {
   halfWidth: 6.6,
   backZ: -3.36,
-  frontZ: 7.2,
+  frontZ: 10.6,
   ceilingY: 4.9,
-  centerZ: 1.92,
-  depth: 10.56,
+  centerZ: 3.62,
+  depth: 13.96,
 }
 
 let currentDrawerShift = 0
@@ -438,7 +455,7 @@ function baseFov() {
 
 /**
  * 画布仍铺满舞台，但相机取景区向左让出抽屉宽度。
- * 保持 60° 基准 FOV，只靠平移和后撤让出空间，人物比例稳定。
+ * 保持 38° 基准 FOV，只靠平移和后撤让出空间，人物比例稳定。
  */
 function drawerFov() {
   return baseFov()
@@ -522,9 +539,14 @@ let chefCookActionAt = -999
 const chefCookFrom = { x: CHEF_HOME.x, z: CHEF_HOME.z, yaw: CHEF_HOME.yaw }
 let nextBlink = 2.2
 let blinkUntil = 0
-let nextWave = 5.2
 let waveUntil = 0
-let orbitDirection = 1
+type ChefFocus = 'idle' | 'ingredients' | 'stove' | 'book'
+let chefFocus: ChefFocus = 'idle'
+let chefFocusStartedAt = -999
+let chefFocusUntil = -999
+let chefHeadYaw = 0
+let chefGestureWeight = 0
+let lastSelectedForChef: number | null = null
 
 let potGroup: any = null
 let potTop = new THREE.Vector3(2.7, 1.78, -1.35)
@@ -985,6 +1007,12 @@ function buildLights() {
   fireLight = new THREE.PointLight(0xff7b3a, 0, 4, 2)
   fireLight.position.set(2.7, 1.25, -1.35)
   scene.add(fireLight)
+
+  // 窗户方向的暖色边缘光：从角色右后方擦过肩膀和帽子，
+  // 让白色厨师服从背景里“脱”出来，而不是像一张贴片手办。
+  chefRimLight = new THREE.PointLight(0xffbd7a, 9.5, 5.2, 2)
+  chefRimLight.position.set(1.95, 2.65, -1.85)
+  scene.add(chefRimLight)
 }
 
 function buildRoom() {
@@ -1837,6 +1865,8 @@ function syncItems() {
       baseScale: group.scale.x,
       tone,
       phase: index * 1.37,
+      slotColumn: index % 3,
+      slotRow: Math.floor(index / 3),
     })
   })
 
@@ -1950,8 +1980,10 @@ function buildCounter() {
     group.add(recess)
   })
 
-  // 灶台面板
-  group.add(roundedBox(1.34, 0.055, 0.9, 0.06, themeMaterials.stove, 2.72, 1.085, -1.34))
+  // 灶台面板：点击时让厨师转头并抬起锅铲指向灶台，不改变原有烹饪流程。
+  const stoveTop = roundedBox(1.34, 0.055, 0.9, 0.06, themeMaterials.stove, 2.72, 1.085, -1.34)
+  group.add(stoveTop)
+  registerInteractive(stoveTop, { kind: 'stove' })
 
   // 炉头
   const burnerMat = clay(0x182025, { roughness: 0.4, metalness: 0.3 })
@@ -1964,6 +1996,7 @@ function buildCounter() {
 
   buildPot(group)
   buildCuttingBoard(group)
+  if (potGroup) registerInteractive(potGroup, { kind: 'stove' })
 }
 
 /**
@@ -2810,6 +2843,13 @@ function buildChefArm(
   thumb.name = 'chef-thumb'
   forearmPivot.add(thumb)
 
+  if (side < 0) {
+    // 指向食材柜的食指：沿小臂方向多出一小截，抬手时自然形成“指向”而不是挥手。
+    const finger = chefCapsule(0.016, 0.095, skinMaterial, -0.018, -0.345, 0.012)
+    finger.name = 'chef-point-finger'
+    forearmPivot.add(finger)
+  }
+
   return shoulder
 }
 
@@ -2818,14 +2858,33 @@ function buildChef() {
   chefRoot = new THREE.Group()
   chefRoot.position.set(CHEF_HOME.x, 0, CHEF_HOME.z)
   chefRoot.rotation.y = chefBaseRotation
+  chefRoot.scale.setScalar(CHEF_SCALE)
   scene.add(chefRoot)
 
+  // 柔和接触阴影：径向渐变贴片比硬边圆形更像真实 AO，
+  // 脚下中心更深、边缘完全透明，角色不会再像悬浮的手办。
+  const shadowTexture = makeCanvasTexture(128, 128, (ctx, w, h) => {
+    const gradient = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w * 0.48)
+    gradient.addColorStop(0, 'rgba(29, 24, 19, 0.58)')
+    gradient.addColorStop(0.38, 'rgba(29, 24, 19, 0.34)')
+    gradient.addColorStop(0.76, 'rgba(29, 24, 19, 0.1)')
+    gradient.addColorStop(1, 'rgba(29, 24, 19, 0)')
+    ctx.fillStyle = gradient
+    ctx.fillRect(0, 0, w, h)
+  })
   chefShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.62, 32),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }),
+    new THREE.PlaneGeometry(1.95, 1.18),
+    new THREE.MeshBasicMaterial({
+      map: shadowTexture,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      toneMapped: false,
+    }),
   )
   chefShadow.rotation.x = -Math.PI / 2
-  chefShadow.position.set(CHEF_HOME.x, 0.012, CHEF_HOME.z)
+  chefShadow.position.set(CHEF_HOME.x, 0.018, CHEF_HOME.z)
+  chefShadow.renderOrder = 1
   scene.add(chefShadow)
 
   chefBody = new THREE.Group()
@@ -2856,23 +2915,41 @@ function buildChef() {
   const buttonMat = clay(0xefd9b6, { roughness: 0.7, clearcoat: 0.05 })
   const hatMat = clay(0xfffdf5, { roughness: 0.92, clearcoat: 0.01, sheen: 0.3 })
 
-  // 腿、圆裤与圆头厨师鞋
+  // 不对称站姿：左腿承重、右腿微屈并向前外侧打开，避免双脚对称“站桩”。
   for (const side of [-1, 1]) {
-    const hip = sphere(0.16, pants, side * 0.16, 0.51, 0, 1, 0.92, 1.02)
+    const legRoot = new THREE.Group()
+    legRoot.position.set(side * 0.18, 0.51, 0)
+    legRoot.name = side < 0 ? 'chef-weight-leg' : 'chef-free-leg'
+    if (side < 0) {
+      // 承重腿：脚掌略外八，身体重量压在脚跟上。
+      legRoot.rotation.y = -0.055
+      legRoot.rotation.z = 0.032
+      chefWeightLeg = legRoot
+    } else {
+      // 放松腿：向前收半步、脚尖外开，形成自然的重心偏移。
+      legRoot.position.z = 0.035
+      legRoot.rotation.x = -0.085
+      legRoot.rotation.y = 0.24
+      legRoot.rotation.z = -0.052
+      chefFreeLeg = legRoot
+    }
+
+    const hip = sphere(0.16, pants, -side * 0.02, -0.005, 0, 1, 0.92, 1.02)
     hip.name = 'chef-pants-hip'
-    const leg = chefCapsule(0.10, 0.22, pants, side * 0.18, 0.36, 0)
+    const leg = chefCapsule(0.10, 0.22, pants, 0, -0.15, 0)
     leg.name = 'chef-pants-leg'
-    const ankleCuff = cylinder(0.112, 0.105, 0.055, coatShade, side * 0.18, 0.20, 0)
+    const ankleCuff = cylinder(0.112, 0.105, 0.055, coatShade, 0, -0.31, 0)
     ankleCuff.name = 'chef-pants-cuff'
-    const sole = roundedBox(0.26, 0.055, 0.36, 0.065, shoeSole, side * 0.18, 0.048, 0.055)
+    const sole = roundedBox(0.26, 0.055, 0.36, 0.065, shoeSole, 0, -0.462, 0.055)
     sole.name = 'chef-shoe-sole'
-    const heel = roundedBox(0.12, 0.07, 0.12, 0.03, shoeSole, side * 0.18, 0.08, -0.08)
+    const heel = roundedBox(0.12, 0.07, 0.12, 0.03, shoeSole, 0, -0.43, -0.08)
     heel.name = 'chef-shoe-heel'
-    const shoeUpper = sphere(0.15, shoe, side * 0.18, 0.135, 0.072, 1.18, 0.7, 1.55)
+    const shoeUpper = sphere(0.15, shoe, 0, -0.375, 0.072, 1.18, 0.7, 1.55)
     shoeUpper.name = 'chef-shoe'
-    const toeHighlight = sphere(0.07, shoeHighlight, side * 0.18, 0.125, 0.205, 1.25, 0.5, 1.05)
+    const toeHighlight = sphere(0.07, shoeHighlight, 0, -0.385, 0.205, 1.25, 0.5, 1.05)
     toeHighlight.name = 'chef-shoe-toe'
-    chefBody.add(hip, leg, ankleCuff, sole, heel, shoeUpper, toeHighlight)
+    legRoot.add(hip, leg, ankleCuff, sole, heel, shoeUpper, toeHighlight)
+    chefBody.add(legRoot)
   }
 
   // 圆润的厨师服躯干（Lathe 曲面，不再是雪人球）
@@ -3010,10 +3087,16 @@ function buildChef() {
   // 手臂（肩部枢轴，肘部自然微屈；保留待机挥手与拿锅铲的动画接口）
   chefArmWave = buildChefArm(-1, coat, skin, coatShade)
   chefArmWave.position.set(-0.43, 1.10, 0.02)
+  // 待机默认：左手抬起指向食材柜，而不是双臂垂直贴身体。
+  chefArmWave.rotation.z = -0.92
+  chefArmWave.rotation.x = -0.34
   chefBody.add(chefArmWave)
 
   chefArmSpatula = buildChefArm(1, coat, skin, coatShade)
   chefArmSpatula.position.set(0.43, 1.10, 0.02)
+  // 右手在腰前握锅铲，肘部微收，形成非对称的“工作准备”姿态。
+  chefArmSpatula.rotation.z = 0.24
+  chefArmSpatula.rotation.x = -0.52
   chefBody.add(chefArmSpatula)
 
   // 锅铲：木柄 + 有厚度的圆角铲头
@@ -3191,17 +3274,17 @@ function buildScene() {
   controls.dampingFactor = 0.07
   controls.enablePan = false
   controls.enableZoom = true
-  controls.rotateSpeed = 0.68
-  controls.zoomSpeed = 0.8
-  // 相机始终在房间内部：最近 7.1m、最远 8.5m，禁止贴脸或退到屋外。
-  controls.minDistance = 7.1
-  controls.maxDistance = 8.5
-  // 66°~82°：只允许轻微俯视，既能看见天花板横梁，也不会翻到地板背面。
-  controls.minPolarAngle = THREE.MathUtils.degToRad(66)
-  controls.maxPolarAngle = THREE.MathUtils.degToRad(82)
-  // 左右各约 27°，不会转到屋外或看到前墙背面。
-  controls.minAzimuthAngle = -0.48
-  controls.maxAzimuthAngle = 0.48
+  controls.rotateSpeed = 0.46
+  controls.zoomSpeed = 0.7
+  // 正面机位需要更长的观察距离：10.2m~12.4m，禁止贴脸或退到前墙外。
+  controls.minDistance = 10.2
+  controls.maxDistance = 12.4
+  // 79°~86°：约 4°~11° 的轻俯视，后墙保持水平，不出现斜侧俯拍。
+  controls.minPolarAngle = THREE.MathUtils.degToRad(79)
+  controls.maxPolarAngle = THREE.MathUtils.degToRad(86)
+  // 默认完全正面；手动拖动也最多只允许 ±5.7°，不把房间转成斜侧视角。
+  controls.minAzimuthAngle = -0.1
+  controls.maxAzimuthAngle = 0.1
   controls.target.set(
     CAMERA_TARGET.x + currentDrawerShift,
     CAMERA_TARGET.y,
@@ -3221,9 +3304,10 @@ function buildScene() {
   composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75))
   composer.addPass(new RenderPass(scene, camera))
   bokehPass = new BokehPass(scene, camera, {
-    focus: 7.35,
-    aperture: props.immersive ? 0.00055 : 0.00032,
-    maxblur: 0.006,
+    // 新机位到厨师约 8.8m：焦点落在角色身上，后墙只保留很轻的景深。
+    focus: 8.8,
+    aperture: props.immersive ? 0.00055 : 0.0003,
+    maxblur: 0.005,
   })
   composer.addPass(bokehPass)
   composer.addPass(new OutputPass())
@@ -3344,10 +3428,14 @@ function onPointerUp(event: PointerEvent) {
   }
   if (data.kind === 'item') {
     const item = props.items.find((entry) => entry.id === Number(data.itemId))
-    if (item) emit('selectItem', item)
+    if (item) {
+      focusChefOn('ingredients', 2.8)
+      emit('selectItem', item)
+    }
     return
   }
   if (data.kind === 'door') {
+    focusChefOn('ingredients', 2.8)
     emit('toggleCabinet')
     return
   }
@@ -3356,7 +3444,12 @@ function onPointerUp(event: PointerEvent) {
     if (drawer) drawer.open = !drawer.open
     return
   }
+  if (data.kind === 'stove') {
+    focusChefOn('stove', 2.8)
+    return
+  }
   if (data.kind === 'book') {
+    focusChefOn('book', 2.5)
     emit('toggleBook')
   }
 }
@@ -3454,6 +3547,35 @@ function applySelection() {
 function triggerWave() {
   waveUntil = elapsed + 2.2
   lastInteraction = elapsed
+}
+
+/** DOM 食材标签的点击入口：即使重复点同一个食材，也重新触发指向动作。 */
+function handleItemLabelClick(item: PantryItem) {
+  focusChefOn('ingredients', 3)
+  emit('selectItem', item)
+}
+
+/**
+ * 角色对当前交互对象的短时注意：食材柜 / 灶台 / 菜谱。
+ * 动画本身是渐入渐出的，不会在点击瞬间“瞬移”转头。
+ */
+function focusChefOn(target: Exclude<ChefFocus, 'idle'>, duration = 2.6) {
+  chefFocus = target
+  chefFocusStartedAt = elapsed
+  chefFocusUntil = elapsed + duration
+  lastInteraction = elapsed
+}
+
+function focusPoseWeight(t: number) {
+  if (t >= chefFocusUntil || chefFocusStartedAt < 0) return 0
+  const fadeIn = clamp((t - chefFocusStartedAt) / 0.32, 0, 1)
+  const fadeOut = clamp((chefFocusUntil - t) / 0.4, 0, 1)
+  return smoothStep(fadeIn) * smoothStep(fadeOut)
+}
+
+function smoothStep(value: number) {
+  const x = clamp(value, 0, 1)
+  return x * x * (3 - 2 * x)
 }
 
 function startCookSequence() {
@@ -3572,7 +3694,8 @@ function renderFrame(delta: number) {
   elapsed += delta
   const t = elapsed
 
-  updateCameraOrbit(delta)
+  // 不再自动左右巡视：正面一点透视是这间房的默认构图，避免相机漂移后
+  // 地板网格与后墙看起来再次“歪掉”。用户仍可用鼠标做 ±5.7° 的轻量查看。
   controls?.update()
   clampCameraInsideRoom()
 
@@ -3618,46 +3741,6 @@ function renderFrame(delta: number) {
 
   if (composer) composer.render()
   else renderer.render(scene, camera)
-}
-
-function updateCameraOrbit(delta: number) {
-  if (!camera || !controls) return
-  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  if (
-    reduceMotion ||
-    userInteracting ||
-    elapsed - lastInteraction < 2.4 ||
-    props.cooking ||
-    props.planning
-  ) {
-    return
-  }
-  const offset = camera.position.clone().sub(controls.target)
-  let angle = Math.atan2(offset.x, offset.z)
-  const radius = Math.hypot(offset.x, offset.z)
-  const center = 0.03
-  // 自动巡视只做小幅左右摆动；抽屉/菜谱打开时进一步收窄，厨师和书不会转出画面。
-  const limit = props.bookOpen
-    ? 0.18
-    : props.drawerOpen
-      ? 0.16
-      : props.immersive
-        ? 0.38
-        : 0.34
-  const speed = props.bookOpen ? 0.05 : props.immersive ? 0.14 : 0.11
-  const next = angle + orbitDirection * delta * speed
-  if (next > center + limit) {
-    angle = center + limit
-    orbitDirection = -1
-  } else if (next < center - limit) {
-    angle = center - limit
-    orbitDirection = 1
-  } else {
-    angle = next
-  }
-  offset.x = Math.sin(angle) * radius
-  offset.z = Math.cos(angle) * radius
-  camera.position.copy(controls.target).add(offset)
 }
 
 function animateChef(t: number) {
@@ -3720,18 +3803,39 @@ function animateChef(t: number) {
     chefRoot.rotation.y = lerp(chefRoot.rotation.y, targetYaw, 0.075)
   }
 
-  // 走路时轻微上下起伏，炒菜时更明显一点。
+  // 待机只保留 4mm 的呼吸起伏，不再让整个人整体悬浮 2cm；
+  // 走路和庆祝才允许更大的上下位移，脚底始终贴着接触阴影。
+  const breath = Math.sin(t * 1.55)
   const bob =
-    Math.sin(t * 1.7) * (actionsActive ? 0.035 : 0.022) +
+    breath * 0.004 +
     (walking ? Math.abs(Math.sin(t * 10.5)) * 0.05 : 0) +
+    (actionsActive ? Math.sin(t * 7) * 0.012 : 0) +
     (celebrate ? Math.abs(Math.sin(t * 8)) * 0.08 : 0)
   chefRoot.position.y = bob
   if (chefShadow) {
     chefShadow.position.x = chefRoot.position.x
     chefShadow.position.z = chefRoot.position.z
-    chefShadow.scale.setScalar(1 - bob * 0.5)
+    // 走路时阴影稍稍拉开，站立/呼吸时保持稳定的落地接触。
+    chefShadow.scale.setScalar((1 - bob * 0.35) * (walking ? 1.04 : 1))
   }
-  chefBody.scale.setScalar(1 + Math.sin(t * 1.7) * 0.008)
+  chefBody.scale.set(
+    1 + breath * 0.006,
+    1 + breath * 0.011,
+    1 + breath * 0.006,
+  )
+  // 重心压在左腿，身体有非常轻的侧向偏移；右脚为放松腿，动作不同步。
+  chefBody.rotation.z = lerp(
+    chefBody.rotation.z,
+    (deploying || atStoveWindow ? 0 : 0.012) + Math.sin(t * 0.62) * 0.006,
+    0.05,
+  )
+  if (chefWeightLeg) {
+    chefWeightLeg.rotation.z = 0.032 + Math.sin(t * 0.62) * 0.004
+  }
+  if (chefFreeLeg) {
+    chefFreeLeg.rotation.x = -0.085 + Math.sin(t * 0.9 + 1.2) * 0.008
+    chefFreeLeg.rotation.y = 0.24 + Math.sin(t * 0.52) * 0.012
+  }
 
   // 眨眼
   if (t > nextBlink) {
@@ -3743,15 +3847,43 @@ function animateChef(t: number) {
     eye.scale.y = lerp(eye.scale.y, blinking ? 0.12 : 1, 0.35)
   })
 
-  // 头与帽子
+  // 头与帽子：交互时向食材柜（左）或灶台/菜谱（右）转头，
+  // 待机时只做很轻的左右观察，避免正脸傻笑和机械式固定朝向。
+  const focusWeight = focusPoseWeight(t)
+  chefGestureWeight = lerp(chefGestureWeight, focusWeight, 0.09)
   if (chefHead) {
-    const headTilt = planning ? Math.sin(t * 1.2) * 0.08 : Math.sin(t * 1.1) * 0.025
+    let focusYaw = 0
+    let focusNod = 0
+    if (!atStoveWindow && !deploying && chefGestureWeight > 0.01) {
+      if (chefFocus === 'ingredients') {
+        focusYaw = -0.44
+        focusNod = 0.035
+      } else if (chefFocus === 'stove') {
+        focusYaw = 0.38
+        focusNod = -0.025
+      } else if (chefFocus === 'book') {
+        focusYaw = 0.3
+        focusNod = 0.055
+      }
+    }
+    const idleYaw = Math.sin(t * 0.48) * 0.045 + Math.sin(t * 0.17 + 1.1) * 0.018
+    const targetHeadYaw = focusYaw * chefGestureWeight + idleYaw * (1 - chefGestureWeight)
+    chefHeadYaw = lerp(chefHeadYaw, targetHeadYaw, 0.075)
+    chefHead.rotation.y = chefHeadYaw
+    const headTilt = planning
+      ? Math.sin(t * 1.2) * 0.08
+      : Math.sin(t * 1.1) * 0.022 + focusYaw * 0.035
     chefHead.rotation.z = lerp(chefHead.rotation.z, headTilt, 0.06)
-    chefHead.rotation.x = lerp(chefHead.rotation.x, planning ? -0.12 : 0, 0.05)
+    chefHead.rotation.x = lerp(
+      chefHead.rotation.x,
+      planning ? -0.12 : focusNod * chefGestureWeight,
+      0.05,
+    )
   }
   if (chefHat) {
-    chefHat.rotation.z = Math.sin(t * 1.5) * 0.03
-    chefHat.position.y = 0.35 + Math.sin(t * 1.7) * 0.008
+    // 帽子滞后于头部的微小晃动，增加柔软织物的感觉。
+    chefHat.rotation.z = Math.sin(t * 1.5) * 0.022 - chefHeadYaw * 0.18
+    chefHat.position.y = 0.35 + Math.sin(t * 1.7) * 0.007
   }
 
   // 挥手 / 准备姿态 / 切菜 / 炒菜
@@ -3764,21 +3896,23 @@ function animateChef(t: number) {
     } else if (prepReady) {
       chefArmWave.rotation.z = lerp(-0.06, 0.3, prepPose)
       chefArmWave.rotation.x = lerp(-0.08, -0.95, prepPose)
+    } else if (atStoveWindow && actionsActive) {
+      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, -0.18, 0.14)
+      chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, -0.2, 0.1)
+    } else if (t < waveUntil) {
+      // 只有用户点击厨师时才挥手；不再每 6 秒自动抬手，避免机械循环。
+      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, -2.12 + Math.sin(t * 11) * 0.2, 0.2)
+      chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, 0, 0.12)
     } else {
-      let targetZ = -0.06
-      let targetX = -0.08
-      if (atStoveWindow && actionsActive) {
-        targetZ = -0.18
-      } else if (!atStoveWindow && t < waveUntil) {
-        targetZ = -2.2 + Math.sin(t * 11) * 0.22
-        targetX = 0
-      }
-      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, targetZ, 0.14)
+      // 待机主手势：左手抬到胸肩高度，食指指向左侧食材柜。
+      const idleZ = -0.92 + Math.sin(t * 0.9) * 0.045
+      const idleX = -0.34 + Math.sin(t * 0.66 + 0.7) * 0.035
+      const focusZ = chefFocus === 'ingredients' ? -1.4 : chefFocus === 'idle' ? idleZ : -0.46
+      const focusX = chefFocus === 'ingredients' ? -0.6 : chefFocus === 'idle' ? idleX : -0.16
+      const targetZ = lerp(idleZ, focusZ, chefGestureWeight)
+      const targetX = lerp(idleX, focusX, chefGestureWeight)
+      chefArmWave.rotation.z = lerp(chefArmWave.rotation.z, targetZ, 0.13)
       chefArmWave.rotation.x = lerp(chefArmWave.rotation.x, targetX, 0.1)
-    }
-    if (t > nextWave && !actionsActive && !planning && !celebrate && !atStoveWindow) {
-      waveUntil = t + 1.4
-      nextWave = t + 6.2 + (Math.sin(t * 0.61) + 1) * 1.5
     }
   }
   if (chefArmSpatula) {
@@ -3800,8 +3934,21 @@ function animateChef(t: number) {
       chefArmSpatula.rotation.z = lerp(chefArmSpatula.rotation.z, 1.75, 0.1)
       chefArmSpatula.rotation.x = lerp(chefArmSpatula.rotation.x, -0.4, 0.1)
     } else {
-      chefArmSpatula.rotation.z = lerp(chefArmSpatula.rotation.z, 0.16, 0.1)
-      chefArmSpatula.rotation.x = lerp(chefArmSpatula.rotation.x, -0.16, 0.1)
+      // 右手握锅铲放在腰前；指向灶台/菜谱时抬起锅铲，形成第二层交互反馈。
+      const idleZ = 0.24 + Math.sin(t * 1.15 + 0.4) * 0.025
+      const idleX = -0.52 + Math.sin(t * 0.84) * 0.028
+      const focusZ = chefFocus === 'stove' ? 0.82 : chefFocus === 'book' ? 0.62 : idleZ
+      const focusX = chefFocus === 'stove' ? -0.92 : chefFocus === 'book' ? -0.78 : idleX
+      chefArmSpatula.rotation.z = lerp(
+        chefArmSpatula.rotation.z,
+        lerp(idleZ, focusZ, chefGestureWeight),
+        0.11,
+      )
+      chefArmSpatula.rotation.x = lerp(
+        chefArmSpatula.rotation.x,
+        lerp(idleX, focusX, chefGestureWeight),
+        0.1,
+      )
     }
   }
 
@@ -3951,6 +4098,12 @@ function updateLabelPositions() {
   const detailsVisible = showItemLabels.value
   const fallbackWidth = detailsVisible ? 88 : 36
   const fallbackHeight = detailsVisible ? 20 : 16
+  // 以柜体中心为锚，把标签排成稳定的分列弧线；不再让 9 个标签各自
+  // 从柜格投影点向四周乱挤，导致互相遮挡。
+  const cabinetScreen = new THREE.Vector3(cabinetBase.x, 1.95, cabinetBase.z + 0.4).project(camera)
+  const cabinetCenterX = (cabinetScreen.x * 0.5 + 0.5) * rect.width
+  const cabinetCenterY = (-cabinetScreen.y * 0.5 + 0.5) * rect.height
+  const selectedId = Number(props.selectedId || 0)
 
   for (const label of fridgeSummaryLabels.value) {
     const element = summaryLabelRefs.get(label.key)
@@ -3980,7 +4133,14 @@ function updateLabelPositions() {
     element.style.pointerEvents = 'auto'
   }
 
-  for (const entry of itemEntries) {
+  // 选中项优先占位，其他标签再避让，保证点击后目标标签不会被挤走。
+  const orderedEntries = [...itemEntries].sort((a, b) => {
+    const aSelected = Number(a.item.id === selectedId)
+    const bSelected = Number(b.item.id === selectedId)
+    return bSelected - aSelected
+  })
+
+  for (const entry of orderedEntries) {
     const element = labelRefs.get(entry.item.id)
     if (!element) continue
     const isPreview = previewItemIds.value.has(entry.item.id)
@@ -4000,10 +4160,29 @@ function updateLabelPositions() {
     const size = labelSizes.get(entry.item.id) || { width: fallbackWidth, height: fallbackHeight }
     const width = size.width
     const height = size.height
-    const centerX = (vector.x * 0.5 + 0.5) * rect.width
-    const anchorY = (-vector.y * 0.5 + 0.5) * rect.height
-    const baseLeft = centerX - width / 2
-    const baseTop = anchorY - height - 7
+    let baseLeft = 0
+    let baseTop = 0
+    if (detailsVisible) {
+      // 展开态：3 列 × 3 行，沿柜体正前方形成向左右张开的浅弧。
+      // 列距按标签宽度自适应，行距留 12px，9 个标签也不会叠在一起。
+      const laneStep = Math.max(74, width + 15)
+      const laneCenter = cabinetCenterX + (entry.slotColumn - 1) * laneStep
+      const rowStep = height + 12
+      const arcDrop = Math.abs(entry.slotColumn - 1) * 6
+      baseLeft = laneCenter - width / 2
+      baseTop = cabinetCenterY - 64 + entry.slotRow * rowStep + arcDrop
+    } else {
+      // 收起态：只保留最紧急的 4 项，2×2 靠近柜体，不再铺满冰箱正面。
+      const previewIndex = Math.max(
+        0,
+        visibleItems.value.findIndex((item) => item.id === entry.item.id),
+      )
+      const laneStep = Math.max(66, width + 12)
+      const laneCenter = cabinetCenterX + ((previewIndex % 2) - 0.5) * laneStep
+      baseLeft = laneCenter - width / 2
+      baseTop = cabinetCenterY - 54 + Math.floor(previewIndex / 2) * (height + 11)
+    }
+
     const spot = findLabelSpot(baseLeft, baseTop, width, height, placed, bounds)
     placed.push(spot)
 
@@ -4111,7 +4290,20 @@ watch(
 
 watch(
   () => props.selectedId,
-  () => applySelection(),
+  (id) => {
+    applySelection()
+    const nextId = Number(id || 0)
+    if (nextId > 0 && nextId !== lastSelectedForChef) {
+      lastSelectedForChef = nextId
+      focusChefOn('ingredients', 3)
+    } else if (!nextId) {
+      lastSelectedForChef = null
+    }
+    nextTick(() => {
+      measureLabelSizes()
+      updateLabelPositions()
+    })
+  },
 )
 
 watch(showItemLabels, async () => {
@@ -4122,8 +4314,9 @@ watch(showItemLabels, async () => {
 
 watch(
   () => props.cabinetOpen,
-  async () => {
+  async (open) => {
     /* 柜门开合在逐帧动画中平滑过渡；标签尺寸需等 DOM 状态更新后重新测量。 */
+    if (open) focusChefOn('ingredients', 3.2)
     await nextTick()
     measureLabelSizes()
     updateLabelPositions()
@@ -4188,6 +4381,7 @@ watch(
 watch(
   () => props.bookOpen,
   (open) => {
+    if (open) focusChefOn('book', 2.8)
     if (open && bookRoot) updateRecipeBookTextures()
     if (!open && bookLeafPivot) {
       bookLeafPivot.visible = false
@@ -4247,7 +4441,6 @@ watch(
 function resetView() {
   if (!camera || !controls) return
   userInteracting = false
-  orbitDirection = 1
   lastInteraction = elapsed
   controls.target.set(CAMERA_TARGET.x, CAMERA_TARGET.y, CAMERA_TARGET.z)
   camera.position.copy(CAMERA_POSITION)
@@ -4306,10 +4499,11 @@ defineExpose({
         :class="[
           toneOf(entry),
           showItemLabels ? 'is-expanded' : previewItemIds.has(entry.id) ? 'is-preview' : 'is-compact',
+          { 'is-selected': Number(selectedId) === entry.id },
         ]"
         :aria-label="`${entry.name} ${entry.quantity}${entry.unit}`"
         :title="`${entry.name} ${entry.quantity}${entry.unit}`"
-        @click.stop="emit('selectItem', entry)"
+        @click.stop="handleItemLabelClick(entry)"
       >
         <span class="k3d-label-dot" aria-hidden="true"></span>
         <span class="k3d-label-name">{{ entry.name }}</span>
@@ -4402,6 +4596,29 @@ defineExpose({
 .k3d-item-label.is-preview {
   padding: 3px 8px;
   font-size: 10px;
+}
+
+/* 点击食材后，选中标签成为唯一的高亮展开项；其余标签只做背景陈列。 */
+.k3d-item-label.is-selected {
+  z-index: 3;
+  border-color: rgba(255, 255, 255, 0.98);
+  background: linear-gradient(145deg, #fffdf1, #bdf3da);
+  color: #153e2e;
+  box-shadow:
+    0 0 0 3px rgba(124, 232, 190, 0.24),
+    0 10px 25px rgba(4, 22, 24, 0.36),
+    inset 0 1px 0 #fff;
+}
+
+.k3d-item-label.is-selected .k3d-label-name {
+  max-width: 92px;
+  font-size: 11px;
+}
+
+.k3d-item-label.is-selected .k3d-label-qty {
+  color: #1f5a43;
+  font-size: 10.5px;
+  font-weight: 800;
 }
 
 /* 食材状态色：临期琥珀、过期珊瑚红、正常薄荷绿。 */
