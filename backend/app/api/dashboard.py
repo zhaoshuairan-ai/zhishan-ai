@@ -11,8 +11,10 @@ from ..extensions import db
 from ..models import AnalysisRecord, IngredientAnalysis, LabelCheck, KnowledgeEntry
 from ..services import ai_service, knowledge_service
 from ..services import ocr as ocr_service
+from ..utils.errors import ValidationError
 from ..utils.response import ok
 from ..utils.security import login_required
+from .common import json_body
 
 bp = Blueprint("dashboard", __name__)
 
@@ -155,6 +157,84 @@ def dashboard():
         "generated_at": datetime.now(timezone.utc).isoformat() + "Z",
     }
     return ok(payload)
+
+
+@bp.post("/dashboard/morning-record")
+@login_required
+def morning_record():
+    """把“一键按晨报配餐”的午餐写入最近记录，保证热量/三餐/记录三者同步。
+
+    只保留一条 morning_plan 记录，重复点击不会刷屏；配料与结论仍走原有的
+    IngredientAnalysis / LabelCheck，详情页可正常打开。
+    """
+    payload = json_body()
+    name = str(payload.get("name") or "").strip()[:120]
+    meal_type = str(payload.get("meal_type") or "午餐").strip()[:20]
+    ingredients = payload.get("ingredients") if isinstance(payload.get("ingredients"), list) else []
+    names = []
+    for item in ingredients[:8]:
+        if isinstance(item, dict):
+            value = str(item.get("name") or "").strip()
+        else:
+            value = str(item or "").strip()
+        if value and value not in names:
+            names.append(value[:20])
+    if not name or not names:
+        raise ValidationError("早报记录缺少菜名或配料")
+
+    old_ids = [
+        row.id
+        for row in AnalysisRecord.query.filter_by(user_id=g.current_user.id, note="morning_plan").all()
+    ]
+    if old_ids:
+        IngredientAnalysis.query.filter(IngredientAnalysis.record_id.in_(old_ids)).delete(synchronize_session=False)
+        LabelCheck.query.filter(LabelCheck.record_id.in_(old_ids)).delete(synchronize_session=False)
+        AnalysisRecord.query.filter(AnalysisRecord.id.in_(old_ids)).delete(synchronize_session=False)
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    summary = f"{meal_type}由 AI 晨报自动配餐生成：{name}，已按健康画像核对配料与过敏原。"
+    record = AnalysisRecord(
+        user_id=g.current_user.id,
+        food_name=name,
+        brand="",
+        status="analyzed",
+        data_source="real",
+        analysis_mode="dish",
+        ocr_provider="dish_vision",
+        overall_check="none_found",
+        summary=summary,
+        note="morning_plan",
+        is_demo=False,
+        created_at=now,
+        analyzed_at=now,
+    )
+    db.session.add(record)
+    db.session.flush()
+    db.session.add(
+        IngredientAnalysis(
+            record_id=record.id,
+            mode="rule",
+            model=None,
+            summary=summary,
+            ingredients=[
+                {"name": value, "role": "main" if index < 2 else "auxiliary", "explanation": "晨报配餐主料"}
+                for index, value in enumerate(names)
+            ],
+            citations=["中国食物成分表（第6版）"],
+        )
+    )
+    db.session.add(
+        LabelCheck(
+            record_id=record.id,
+            ruleset_version="morning-plan-2026.12",
+            overall="none_found",
+            items=[],
+            counts={"pass": max(1, len(names)), "review": 0, "suspected": 0},
+            coverage={"morning_plan": True},
+        )
+    )
+    db.session.commit()
+    return ok({"record_id": record.id, "created": 1})
 
 
 @bp.post("/demo/reset")

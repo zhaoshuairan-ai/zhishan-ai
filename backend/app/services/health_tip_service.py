@@ -58,37 +58,34 @@ def _fallback(payload: dict) -> str:
     conditions = payload.get("conditions") or []
     goals = payload.get("goals") or []
     allergies = normalize_allergy_list(payload.get("allergies") or [])
-    notes = str(payload.get("notes") or "").strip()
     weather_text = _weather_text(payload)
-    points = []
+    points: list[str] = []
     if "hypertension" in conditions:
-        points.append("严格限制钠摄入（少盐、少酱油、少加工肉）")
-    if "diabetes" in conditions:
-        points.append("控制主食总量，优先低升糖主食，甜品和高糖饮料尽量避开")
+        points.append("控盐≤5g，少酱油和加工肉")
     if "gout" in conditions:
-        points.append("减少高嘌呤海鲜、内脏和浓汤")
+        points.append("少浓汤、内脏和酒精")
+    if "diabetes" in conditions:
+        points.append("主食粗细搭配，避开含糖饮料")
     if "pregnancy" in conditions:
-        points.append("避开酒精、生食和高汞鱼，食材彻底加热")
+        points.append("食材彻底加热，避开酒精和生食")
     if "kidney" in conditions:
-        points.append("蛋白质和钾的摄入量请按医生建议执行")
-    if "fat_loss" in goals:
-        points.append("优先高纤维蔬菜和优质蛋白，控制烹调油")
-    if "low_sodium" in goals:
-        points.append("食谱默认少盐、少酱料")
-    if "high_protein" in goals:
-        points.append("每餐安排一份优质蛋白")
-    if "balanced" in goals:
-        points.append("主食、蔬菜和蛋白质按比例搭配")
+        points.append("蛋白质和钾按医生建议执行")
     if allergies:
-        points.append(f"每餐自动避开：{'、'.join(allergies[:6])}")
-    if notes:
-        points.append(f"已记录补充说明：{notes[:40]}")
-    if weather_text:
-        points.append("结合当前天气调整冷热与烹饪方式")
+        points.append("每餐避开花生等过敏原" if allergies == ["花生"] else f"每餐避开{'、'.join(allergies[:4])}")
+    if "fat_loss" in goals or "weight_loss" in goals:
+        points.append("优先蒸煮，主食一拳、蛋白一掌")
+    if "low_sodium" in goals and "hypertension" not in conditions:
+        points.append("默认少盐少酱料")
+    if "high_protein" in goals:
+        points.append("每餐一份优质蛋白")
+    if "balanced" in goals and not points:
+        points.append("主食、蔬菜和蛋白质按比例搭配")
     if not points:
         return ""
+    # 只保留 3 个最关键的约束，避免首段堆成 5–6 个分句后占三四行。
+    body = "；".join(points[:3])
     suffix = f"（{weather_text}）" if weather_text else ""
-    return HEALTH_TIP_PREFIX + "食谱将" + "；".join(points) + suffix + "。"
+    return f"{HEALTH_TIP_PREFIX}食谱将{body}{suffix}。"
 
 
 def _prompt(payload: dict) -> str:

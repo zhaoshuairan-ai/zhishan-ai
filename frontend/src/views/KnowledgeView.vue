@@ -4107,12 +4107,13 @@ function openRelatedEntry(id: number) {
   align-items: center;
   justify-content: space-between;
   gap: 7px;
-  min-height: 18px;
+  min-height: 19px;
   margin: 0 0 9px;
   padding: 5px 1px 1px;
-  border-top: 1px dashed #edf4f0;
-  color: #9aada2;
-  font-size: 8px;
+  border-top: 1px dashed #e3efe9;
+  color: #627f71;
+  font-size: 9px;
+  font-weight: 550;
   line-height: 1.45;
 }
 
@@ -4125,24 +4126,25 @@ function openRelatedEntry(id: number) {
 
 .kp-kb-source-type b {
   margin-left: 2px;
-  color: #748d80;
-  font-weight: 650;
+  color: #476b5b;
+  font-weight: 750;
 }
 
 .kp-kb-verified {
   flex: 0 0 auto;
-  color: #7f9a8d;
-  font-weight: 650;
+  color: #537e69;
+  font-weight: 750;
   white-space: nowrap;
 }
 
 .kp-kb-foot {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: flex-start;
+  min-height: 42px;
   margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid #edf4f0;
+  padding-top: 9px;
+  border-top: 1px solid #e5f0ea;
 }
 
 .kp-kb-action {
@@ -4151,22 +4153,25 @@ function openRelatedEntry(id: number) {
   justify-content: center;
   gap: 6px;
   width: auto;
-  min-width: 112px;
-  height: 30px;
-  padding: 0 13px;
-  border: 1px solid #cfe7db;
+  min-width: 118px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid #0d5a43;
   border-radius: 8px;
-  background: #f1faf5;
-  color: #206b53;
-  font-size: 10px;
-  font-weight: 720;
+  background: linear-gradient(135deg, #17805f, #0d5a43);
+  color: #fff;
+  box-shadow: 0 8px 16px -12px rgba(13, 90, 67, 0.62);
+  font-size: 10.5px;
+  font-weight: 780;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 0.18s ease,
     border-color 0.18s ease,
     color 0.18s ease,
-    transform 0.18s ease;
+    transform 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
 .kp-kb-action span {
@@ -4175,9 +4180,10 @@ function openRelatedEntry(id: number) {
 }
 
 .kp-kb-action:hover {
-  border-color: #aed8c6;
-  background: #e4f5ec;
-  color: #155b46;
+  border-color: #0a4635;
+  background: linear-gradient(135deg, #0f6a4e, #0a4635);
+  color: #fff;
+  box-shadow: 0 10px 20px -12px rgba(10, 70, 53, 0.7);
 }
 
 .kp-kb-action:hover span {

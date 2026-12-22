@@ -18,10 +18,11 @@ from ..models import (
     KnowledgeEntry,
     PantryItem,
     PromptTemplate,
+    RecipePlan,
     User,
 )
 from ..models.user import utcnow
-from ..services import knowledge_service, storage
+from ..services import knowledge_service, recipe_agent_service, storage
 from ..utils.errors import ForbiddenError, NotFoundError
 from .dashboard_records import seed_dashboard_records
 from .knowledge_seed import KNOWLEDGE_ENTRIES
@@ -238,11 +239,28 @@ def reset_demo_data(current_user: User) -> dict:
         except Exception:
             current_app.logger.warning("演示模式清理图片失败：%s", stored_name)
 
+    # 食谱历史也清空，避免演示时打开上次生成的旧菜名（如“西兰花炒牛奶”）。
+    RecipePlan.query.filter_by(user_id=demo_user.id).delete(synchronize_session=False)
     _reset_profile(demo_user)
     db.session.commit()
 
     dashboard = seed_dashboard_records()
     pantry_count = _reset_pantry(demo_user)
+    # 厨房首屏就带一份规则引擎生成的三餐，避免演示时停在“还没有食谱方案”；
+    # 菜品/热量与真实生成逻辑一致（如 西兰花炒鸡胸肉 473 kcal），不再是“西兰花炒牛奶 115 kcal”。
+    try:
+        recipe_agent_service.plan_recipes(
+            demo_user.id,
+            meals=3,
+            max_minutes=30,
+            servings=2,
+            budget=30,
+            force_rule=True,
+            preference="按今日 AI 晨报安排低盐、低嘌呤、减脂三餐，优先消耗临期食材",
+            weather={"city": "北京", "temperature": -1, "description": "晴"},
+        )
+    except Exception as exc:  # 演示种子失败不应阻断重置
+        current_app.logger.warning("演示食谱种子生成失败：%s", exc)
     knowledge_total = _reset_knowledge()
     prompt_total = _reset_prompts()
     audit_created = _reset_audit(demo_user)

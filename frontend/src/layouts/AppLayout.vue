@@ -124,7 +124,15 @@ const mobileCanGoBack = computed(() => {
 
 const isDesktop = computed(() => width.value >= 768)
 
-const userLabel = computed(() => auth.user?.display_name?.trim() || auth.user?.username || '未登录')
+const userLabel = computed(() => {
+  const username = String(auth.user?.username || '').trim()
+  const nickname = String(auth.user?.display_name || '').trim()
+  if (!username) return nickname || '未登录'
+  if (!nickname || nickname === username) return username
+  // 演示账号统一显示“demo（张三）”，避免侧栏一个名字、设置页另一个名字。
+  if (auth.user?.is_demo) return `${username}（${nickname}）`
+  return nickname
+})
 
 const isNewUser = computed(
   () =>
@@ -264,6 +272,13 @@ async function handleDemoReset() {
   demoResetting.value = true
   try {
     const result = await systemApi.resetDemo()
+    // 本地餐食/购物清单也清掉，重新载入后 Dashboard 会按新种子恢复到 1494 kcal。
+    try {
+      window.localStorage.removeItem('fsai_diet_log_v1')
+      window.localStorage.removeItem('fsai_shopping_list')
+    } catch {
+      /* localStorage 不可用时忽略 */
+    }
     ElMessage.success(
       `演示数据已重置：${result.records} 条记录，${result.pantry_items} 项食材，${result.knowledge_total} 条知识`,
     )

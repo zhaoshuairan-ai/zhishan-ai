@@ -63,7 +63,7 @@ def weather_trace_step(weather: dict) -> str:
 def weather_summary_prefix(weather: dict) -> str:
     base = weather_sentence(weather)
     if is_cold_weather(weather):
-        return f"{base}，天气偏冷，已为您优先安排暖胃热汤/炖菜。"
+        return f"{base}，天气偏冷，已优先选择热食并减少生冷。"
     if is_hot_weather(weather):
         return f"{base}，天气偏热，已为您多搭配清爽解腻菜品。"
     return f"{base}，已按当前天气调整菜品搭配。"

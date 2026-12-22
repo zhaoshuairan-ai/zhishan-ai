@@ -24,6 +24,7 @@ import PlateIcon from '@/components/PlateIcon.vue'
 import AgentPipelinePanel from '@/components/AgentPipelinePanel.vue'
 import { useAppStore } from '@/stores/app'
 import { parseNutritionPreview } from '@/utils/nutrition'
+import { normalizeAllergyList, translateAllergenText } from '@/utils/allergen'
 import { useDietLog } from '@/composables/useDietLog'
 
 type Step = 'upload' | 'recognizing' | 'correct' | 'analyzing' | 'dish-result'
@@ -262,12 +263,18 @@ const profileCapsule = computed(() => {
   return `✨ 已同步您的【${labels.slice(0, 2).join('/')}】画像，将进行定制化解析。`
 })
 
+const agentAllergyNames = computed(() =>
+  normalizeAllergyList(healthProfile.value?.allergies || [])
+    .map((item) => translateAllergenText(String(item || '')).trim())
+    .filter(Boolean),
+)
+
 const agentProfileText = computed(() => {
   const profile = healthProfile.value
   if (!profile) return '健康画像待同步'
   const conditions = (profile.condition_labels || []).join('、') || '无慢病约束'
   const goals = (profile.goal_labels || []).join('、') || '均衡饮食'
-  const allergies = (profile.allergies || []).join('、') || '无过敏原'
+  const allergies = agentAllergyNames.value.join('、') || '无过敏原'
   return `${conditions} · ${goals} · 过敏原：${allergies}`
 })
 
@@ -284,12 +291,13 @@ const agentInterception = computed(() => {
   const parts: string[] = []
   const conditions = profile.conditions || []
   const goals = profile.goals || []
-  const allergies = profile.allergies || []
   if (conditions.includes('hypertension')) parts.push('高血压：优先控钠')
   if (conditions.includes('gout')) parts.push('痛风：避开高嘌呤')
   if (conditions.includes('diabetes')) parts.push('糖尿病：控制添加糖')
   if (goals.includes('weight_loss')) parts.push('减脂：控制总热量')
-  if (allergies.length) parts.push(`过敏原：${allergies.join('、')}，命中即拦截`)
+  if (agentAllergyNames.value.length) {
+    parts.push(`过敏原：${agentAllergyNames.value.join('、')}，命中即拦截`)
+  }
   return parts.length ? parts.join('；') : '当前画像未设置强制拦截项'
 })
 

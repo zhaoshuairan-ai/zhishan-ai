@@ -95,6 +95,8 @@ export interface HealthTwinModel {
   risks: HealthRiskItem[]
   insights: string[]
   tags: string[]
+  /** 由病症/目标推导出的膳食标签，界面上单独标注「AI推导」。 */
+  derivedTags: string[]
   trend: HealthTrend
 }
 
@@ -482,7 +484,7 @@ export function buildHealthTwinModel(input: HealthTwinInput): HealthTwinModel {
 
   const dimensions: HealthDimension[] = [
     { label: '膳食结构', value: structure, tone: structure >= 85 ? 'good' : structure >= 70 ? 'info' : 'warning' },
-    { label: '控糖控盐', value: saltSugar, tone: saltSugar >= 85 ? 'good' : saltSugar >= 70 ? 'info' : 'warning' },
+    { label: lowSugar || diabetes ? '控糖控盐' : '控盐控油', value: saltSugar, tone: saltSugar >= 85 ? 'good' : saltSugar >= 70 ? 'info' : 'warning' },
     { label: '心血管友好', value: cardio, tone: cardio >= 85 ? 'good' : cardio >= 70 ? 'info' : 'warning' },
     { label: '生活方式', value: lifestyle, tone: lifestyle >= 85 ? 'good' : lifestyle >= 70 ? 'info' : 'warning' },
   ]
@@ -613,16 +615,18 @@ export function buildHealthTwinModel(input: HealthTwinInput): HealthTwinModel {
     })
   }
 
+  // 标签区只展示用户真正勾选的约束 + 明确的过敏忌口；低嘌呤/高纤维属于
+  // AI 根据画像推导出的膳食策略，单独放进 derivedTags 并标注「AI推导」，
+  // 不能把未勾选的“控糖”混进约束摘要。
   const tags = unique([
     ...conditionLabels,
     ...goalLabels,
+    ...allergyNames.map((name) => `避开${name}`),
+  ])
+  const derivedTags = unique([
     ...(lowSugar || weightLoss || balanced ? ['高纤维'] : []),
     ...(gout ? ['低嘌呤'] : []),
-    ...(hypertension || lowSodium ? ['控盐'] : []),
-    ...(diabetes || lowSugar ? ['控糖'] : []),
-    ...(allergyNames.includes('花生') ? ['避开花生'] : []),
-    ...(allergyNames.includes('海鲜') ? ['避开海鲜'] : []),
-  ])
+  ]).filter((tag) => !tags.includes(tag))
 
   const insights: string[] = []
   const pushInsight = (text: string) => {
@@ -721,6 +725,7 @@ export function buildHealthTwinModel(input: HealthTwinInput): HealthTwinModel {
     risks: risks.slice(0, 6),
     insights: insights.slice(0, 3),
     tags,
+    derivedTags,
     trend: buildTrend(score, input),
   }
 }

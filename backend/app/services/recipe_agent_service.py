@@ -340,6 +340,11 @@ def _common_dish_name(protein: PantryItem, vegetable: PantryItem | None) -> str:
         return f"清蒸{protein.name}"
     if kind == "tofu":
         return f"{vegetable.name}烧{protein.name}"
+    # 牛奶是饮品，不能和蔬菜一起下锅炒成“西兰花炒牛奶”。
+    if kind == "milk":
+        return f"清炒{vegetable.name}"
+    if kind == "egg":
+        return f"{vegetable.name}炒鸡蛋"
     return f"{vegetable.name}炒{protein.name}"
 
 
@@ -354,7 +359,26 @@ def _recipe_for(
 ) -> dict:
     conditions = profile.get("conditions") or []
     preferred = [focus] if focus is not None and focus.id not in used else []
-    protein = _pick(preferred + items, "protein", used)
+    protein_pool = preferred + items
+    protein = _pick(protein_pool, "protein", used)
+    if meal_type == "早餐" and protein is not None:
+        # 早餐优先牛奶/鸡蛋，把鸡胸肉等正餐蛋白留给午餐，避免午餐只剩牛奶配蔬菜。
+        light = [
+            item for item in protein_pool
+            if _role(item) == "protein" and item.id not in used and _kind(item) in {"milk", "egg"}
+        ]
+        if light:
+            light.sort(key=lambda item: (item.expires_at or date.max, item.id))
+            protein = light[0]
+    elif meal_type != "早餐" and protein is not None and _kind(protein) == "milk":
+        # 牛奶不适合做午餐/晚餐炒菜主料，优先换成鸡蛋/豆制品/肉类。
+        solid = [
+            item for item in protein_pool
+            if _role(item) == "protein" and item.id not in used and _kind(item) != "milk"
+        ]
+        if solid:
+            solid.sort(key=lambda item: (item.expires_at or date.max, item.id))
+            protein = solid[0]
     vegetable = _pick(preferred + items, "vegetable", used)
     staple = _pick(preferred + items, "staple", used)
     fruit = _pick(preferred + items, "fruit", used) if meal_type in {"早餐", "加餐", "上午加餐", "下午加餐"} else None
@@ -410,11 +434,20 @@ def _recipe_for(
             ingredients.append({"name": protein.name, "amount": _amounts(p_grams), "from_pantry": True, "expiring": protein.status()[0] == "expiring"})
             ingredients.append({"name": vegetable.name, "amount": _amounts(v_grams), "from_pantry": True, "expiring": vegetable.status()[0] == "expiring"})
             parts.extend([(p_kind, p_grams), (v_kind, v_grams)])
-            steps = [
-                "蛋白质食材洗净切好，蔬菜洗净切段。",
-                "少油热锅，先炒蛋白质食材至变色，再加入蔬菜翻炒。",
-                "出锅前用少量盐调味，避免额外使用高钠酱料。",
-            ]
+            if p_kind == "milk":
+                steps = [
+                    "蔬菜洗净切好，少油大火快炒至断生。",
+                    "牛奶单独倒入杯中温热，不参与高温翻炒。",
+                    "出锅前用少量盐调味；牛奶与蔬菜一同食用，补充蛋白质与钙。",
+                ]
+            else:
+                # 炒菜实际会用到少量烹调油，把油计入热量，避免出现“一整盘菜只有 115 kcal”。
+                parts.append(("oil", 5 * max(1, servings)))
+                steps = [
+                    "蛋白质食材洗净切好，蔬菜洗净切段。",
+                    "少油热锅，先炒蛋白质食材至变色，再加入蔬菜翻炒。",
+                    "出锅前用少量盐调味，避免额外使用高钠酱料。",
+                ]
         elif protein:
             name = f"清蒸{protein.name}"
             used_ids.append(protein.id)
@@ -428,6 +461,7 @@ def _recipe_for(
             grams = _scale_grams(250, servings)
             ingredients.append({"name": vegetable.name, "amount": _amounts(grams), "from_pantry": True, "expiring": vegetable.status()[0] == "expiring"})
             parts.append((_kind(vegetable), grams))
+            parts.append(("oil", 5 * max(1, servings)))
             steps = ["蔬菜洗净切好，少油快炒。", "出锅前少量盐调味。"]
         if staple:
             used_ids.append(staple.id)
@@ -435,6 +469,11 @@ def _recipe_for(
             ingredients.append({"name": staple.name, "amount": _amounts(grams), "from_pantry": True, "expiring": staple.status()[0] == "expiring"})
             parts.append((_kind(staple), grams))
             steps.append(f"{staple.name}按份量煮熟，作为主食。")
+        elif meal_type in {"午餐", "晚餐"} and (protein or vegetable):
+            # 正餐只有菜没有主食会显得热量过低，补一小碗杂粮饭并自动进入补购清单。
+            ingredients.append({"name": "杂粮饭", "amount": "1小碗（约150g）", "from_pantry": False, "expiring": False})
+            parts.append(("rice", 150))
+            steps.append("搭配一小碗杂粮饭，补足正餐主食。")
         if not steps:
             steps = ["按现有食材简单烹调，注意少油少盐。"]
 
@@ -547,6 +586,20 @@ def _rule_plan(
         shopping.append("蔬菜（绿叶菜/番茄/菌菇等）")
     if not any(_role(item) == "staple" for item in usable):
         shopping.append("主食（米/面/燕麦/红薯等）")
+    # 菜品里标记 from_pantry=false 的配料（例如补的一小碗杂粮饭）也要进补购清单。
+    for recipe in recipes:
+        for ingredient in recipe.get("ingredients") or []:
+            name = str(ingredient.get("name") or "").strip()
+            if (
+                name
+                and ingredient.get("from_pantry") is False
+                and name not in {"食用油", "食盐"}
+                and not ingredient_rules.is_non_purchase(name)
+            ):
+                amount = str(ingredient.get("amount") or "").strip()
+                label = f"{name} {amount}".strip()
+                if label not in shopping:
+                    shopping.append(label)
     # 把基础调味料分配到具体餐次，方便“只想做午餐”时直接看到缺什么
     for recipe in recipes:
         missing = []
@@ -689,7 +742,7 @@ def _ai_prompt(
         "请给出符合常识的食材重量：一条完整的鱼通常约 500g（不要写 120g 这种明显偏小的整鱼重量），整鸡/整鸭通常约 1000–1500g，单个鸡蛋约 50g。"
         "如果给出 focus_item，第一餐必须包含它，用于消耗临期食材；但 focus_item 不代表只能用它。所有食材用量与营养估算必须按 servings 人份计算，不能只按 1 人份。"
         "budget_per_meal 是单餐预算（人民币元）；大于 0 时必须控制食材成本，优先选择当季蔬菜、鸡蛋、豆腐、鸡胸肉等性价比高的食材，减少高价海鲜和牛肉，并在 agent_trace 中说明如何满足预算。"
-        "weather 是当前天气环境。只要 weather 非空，最终 summary 必须显式说明天气如何影响本方案，必须包含城市、温度和天气现象，且天气现象必须原样使用 weather.description，例如「今日唐山市5℃霾，已为您安排暖胃热汤和炖菜」；严禁把霾改写成晴天、雨天等其他天气，严禁自行编造天气。如果天气为 rain/storm/snow，或 description 含雨、雪、霾、降温，或温度较低，必须优先安排热汤、炖菜、暖胃菜。请客观描述天气对食谱的影响，严禁臆造用户原本想吃但并未提及的食物；不要声称把用户没有提到的沙拉、冷饮等替换成了其他食物，除非用户明确提过。agent_trace 中必须有一条以「天气与环境感知：」开头的步骤，且内容必须引用本次 weather 数据。"
+        "weather 是当前天气环境。只要 weather 非空，最终 summary 必须显式说明天气如何影响本方案，必须包含城市、温度和天气现象，且天气现象必须原样使用 weather.description，例如「今日唐山市 5℃ 霾，已优先安排热食并减少生冷」；严禁把霾改写成晴天、雨天等其他天气，严禁自行编造天气。如果天气为 rain/storm/snow，或 description 含雨、雪、霾、降温，或温度较低，必须优先安排热食、炖菜等温热做法。请客观描述天气对食谱的影响，严禁臆造用户原本想吃但并未提及的食物；不要声称把用户没有提到的沙拉、冷饮等替换成了其他食物，除非用户明确提过。agent_trace 中必须有一条以「天气与环境感知：」开头的步骤，且内容必须引用本次 weather 数据。"
         "preference 是用户的原始要求（例如「今晚想吃红烧肉，少辣」），必须认真满足并在 agent_trace 中说明如何满足；"
         "如果 inventory 为空，summary 必须明确说明「当前库存为空，已按用户口味生成标准食谱并自动生成采购清单」，"
         "agent_trace 第一条必须写「检测到当前库存为空，正根据用户口味偏好生成标准食谱。已为您自动生成全套采购清单。」；"
@@ -746,6 +799,10 @@ def _safe_ai_meal_name(meal: RecipeMealModel) -> str:
     name = str(meal.name or "").strip()
     if not name:
         return name
+    # 牛奶是饮品，不能当炒菜主料；模型偶尔会写“西兰花炒牛奶”，这里兜底改写成清炒蔬菜。
+    milk_stir_fry = re.fullmatch(r"(.{1,10}?)[炒配]牛奶", name)
+    if milk_stir_fry:
+        return f"清炒{milk_stir_fry.group(1)}"
     allowed_prefixes = ("葱烧", "葱油", "姜母", "蒜蓉", "蒜香")
     if not any(name.startswith(prefix) for prefix in allowed_prefixes):
         if any(name.startswith(word) for word in ("大葱", "小葱", "香葱", "葱", "生姜", "姜", "大蒜", "蒜", "辣椒", "小米椒")):

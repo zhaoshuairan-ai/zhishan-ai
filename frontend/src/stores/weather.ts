@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import { cachedUser } from '@/api/client'
 
 /**
  * 全站唯一的天气数据源。
@@ -74,6 +75,20 @@ const PLACEHOLDER_WEATHER: SystemWeather = {
   source: 'pending',
   origin: 'auto',
   updatedAt: 0,
+}
+
+/** 演示账号首屏快照：不等接口、不出现“当前位置/正在同步”的中间态。 */
+const DEMO_WEATHER: SystemWeather = {
+  city: '北京',
+  adcode: '110000',
+  emoji: '☀️',
+  temperature: -1,
+  description: '晴',
+  condition: 'sunny',
+  severe: false,
+  source: 'cache',
+  origin: 'fallback',
+  updatedAt: Date.now(),
 }
 
 function normalizeCityName(value: unknown): string {
@@ -182,7 +197,13 @@ async function fetchJson(url: string, timeout = 8000) {
   }
 }
 
+function isDemoUser(): boolean {
+  return Boolean(cachedUser<{ is_demo?: boolean }>()?.is_demo)
+}
+
 function initialWeather(): SystemWeather {
+  // 演示账号首帧就固定为北京 -1℃ 晴，避免先闪一下“上海/正在同步”再被覆盖。
+  if (isDemoUser()) return { ...DEMO_WEATHER, updatedAt: Date.now() }
   const cached = readCache()
   const selected = readSelection()
 
@@ -213,7 +234,7 @@ export const useWeatherStore = defineStore('weather', () => {
   const notice = ref<WeatherNotice | null>(null)
   // 演示账号的评审天气快照：只用于 is_demo + 北京，保证 360 舱、首页、厨房
   // 与移动端在大屏评审时显示同一份「北京 -1℃ 晴」；真实账号仍走高德实时。
-  const demoPinned = ref(false)
+  const demoPinned = ref(isDemoUser())
 
   // 升级后不再读取旧版天气缓存，顺手清掉，避免旧城市/旧温度残留在 localStorage。
   if (typeof window !== 'undefined') {

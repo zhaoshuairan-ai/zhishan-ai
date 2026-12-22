@@ -170,6 +170,11 @@ export const dishApi = {
 export const systemApi = {
   health: () => api.get<HealthResult>('/health'),
   dashboard: () => api.get<DashboardData>('/dashboard'),
+  morningRecord: (payload: {
+    name: string
+    meal_type: string
+    ingredients: Array<{ name: string }>
+  }) => api.post<{ record_id: number; created: number }>('/dashboard/morning-record', payload),
   settings: () => api.get<SettingsStatus>('/settings/status'),
   rules: () => api.get<Ruleset>('/rules'),
   resetDemo: () =>

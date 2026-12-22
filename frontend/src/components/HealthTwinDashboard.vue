@@ -84,6 +84,22 @@ const input = computed<HealthTwinInput>(() => ({
 const model = computed(() => buildHealthTwinModel(input.value))
 function regionInfo(key: HealthRegionKey) {
   const base = HEALTH_REGIONS[key]
+  if (key === 'metabolic') {
+    const conditions = props.conditions || []
+    const goals = props.goals || []
+    const sugarFocused = conditions.includes('diabetes') || goals.includes('low_sugar')
+    const fatLoss = goals.includes('weight_loss')
+    return {
+      ...base,
+      // 显示文字只跟随已选约束，未选控糖时不再出现“控糖”字样。
+      riskLabel: sugarFocused ? '控糖 · 高纤维' : fatLoss ? '减脂 · 高纤维' : '均衡 · 高纤维',
+      advice: sugarFocused
+        ? base.advice
+        : fatLoss
+          ? '减脂期：控制总热量与烹调油，优先高纤维蔬菜和优质蛋白，主食一拳。'
+          : '代谢健康：保持全谷物、豆类和绿叶蔬菜，规律进餐，少含糖饮料。',
+    }
+  }
   if (key !== 'immune') return base
   return {
     ...base,
@@ -263,7 +279,7 @@ const radarAxes = computed(() =>
     const y1 = radarCenter + sin * 10
     const x2 = radarCenter + cos * radarRadius
     const y2 = radarCenter + sin * radarRadius
-    const labelX = cos > 0.25 ? 148 : cos < -0.25 ? 42 : radarCenter
+    const labelX = cos > 0.25 ? 142 : cos < -0.25 ? 48 : radarCenter
     const labelY = Math.min(170, Math.max(12, radarCenter + sin * (radarRadius + 17)))
     const anchor = Math.abs(cos) < 0.25 ? 'middle' : cos > 0 ? 'start' : 'end'
     return { ...axis, x1, y1, x2, y2, labelX, labelY, anchor }
@@ -564,8 +580,8 @@ defineExpose({
             </div>
             <div class="nutrition-main">
               <div class="nutrition-ring" :style="ringStyle">
-                <div class="nutrition-ring-inner" :aria-label="`蛋白质占比 ${model.ratios.protein}%`">
-                  <span>蛋白质占比</span>
+                <div class="nutrition-ring-inner" :aria-label="`蛋白 ${model.ratios.protein}%`">
+                  <span>蛋白</span>
                   <strong>{{ model.ratios.protein }}%</strong>
                 </div>
               </div>
@@ -575,7 +591,7 @@ defineExpose({
                 </span>
               </div>
             </div>
-            <p class="hd-portion-tip">一拳头主食 · 一掌心蛋白 · 两拳蔬菜</p>
+            <p class="hd-portion-tip">一拳头主食 · 一掌心优质蛋白 · 两拳蔬菜</p>
           </section>
         </div>
 
@@ -662,11 +678,14 @@ defineExpose({
       <div class="hd-bottom-card tags-card">
         <div class="hd-card-head">
           <strong>膳食人群与禁忌标签</strong>
-          <span>{{ model.tags.length }} 项</span>
+          <span>{{ model.tags.length + model.derivedTags.length }} 项</span>
         </div>
         <div class="hd-tags">
           <span v-for="tag in model.tags" :key="tag" class="hd-tag">{{ tag }}</span>
-          <span v-if="!model.tags.length" class="hd-tag is-empty">均衡饮食</span>
+          <span v-for="tag in model.derivedTags" :key="`derived-${tag}`" class="hd-tag is-derived">
+            {{ tag }}<em>AI推导</em>
+          </span>
+          <span v-if="!model.tags.length && !model.derivedTags.length" class="hd-tag is-empty">均衡饮食</span>
         </div>
         <p class="hd-bottom-note">仅用于膳食与健康管理参考，不构成医学诊断</p>
       </div>
@@ -1278,13 +1297,34 @@ defineExpose({
 }
 
 .hd-tag {
-  padding: 3px 7px;
-  border: 1px solid rgba(56, 189, 248, 0.22);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid rgba(109, 215, 246, 0.34);
   border-radius: 999px;
-  color: #b6e5f4;
-  font-size: 9.2px;
-  line-height: 1.4;
-  background: rgba(13, 58, 102, 0.5);
+  color: #dcf8ff;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  background: rgba(20, 76, 116, 0.62);
+}
+
+.hd-tag.is-derived {
+  border-color: rgba(45, 226, 181, 0.38);
+  color: #c9fff0;
+  background: rgba(9, 85, 70, 0.5);
+}
+
+.hd-tag.is-derived em {
+  padding: 0 4px;
+  border-radius: 4px;
+  color: #04372b;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 850;
+  line-height: 1.5;
+  background: #56e5bd;
 }
 
 .hd-tag.is-empty {
@@ -1736,12 +1776,13 @@ defineExpose({
 }
 
 .radar-label {
-  fill: #e2f9ff;
-  font-size: 10.2px;
-  font-weight: 800;
+  fill: #f2ffff;
+  font-size: 11.6px;
+  font-weight: 850;
+  letter-spacing: 0.01em;
   paint-order: stroke;
-  stroke: rgba(2, 20, 42, 0.72);
-  stroke-width: 1.6px;
+  stroke: rgba(1, 16, 34, 0.9);
+  stroke-width: 2.2px;
 }
 
 /* 营养环 */
@@ -1781,17 +1822,19 @@ defineExpose({
 }
 
 .nutrition-ring-inner span {
-  color: #a6d2e2;
-  font-size: 8.6px;
-  font-weight: 700;
+  color: #c6edf8;
+  font-size: 9.4px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
   white-space: nowrap;
 }
 
 .nutrition-ring-inner strong {
-  color: #f2ffff;
-  font-size: 17.5px;
+  color: #f7ffff;
+  font-size: 18.5px;
   font-weight: 900;
   line-height: 1.05;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.32);
   font-family: Consolas, "SFMono-Regular", monospace;
 }
 
@@ -2002,9 +2045,10 @@ defineExpose({
 
 .hd-bottom-note {
   margin: auto 0 0;
-  color: #a8cede;
-  font-size: 9.6px;
-  line-height: 1.4;
+  color: #c3e6f1;
+  font-size: 10.6px;
+  font-weight: 550;
+  line-height: 1.45;
   letter-spacing: 0.01em;
 }
 

@@ -604,8 +604,9 @@ function profileOptionLabel(kind: 'conditions' | 'goals', key: string) {
   return options.find((item) => item.value === key)?.label || conditionLabel(key)
 }
 
-const hpSummaryTags = computed(() =>
-  [
+const hpSummaryTags = computed(() => {
+  const seen = new Set<string>()
+  return [
     ...profileForm.conditions.map((key) => ({
       key: `condition-${key}`,
       label: profileOptionLabel('conditions', key),
@@ -618,13 +619,20 @@ const hpSummaryTags = computed(() =>
     })),
     ...profileForm.allergies.map((label) => ({
       key: `allergy-${label}`,
-      label,
+      label: String(label || '').replace(/过敏$/, ''),
       tone: 'allergy',
     })),
-  ],
-)
-const hpSummaryVisible = computed(() => hpSummaryTags.value.slice(0, 3))
-const hpSummaryHidden = computed(() => hpSummaryTags.value.slice(3))
+  ].filter((item) => {
+    const label = String(item.label || '').trim()
+    if (!label || seen.has(label)) return false
+    seen.add(label)
+    return true
+  })
+})
+// 摘要直接展示全部已选约束（演示画像 5 项），不再用“+2”折叠；
+// 这样评审能一眼看到“减脂/控盐/花生”，也不会误以为漏项或重复。
+const hpSummaryVisible = computed(() => hpSummaryTags.value.slice(0, 5))
+const hpSummaryHidden = computed(() => hpSummaryTags.value.slice(5))
 const hpSummaryMore = computed(() => hpSummaryHidden.value.length)
 const hpLiveModel = computed(() =>
   buildHealthTwinModel({
@@ -655,11 +663,11 @@ function applyProfilePreset(preset: HealthProfilePreset) {
 }
 
 const DEMO_HEALTH_PROFILE = {
-  conditions: ['hypertension', 'diabetes', 'gout'],
-  goals: ['low_sodium', 'low_sugar'],
+  conditions: ['hypertension', 'gout'],
+  goals: ['weight_loss', 'low_sodium'],
   allergies: ['花生'],
   notes:
-    '演示画像：高血压、控糖、痛风/高尿酸，花生过敏；低盐低糖、低嘌呤饮食，规律监测血压血糖。',
+    '演示画像：高血压、痛风/高尿酸，花生过敏；减脂控盐、低嘌呤饮食，规律监测血压。',
 }
 
 const DEMO_PANTRY_ITEMS = [
@@ -1201,8 +1209,12 @@ function rescueActionText(item: PantryItem): string {
 }
 
 const profileSummary = computed(() => {
-  const labels = [...(profile.value?.condition_labels || []), ...normalizeAllergyList(profile.value?.allergies)]
-  return labels.length ? labels.join(' · ') : '未设置'
+  const labels = [
+    ...(profile.value?.condition_labels || []),
+    ...normalizeAllergyList(profile.value?.allergies).map((label) => String(label || '').replace(/过敏$/, '')),
+  ]
+  const unique = labels.map((label) => String(label || '').trim()).filter((label, index, list) => label && list.indexOf(label) === index)
+  return unique.length ? unique.join(' · ') : '未设置'
 })
 
 const hudProfileTags = computed(() => {
@@ -3158,6 +3170,19 @@ function highlightNutrition(text: string): string {
 
 const weatherGuardianTip = computed(() => buildWeatherGuardianTip(weather.value))
 
+const planGuardrailTags = computed(() => {
+  const tags: string[] = []
+  const goals = profile.value?.goals || []
+  const conditions = profile.value?.conditions || []
+  if (goals.includes('weight_loss')) tags.push('减脂')
+  if (goals.includes('low_sodium')) tags.push('控盐')
+  if (goals.includes('high_protein')) tags.push('高蛋白')
+  if (conditions.includes('gout')) tags.push('低嘌呤')
+  if (conditions.includes('diabetes')) tags.push('控糖')
+  for (const allergy of normalizeAllergyList(profile.value?.allergies)) tags.push(`避开${allergy}`)
+  return tags.filter((tag, index) => tags.indexOf(tag) === index).slice(0, 4)
+})
+
 const planWarnings = computed(() =>
   (plan.value?.warnings || [])
     .filter((warning) => {
@@ -3179,11 +3204,15 @@ const planOptimizationTip = computed(() => {
 
   if (!/AI 智能修正|规则引擎|AI 方案需修正/.test(raw)) return ''
 
-  if (/五花肉|高脂|胃炎|减脂/.test(raw)) {
-    return '💡 AI 已自动优化：为配合您的胃炎和减脂目标，已将高脂的五花肉替换为优质蛋白。'
+  const targets: string[] = []
+  if (profile.value?.goals?.includes('weight_loss')) targets.push('减脂')
+  if (profile.value?.goals?.includes('low_sodium')) targets.push('控盐')
+  if (profile.value?.conditions?.includes('gout')) targets.push('低嘌呤')
+  const targetText = targets.length ? targets.join('、') : '健康画像'
+  if (/五花肉|高脂/.test(raw)) {
+    return `💡 AI 已自动优化：按${targetText}目标，优先用鸡胸肉/鸡蛋/豆腐替换高脂五花肉。`
   }
-
-  return '💡 AI 已结合您的健康画像自动优化了菜品搭配。'
+  return `💡 AI 已结合${targetText}目标自动优化了菜品搭配。`
 })
 const planFocusMissing = computed(() => Boolean(planFocusName.value && plan.value && !planFocusInFinal.value))
 const planFocusAdjusted = computed(() => Boolean(planFocusName.value && planFocusInFinal.value))
@@ -4399,7 +4428,7 @@ onUnmounted(() => {
 
               <div class="ai-guardian-keywords">
                 <span
-                  v-for="keyword in ['低盐', '控糖', '高纤维']"
+                  v-for="keyword in planGuardrailTags"
                   :key="keyword"
                   class="ai-guardian-keyword"
                   style="color: #10B981; font-weight: bold;"
@@ -6483,10 +6512,11 @@ onUnmounted(() => {
 
 .hp-summary-tags {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-height: 19px;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .hp-summary-tag {

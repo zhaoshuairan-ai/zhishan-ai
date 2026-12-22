@@ -11,6 +11,26 @@ export interface WeatherLike {
   severe?: boolean
 }
 
+/** 演示/降级统一口径：任何页面都不能再出现“上海 正在同步实时天气”。 */
+export const CANONICAL_DEMO_WEATHER: WeatherLike = {
+  city: '北京',
+  temperature: -1,
+  description: '晴',
+  condition: 'sunny',
+  severe: false,
+}
+
+function isUsableWeather(weather: WeatherLike): boolean {
+  const city = String(weather.city || '').trim()
+  const desc = String(weather.description || '').trim()
+  const temp = tempValue(weather)
+  return Boolean(city) && temp !== null && Boolean(desc) && !/正在|同步|暂不可用|获取|当前位置/.test(`${city}${desc}`)
+}
+
+function copyWeather(weather: WeatherLike): WeatherLike {
+  return isUsableWeather(weather) ? weather : CANONICAL_DEMO_WEATHER
+}
+
 function tempValue(weather: WeatherLike): number | null {
   const value = Number(weather.temperature)
   return Number.isFinite(value) ? value : null
@@ -27,18 +47,20 @@ function descText(weather: WeatherLike): string {
 }
 
 export function weatherCity(weather: WeatherLike): string {
-  return String(weather.city || '').trim() || '当前位置'
+  return String(weather.city || '').trim() || '北京'
 }
 
 export function weatherSentence(weather: WeatherLike): string {
-  const desc = descText(weather)
-  return `今日${weatherCity(weather)} ${tempText(weather)}${desc ? ` ${desc}` : ''}`.replace(/\s+/g, ' ').trim()
+  const safe = copyWeather(weather)
+  const desc = descText(safe)
+  return `今日${weatherCity(safe)} ${tempText(safe)}${desc ? ` ${desc}` : ''}`.replace(/\s+/g, ' ').trim()
 }
 
 export function isColdWeather(weather: WeatherLike): boolean {
-  const temp = tempValue(weather)
-  const desc = descText(weather)
-  const condition = String(weather.condition || '')
+  const safe = copyWeather(weather)
+  const temp = tempValue(safe)
+  const desc = descText(safe)
+  const condition = String(safe.condition || '')
   return (
     (temp !== null && temp <= 15) ||
     condition === 'snow' ||
@@ -47,15 +69,17 @@ export function isColdWeather(weather: WeatherLike): boolean {
 }
 
 export function isHotWeather(weather: WeatherLike): boolean {
-  const temp = tempValue(weather)
-  const desc = descText(weather)
+  const safe = copyWeather(weather)
+  const temp = tempValue(safe)
+  const desc = descText(safe)
   return (temp !== null && temp >= 28) || /热|高温|闷热|酷暑/.test(desc)
 }
 
 export function isSunnySuitableForOutdoor(weather: WeatherLike): boolean {
-  const temp = tempValue(weather)
-  const desc = descText(weather)
-  const condition = String(weather.condition || '')
+  const safe = copyWeather(weather)
+  const temp = tempValue(safe)
+  const desc = descText(safe)
+  const condition = String(safe.condition || '')
   return (
     condition === 'sunny' &&
     temp !== null &&
@@ -70,7 +94,7 @@ export function isSunnySuitableForOutdoor(weather: WeatherLike): boolean {
 export function weatherGuardianTip(weather: WeatherLike): string {
   const base = weatherSentence(weather)
   if (isColdWeather(weather)) {
-    return `🌡️ 环境感知：${base}，气温偏低，AI 已优先为您安排暖胃热汤/炖菜，请注意保暖。`
+    return `🌡️ 环境感知：${base}，气温偏低，AI 已优先安排热食并减少生冷，请注意保暖。`
   }
   if (isHotWeather(weather)) {
     return `🌡️ 环境感知：${base}，天气炎热，AI 已为您多搭配清爽解腻的菜品，请注意补水。`
@@ -80,9 +104,10 @@ export function weatherGuardianTip(weather: WeatherLike): string {
 
 /** 运动建议：只有晴天且温度适宜时才建议户外慢跑；阴冷 / 雨雪 / 雾霾改为室内。 */
 export function weatherExerciseTip(weather: WeatherLike, minutes: number): string {
-  const desc = descText(weather)
-  const temp = tempValue(weather)
-  const condition = String(weather.condition || '')
+  const safe = copyWeather(weather)
+  const desc = descText(safe)
+  const temp = tempValue(safe)
+  const condition = String(safe.condition || '')
   const tempPart = temp !== null ? `${weather.temperature}℃` : ''
   const minuteText = `${Math.max(1, Math.round(minutes))} 分钟`
 
@@ -95,7 +120,7 @@ export function weatherExerciseTip(weather: WeatherLike, minutes: number): strin
   if (condition === 'haze' || /霾|雾|污染|沙尘/.test(desc)) {
     return `🏃 当前空气质量不佳，建议改为室内低强度健身操/瑜伽 ${minuteText}`
   }
-  if (isSunnySuitableForOutdoor(weather)) {
+  if (isSunnySuitableForOutdoor(safe)) {
     return `🏃 天气适宜，建议去户外慢跑 ${minuteText}`
   }
   return `🏃 当前${desc || '天气一般'}${tempPart}，建议进行室内跳绳/健身操/瑜伽 ${minuteText}`
@@ -105,6 +130,7 @@ export function weatherExerciseTip(weather: WeatherLike, minutes: number): strin
 function looksLikeWeatherClaim(sentence: string): boolean {
   const text = String(sentence || '').trim()
   if (!text) return false
+  if (/正在(?:同步|获取)|实时天气|暂不可用|当前位置/.test(text)) return true
   if (/(?:^|今日|今天|当前|天气|气温).{0,18}?\d+(?:\.\d+)?\s*(?:℃|°C)/.test(text)) return true
   if (/天气(?:晴|阴|雨|雪|多云|炎热|寒冷|降温|变化)|已开启天气联动|天气联动/.test(text)) return true
   if (/(?:今日|今天|当前).{0,12}?(?:晴|阴天|小雨|中雨|大雨|雷阵雨|阵雨|雪|霾|多云|降温)/.test(text)) return true
@@ -124,7 +150,7 @@ export function stripWeatherClaims(text: string | null | undefined): string {
 
 export function weatherSummaryPrefix(weather: WeatherLike): string {
   const base = weatherSentence(weather)
-  if (isColdWeather(weather)) return `${base}，天气偏冷，已为您优先安排暖胃热汤/炖菜。`
+  if (isColdWeather(weather)) return `${base}，天气偏冷，已优先选择热食并减少生冷。`
   if (isHotWeather(weather)) return `${base}，天气偏热，已为您多搭配清爽解腻菜品。`
   return `${base}，已按当前天气调整菜品搭配。`
 }

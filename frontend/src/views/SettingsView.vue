@@ -36,7 +36,13 @@ const router = useRouter()
 
 const route = useRoute()
 
-
+const accountDisplay = computed(() => {
+  const username = String(auth.user?.username || '').trim()
+  const nickname = String(auth.user?.display_name || '').trim()
+  if (!username) return nickname || '未登录'
+  if (!nickname || nickname === username) return username
+  return `${username}（${nickname}）`
+})
 
 const refreshing = ref(false)
 
@@ -698,7 +704,7 @@ onMounted(async () => {
 
           <span class="row-label">账号与安全</span>
 
-          <span class="row-value">{{ auth.user?.username || '未登录' }}</span>
+          <span class="row-value">{{ accountDisplay }}</span>
 
           <el-icon class="row-arrow"><ArrowRight /></el-icon>
 
@@ -865,7 +871,7 @@ onMounted(async () => {
           </button>
         </div>
 
-        <div class="info-row"><span>用户名</span><strong>{{ auth.user?.username || '—' }}</strong></div>
+        <div class="info-row"><span>当前账号</span><strong>{{ accountDisplay }}</strong></div>
 
         <div class="info-row info-row--name">
           <span>昵称</span>
