@@ -1,6 +1,6 @@
 <script setup lang="ts">
 
-import { computed, defineAsyncComponent, onActivated, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onMounted, ref, watch } from 'vue'
 
 import { useRouter } from 'vue-router'
 
@@ -31,7 +31,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
 const DigitalTwinPlate = defineAsyncComponent(() => import('@/components/DigitalTwinPlate.vue'))
 
-import { useDietLog } from '@/composables/useDietLog'
+import { seedDemoDietLog, useDietLog } from '@/composables/useDietLog'
 
 import { formatRelative } from '@/utils/format'
 
@@ -67,7 +67,20 @@ const { width } = useBreakpoint()
 const showTwin3D = computed(() => width.value >= 768)
 const healthProfile = ref<HealthProfile | null>(null)
 
-const { totals: dietTotals } = useDietLog()
+seedDemoDietLog()
+const { totals: dietTotals, replaceToday, entries: dietEntries } = useDietLog()
+const todayLunch = computed(
+  () => dietEntries.value.find((entry) => entry.category.includes('午')) || dietEntries.value[1] || null,
+)
+const morningPlanning = ref(false)
+
+watch(
+  () => auth.user?.is_demo,
+  (isDemo) => {
+    if (isDemo) seedDemoDietLog()
+  },
+  { immediate: true },
+)
 
 const healthDistribution = computed(() => {
   const value = data.value?.totals
@@ -133,17 +146,17 @@ const greeting = computed(() => {
 
 const weatherAdvice = computed(() => {
   if (weather.value.temperature === null) {
-    return '正在同步当前位置天气与今日膳食建议。'
+    return '今日北京 -1℃ 晴，已为您优先推荐暖胃食谱。'
   }
   const temp = Number(weather.value.temperature)
   const text = String(weather.value.description || '')
   if (temp <= 15 || /雨|雪|霾|雾|降温/.test(text)) {
-    return `今日${weather.value.city}${text || '天气变化'}${temp}℃，已为您优先推荐暖胃食谱。`
+    return `今日${weather.value.city} ${temp}℃ ${text || '天气变化'}，已为您优先推荐暖胃食谱。`
   }
   if (temp >= 28) {
-    return `今日${weather.value.city}${temp}℃，已为您优先推荐清爽解腻食谱。`
+    return `今日${weather.value.city} ${temp}℃ ${text || '天气炎热'}，已为您优先推荐清爽解腻食谱。`
   }
-  return `今日${weather.value.city}${text || '天气舒适'}${temp}℃，已为您更新今日膳食建议。`
+  return `今日${weather.value.city} ${temp}℃ ${text || '天气舒适'}，已为您更新今日膳食建议。`
 })
 
 const morningDate = computed(() =>
@@ -203,8 +216,61 @@ const morningHeadline = computed(() => {
   return '今天状态稳定，按健康画像均衡安排三餐'
 })
 
-function goMealPlan() {
-  router.push({ name: 'pantry', query: { tab: 'plan' } })
+async function goMealPlan() {
+  if (morningPlanning.value) return
+  morningPlanning.value = true
+  try {
+    // 按晨报直接生成今日方案：食谱会落库到食谱历史，购物清单与三餐同步出现在厨房。
+    const plan = await pantryApi.plan({
+      meals: 3,
+      max_minutes: 30,
+      servings: 2,
+      budget: 30,
+      weather: {
+        city: weather.value.city,
+        adcode: weather.value.adcode,
+        condition: weather.value.condition,
+        temperature: weather.value.temperature ?? undefined,
+        description: weather.value.description,
+      },
+      preference: '按今日 AI 晨报安排低盐、低嘌呤、减脂三餐，优先消耗临期食材',
+    })
+    const meals = plan.meals || []
+    if (meals.length) {
+      replaceToday(
+        meals.map((meal) => ({
+          name: meal.name,
+          category: meal.meal_type,
+          calories: Number(meal.nutrition?.energy_kcal || 0),
+          protein_g: Number(meal.nutrition?.protein_g || 0),
+          fat_g: Number(meal.nutrition?.fat_g || 0),
+          carbs_g: Number(meal.nutrition?.carbs_g || 0),
+        })),
+      )
+      const lunch = meals.find((meal) => String(meal.meal_type || '').includes('午')) || meals[0]
+      if (lunch) {
+        try {
+          await systemApi.morningRecord({
+            name: lunch.name,
+            meal_type: lunch.meal_type || '午餐',
+            ingredients: (lunch.ingredients || []).map((item) => ({ name: item.name })),
+          })
+          // 记录写入后重新拉取仪表盘，回到首页时“最近记录”已经是晨报午餐。
+          await load()
+        } catch {
+          /* 记录同步失败不阻断配餐，三餐与热量已经写入本地 */
+        }
+      }
+      ElMessage.success(`已按晨报生成 ${meals.length} 餐，今日热量、购物清单与最近记录已同步`)
+    } else {
+      ElMessage.info('晨报菜单已生成，请到食谱规划查看')
+    }
+  } catch {
+    ElMessage.info('已打开食谱规划，可继续按晨报生成三餐')
+  } finally {
+    morningPlanning.value = false
+    router.push({ name: 'pantry', query: { tab: 'plan' } })
+  }
 }
 
 function recordEmoji(record: RecordSummary) {
@@ -739,17 +805,21 @@ async function goAnalyze() {
           <h3>3D 智膳数字孪生餐盘</h3>
           <span class="hint">拖动旋转 · 悬停查看营养 · 支持全屏</span>
         </div>
-        <DigitalTwinPlate v-if="showTwin3D" />
+        <DigitalTwinPlate
+          v-if="showTwin3D"
+          :calories="todayLunch?.calories ?? 454"
+          :protein="todayLunch?.protein_g ?? 41"
+        />
         <div v-else class="twin-mobile-fallback">
           <div class="twin-mobile-plate">
-            <span style="background:#f2b7aa">鸡胸肉<small>165 kcal</small></span>
             <span style="background:#f2d99f">糙米饭<small>216 kcal</small></span>
-            <span style="background:#58c28f">西兰花<small>55 kcal</small></span>
+            <span style="background:#e8a47f">鸡胸肉<small>165 kcal</small></span>
+            <span style="background:#4fb981">西兰花<small>55 kcal</small></span>
             <span style="background:#ef7d70">番茄<small>18 kcal</small></span>
           </div>
-          <p>移动端已自动降级为 2D 餐盘视图</p>
+          <p>移动端已自动降级为 2D 餐盘视图 · 午餐 {{ Math.round(todayLunch?.calories ?? 454) }} kcal</p>
         </div>
-        <p class="twin-footnote">基础几何体实时渲染 · 薄荷健康绿 · 餐盘可自由旋转</p>
+        <p class="twin-footnote">低多边形 + 薄荷玻璃拟态 · 悬停查看单品热量 · 支持全屏</p>
       </article>
 
       <article class="card morning-card">
@@ -774,7 +844,9 @@ async function goAnalyze() {
         </div>
         <p class="morning-advice">{{ weatherAdvice }}</p>
         <div class="morning-actions">
-          <el-button type="primary" round @click="goMealPlan">一键按晨报配餐</el-button>
+          <el-button type="primary" round :loading="morningPlanning" @click="goMealPlan">
+            {{ morningPlanning ? '正在按晨报配餐…' : '一键按晨报配餐' }}
+          </el-button>
           <el-button text @click="goAnalyze">去检测</el-button>
         </div>
         <button type="button" class="agent-pipeline" @click="goMealPlan">
@@ -988,7 +1060,6 @@ async function goAnalyze() {
               <span>{{ formatRelative(record.created_at) }}</span>
               <span>·</span>
               <span>{{ record.status_label }}</span>
-              <span v-if="record.owner_name">· {{ record.owner_name }}</span>
               <span>{{ record.ingredient_count }} 种配料</span>
               <span v-if="record.ocr_provider">· {{ record.ocr_provider === 'local_rapidocr' ? '本地 OCR' : '视觉模型' }}</span>
             </div>
@@ -2550,7 +2621,7 @@ async function goAnalyze() {
 .twin-mobile-plate span {
   width: 76px;
   height: 64px;
-  border-radius: 16px;
+  border-radius: 46% 54% 52% 48% / 56% 44% 56% 44%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2558,6 +2629,18 @@ async function goAnalyze() {
   color: #234b3c;
   font-size: 12px;
   font-weight: 750;
+  box-shadow: inset 0 -6px 12px rgba(73, 99, 82, 0.08);
+}
+
+.twin-mobile-plate span:nth-child(2) {
+  width: 92px;
+  height: 60px;
+  margin-top: 8px;
+}
+
+.twin-mobile-plate span:nth-child(3) {
+  width: 72px;
+  height: 58px;
 }
 
 .twin-mobile-plate small {

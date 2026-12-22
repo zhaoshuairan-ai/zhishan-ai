@@ -2551,17 +2551,16 @@ function animateRecipeBook(t: number) {
  * 用 Lathe 旋转成圆润的梨形，而不是两截圆柱/雪人球。
  */
 const CHEF_TORSO_PROFILE: Array<[number, number]> = [
-  [0.38, 0.18],
-  [0.42, 0.25],
-  [0.48, 0.30],
-  [0.56, 0.335],
-  [0.68, 0.355],
-  [0.80, 0.375],
-  [0.94, 0.395],
-  [1.04, 0.395],
-  [1.12, 0.365],
-  [1.20, 0.30],
-  [1.27, 0.20],
+  [0.48, 0.16],
+  [0.52, 0.22],
+  [0.58, 0.268],
+  [0.66, 0.30],
+  [0.78, 0.322],
+  [0.90, 0.345],
+  [1.02, 0.355],
+  [1.10, 0.335],
+  [1.18, 0.278],
+  [1.27, 0.19],
 ]
 
 function chefTorsoRadiusAt(y: number) {
@@ -2627,7 +2626,8 @@ function buildChefApron(apronMaterial: any, trimMaterial: any) {
   const group = new THREE.Group()
   group.name = 'chef-apron'
 
-  const bottom = 0.50
+  // 下摆抬高到腰部以下一点，露出白色厨师裤和鞋，避免整个人像一只绿色桶。
+  const bottom = 0.59
   const top = 1.105
   const cols = 40
   const rows = 16
@@ -2638,8 +2638,8 @@ function buildChefApron(apronMaterial: any, trimMaterial: any) {
   }
 
   const halfAngleAt = (v: number) => {
-    if (v <= 0.58) return 1.23 - 0.06 * smooth(v / 0.58)
-    return 1.17 - 0.77 * smooth((v - 0.58) / 0.42)
+    if (v <= 0.58) return 1.02 - 0.04 * smooth(v / 0.58)
+    return 0.98 - 0.58 * smooth((v - 0.58) / 0.42)
   }
 
   const surfacePoint = (v: number, u: number, inset = 0) => {
@@ -2843,10 +2843,11 @@ function buildChef() {
   })
   const trimMat = clay(0xf8f1de, { roughness: 0.9, clearcoat: 0.02, sheen: 0.25 })
   const beltMat = clay(0x67c8b1, { roughness: 0.92, clearcoat: 0.01 })
-  const pants = clay(0xf8f2e5, { roughness: 0.9, clearcoat: 0.02, sheen: 0.2 })
-  const shoe = clay(0x28504c, { roughness: 0.72, clearcoat: 0.08 })
-  const shoeSole = clay(0x5a3f2e, { roughness: 0.88, clearcoat: 0.02 })
-  const shoeHighlight = clay(0x356b64, { roughness: 0.7, clearcoat: 0.08 })
+  const pants = clay(0xf8f5ec, { roughness: 0.88, clearcoat: 0.03, sheen: 0.22 })
+  // 白色厨师鞋，和奶油白裤装、薄荷围裙形成清爽的层次，不再是一整块深色。
+  const shoe = clay(0xf4f8f5, { roughness: 0.6, clearcoat: 0.12 })
+  const shoeSole = clay(0xbfd2cb, { roughness: 0.82, clearcoat: 0.04 })
+  const shoeHighlight = clay(0xffffff, { roughness: 0.5, clearcoat: 0.16 })
   const pupil = clay(0x3b2b2d, { roughness: 0.52, clearcoat: 0.12 })
   const eyeWhite = clay(0xfff8ec, { roughness: 0.58, clearcoat: 0.04 })
   const cheek = clay(0xf29a9a, { roughness: 0.96, clearcoat: 0 })
@@ -2859,7 +2860,7 @@ function buildChef() {
   for (const side of [-1, 1]) {
     const hip = sphere(0.16, pants, side * 0.16, 0.51, 0, 1, 0.92, 1.02)
     hip.name = 'chef-pants-hip'
-    const leg = chefCapsule(0.10, 0.15, pants, side * 0.18, 0.33, 0)
+    const leg = chefCapsule(0.10, 0.22, pants, side * 0.18, 0.36, 0)
     leg.name = 'chef-pants-leg'
     const ankleCuff = cylinder(0.112, 0.105, 0.055, coatShade, side * 0.18, 0.20, 0)
     ankleCuff.name = 'chef-pants-cuff'
@@ -2957,13 +2958,13 @@ function buildChef() {
   }
 
   // 腰带绕到背后，两侧垂带 + 背后蝴蝶结
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.405, 0.034, 8, 48), beltMat)
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.365, 0.032, 8, 48), beltMat)
   belt.name = 'chef-waist-belt'
   belt.rotation.x = Math.PI / 2
   belt.scale.y = 0.82
   belt.position.y = 0.845
   chefBody.add(belt)
-  const beltEdge = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.01, 6, 48), trimMat)
+  const beltEdge = new THREE.Mesh(new THREE.TorusGeometry(0.37, 0.01, 6, 48), trimMat)
   beltEdge.name = 'chef-waist-belt-trim'
   beltEdge.rotation.x = Math.PI / 2
   beltEdge.scale.y = 0.82
@@ -2973,10 +2974,10 @@ function buildChef() {
   for (const side of [-1, 1]) {
     const tie = chefTube(
       [
-        [side * 0.35, 0.85, 0.12],
-        [side * 0.405, 0.83, -0.02],
-        [side * 0.39, 0.75, -0.18],
-        [side * 0.29, 0.69, -0.275],
+        [side * 0.315, 0.85, 0.1],
+        [side * 0.365, 0.83, -0.02],
+        [side * 0.355, 0.75, -0.17],
+        [side * 0.27, 0.69, -0.25],
       ],
       0.024,
       beltMat,
@@ -2990,7 +2991,7 @@ function buildChef() {
 
   const bow = new THREE.Group()
   bow.name = 'chef-waist-bow'
-  bow.position.set(0, 0.86, -0.305)
+  bow.position.set(0, 0.86, -0.27)
   for (const side of [-1, 1]) {
     const loop = sphere(0.105, apronMat, side * 0.075, 0.012, 0, 1.45, 0.68, 0.32)
     loop.rotation.z = side * 0.52
@@ -3008,11 +3009,11 @@ function buildChef() {
 
   // 手臂（肩部枢轴，肘部自然微屈；保留待机挥手与拿锅铲的动画接口）
   chefArmWave = buildChefArm(-1, coat, skin, coatShade)
-  chefArmWave.position.set(-0.47, 1.10, 0.02)
+  chefArmWave.position.set(-0.43, 1.10, 0.02)
   chefBody.add(chefArmWave)
 
   chefArmSpatula = buildChefArm(1, coat, skin, coatShade)
-  chefArmSpatula.position.set(0.47, 1.10, 0.02)
+  chefArmSpatula.position.set(0.43, 1.10, 0.02)
   chefBody.add(chefArmSpatula)
 
   // 锅铲：木柄 + 有厚度的圆角铲头

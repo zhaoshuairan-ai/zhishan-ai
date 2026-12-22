@@ -13,13 +13,22 @@ export function formatRelative(value?: string | null): string {
   if (!value) return '—'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '—'
-  const diff = Date.now() - date.getTime()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000
+  const timestamp = date.getTime()
+  const diff = now.getTime() - timestamp
   const minute = 60 * 1000
   const hour = 60 * minute
   const day = 24 * hour
-  if (diff < minute) return '刚刚'
-  if (diff < hour) return `${Math.floor(diff / minute)} 分钟前`
-  if (diff < day) return `${Math.floor(diff / hour)} 小时前`
+  if (timestamp >= startOfToday) {
+    if (diff < minute) return '刚刚'
+    if (diff < hour) return `${Math.floor(diff / minute)} 分钟前`
+    return `今天 ${clock}`
+  }
+  if (timestamp >= startOfYesterday) return `昨天 ${clock}`
   if (diff < 7 * day) return `${Math.floor(diff / day)} 天前`
   return formatDate(value)
 }

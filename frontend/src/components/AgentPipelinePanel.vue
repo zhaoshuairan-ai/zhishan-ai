@@ -75,7 +75,7 @@ function statusLabel(index: number) {
   if (status === 'done') return '完成'
   if (status === 'running') return '运行中'
   if (status === 'blocked') return '拦截'
-  return '待命'
+  return props.activeStage === 0 ? '上传后开始执行' : '待命'
 }
 
 function stageTime(index: number) {
