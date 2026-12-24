@@ -206,11 +206,92 @@ const boundStoresLabel = computed(() => {
     : portal.storeOptions.map((store) => store.name)
   return names.length ? names.join(' / ') : '暂无绑定门店'
 })
+const globalStoreCount = computed(() => portal.stores.length)
+const currentNetworkStores = computed(() => {
+  const supplierId = portal.scope?.supplier_id ?? portal.identity?.supplier_id
+  if (!supplierId) return []
+  return portal.stores.filter((store) => store.supplier_id === supplierId)
+})
+const currentNetworkStoreCount = computed(() => {
+  if (portal.role === 'supplier') {
+    return portal.stores.filter((store) => store.supplier_id === portal.supplierId).length
+  }
+  if (currentNetworkStores.value.length) return currentNetworkStores.value.length
+  // 指挥台的 scope 是全局的 supplier_id 为空；当前演示网络取已绑定门店数。
+  return portal.stores.filter((store) => store.supplier_id).length
+})
+const networkCount = computed(() => {
+  const ids = new Set(portal.stores.map((store) => store.supplier_id).filter(Boolean))
+  return ids.size || 1
+})
+const compactIdentity = computed(() => {
+  if (!portal.identity) return '身份校验中'
+  const demo = canDemoSwitch.value ? '演示' : roleLabel.value
+  return `${accountName.value} · ${demo} / ${roleLabel.value}`
+})
+const scopeSummary = computed(() => {
+  if (!portal.identity) return '正在校验账号与绑定关系…'
+  if (portal.identity.onboarding_required) return '等待绑定企业身份'
+  if (portal.role === 'admin') {
+    return `全局供货网络 · ${globalStoreCount.value} 家门店 / ${networkCount.value} 个网络`
+  }
+  if (portal.role === 'supplier') {
+    return `${accountScope.value} · ${currentNetworkStoreCount.value} 家绑定门店`
+  }
+  return `${accountScope.value} · 本店固定范围`
+})
+
+/** 手机账户卡第二行：门店/网络范围必须明确，且不把“本店”误写成全局。 */
+const mobileScopeLine = computed(() => {
+  if (!portal.identity) return '正在校验账号与绑定关系'
+  if (portal.identity.onboarding_required) return '待绑定企业身份'
+  if (portal.role === 'admin') {
+    return `全局供货网络 · ${globalStoreCount.value} 家门店`
+  }
+  if (portal.role === 'supplier') {
+    return `${accountScope.value} · ${currentNetworkStoreCount.value} 家绑定门店`
+  }
+  return `${currentStoreLabel.value} · 本店固定范围`
+})
+
+const mobileRoleBadge = computed(() => {
+  if (!canDemoSwitch.value) return roleLabel.value
+  if (portal.role === 'store') return '演示 · 门店端'
+  if (portal.role === 'supplier') return '演示 · 供货商端'
+  return '演示 · 指挥台'
+})
+
+/** 权限条按角色显示真实范围；门店端绝不能出现“全局数据权限”。 */
+const permissionLabel = computed(() => {
+  // 会话恢复前不先渲染“全局”，避免门店端闪现越权文案。
+  if (!portal.identity) {
+    return '数据权限校验中 · 已按角色/门店ID/供货网络ID隔离'
+  }
+  if (portal.role === 'store') {
+    return '本店数据权限 · 已按角色/门店ID/供货网络ID隔离'
+  }
+  if (portal.role === 'supplier') {
+    return '绑定网络数据权限 · 已按角色/门店ID/供货网络ID隔离'
+  }
+  return '全局数据权限 · 已按角色/门店ID/供货网络ID隔离'
+})
+
+const showStoreMobileNav = computed(
+  () => portal.role === 'store' && Boolean(portal.identity) && !portal.identity?.onboarding_required,
+)
+const updatedCompactLabel = computed(() => {
+  if (!portal.updatedAt) return '尚未同步'
+  const date = new Date(portal.updatedAt)
+  if (Number.isNaN(date.getTime())) return '刚刚同步'
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')} 同步`
+})
 const storeCountLabel = computed(() => {
   if (!portal.identity) return '身份校验中'
   if (portal.identity.onboarding_required) return '尚未绑定企业身份'
-  if (portal.role === 'admin') return `${portal.scope?.bound_store_count ?? 0} 家网络门店`
-  if (portal.role === 'supplier') return `${portal.scope?.bound_store_count ?? 0} 家绑定门店`
+  if (portal.role === 'admin') {
+    return `全局 ${globalStoreCount.value} 家 · 当前网络 ${currentNetworkStoreCount.value} 家`
+  }
+  if (portal.role === 'supplier') return `${currentNetworkStoreCount.value} 家绑定门店`
   return '本店数据'
 })
 const scopeLabel = computed(() => {
@@ -374,6 +455,19 @@ function resetDemo() {
 }
 
 async function returnFamily() {
+  try {
+    await ElMessageBox.confirm(
+      '家庭端与企业端账号、Token 与数据完全独立；将前往家庭端登录/演示入口，不会混用当前企业数据。',
+      '前往家庭端（独立账号）',
+      {
+        confirmButtonText: '前往家庭端',
+        cancelButtonText: '留在企业版',
+        type: 'info',
+      },
+    )
+  } catch {
+    return
+  }
   const target = returnTarget.value
   // 先完成导航再清理企业 Token，避免企业页面卸载时的轮询 401 把用户又弹回登录页。
   await router.push(target)
@@ -435,96 +529,114 @@ onMounted(() => {
       <div class="sidebar-foot">
         <div class="foot-note">
           <span class="foot-dot" />
-          <span>家庭端与门店端数据独立</span>
+          <span>家庭端与企业端账号/数据独立；企业三端按角色、门店ID、供货网络ID隔离</span>
         </div>
-        <button type="button" class="family-return" @click="returnFamily">
+        <button type="button" class="family-return secondary-family" @click="returnFamily">
           <el-icon><Back /></el-icon>
-          返回家庭端
+          前往家庭端（独立账号）
         </button>
       </div>
     </aside>
 
     <div class="supply-main">
-      <header class="supply-topbar">
-        <div class="topbar-heading">
-          <button type="button" class="mobile-menu-btn" aria-label="打开企业版菜单" @click="mobileMenuOpen = true">
-            <el-icon><Menu /></el-icon>
-          </button>
-          <div>
-            <span class="topbar-kicker">ENTERPRISE SUPPLY PORTAL · 企业版独立门户</span>
-            <h1>智膳云供 <em>企业版</em></h1>
-            <p>承接家庭与门店缺料/临期补货，打通多门店要货、供货商汇总配货与食安溯源</p>
+      <header class="supply-topbar compact-topbar">
+        <div class="topbar-row topbar-row-primary">
+          <div class="topbar-heading">
+            <button type="button" class="mobile-menu-btn" aria-label="打开企业版菜单" @click="mobileMenuOpen = true">
+              <el-icon><Menu /></el-icon>
+            </button>
+            <div class="topbar-title">
+              <span class="topbar-kicker">ENTERPRISE SUPPLY PORTAL</span>
+              <h1>智膳云供 <em>企业版</em></h1>
+            </div>
+            <span class="topbar-portal-badge">B端独立门户</span>
+          </div>
+
+          <div class="topbar-actions">
+            <div class="account-card">
+              <UserAvatar
+                v-if="portal.identity"
+                :avatar="portal.identity.user?.avatar"
+                :name="accountName"
+                :size="30"
+              />
+              <span class="identity-lock">
+                <el-icon><Lock /></el-icon>
+                {{ compactIdentity }}
+              </span>
+              <span class="account-copy">
+                <strong>{{ accountName }}</strong>
+                <small>{{ accountScope }}</small>
+              </span>
+              <button
+                v-if="canEditContact"
+                type="button"
+                class="contact-entry-btn"
+                title="个人与联系资料 / 绑定详情"
+                @click="portal.openContact()"
+              >
+                <el-icon><UserFilled /></el-icon>
+                资料与绑定
+              </button>
+              <button v-if="canDemoSwitch" type="button" class="demo-entry-btn" @click="accessOpen = true">
+                <el-icon><SwitchButton /></el-icon>
+                切换身份
+              </button>
+              <button type="button" class="logout-btn" @click="logoutSupply">
+                退出
+              </button>
+            </div>
           </div>
         </div>
 
-        <div class="topbar-actions">
-          <div class="account-card">
+        <div v-if="portal.identity" class="mobile-account-card">
+          <div class="mac-main">
             <UserAvatar
-              v-if="portal.identity"
               :avatar="portal.identity.user?.avatar"
               :name="accountName"
               :size="34"
             />
-            <span class="identity-lock">
-              <el-icon><Lock /></el-icon>
-              {{ identityBadge }}
-            </span>
-            <span class="account-copy">
-              <strong>{{ accountName }}</strong>
-              <small>{{ accountScope }}</small>
-            </span>
-            <button
-              v-if="canEditContact"
-              type="button"
-              class="contact-entry-btn"
-              title="个人与联系资料 / 绑定详情"
-              @click="portal.openContact()"
-            >
-              <el-icon><UserFilled /></el-icon>
-              资料与绑定
+            <div class="mac-role-block">
+              <div class="mac-role-line">
+                <strong>{{ accountName }}</strong>
+                <span class="mac-role-badge">{{ mobileRoleBadge }}</span>
+              </div>
+              <small>{{ canDemoSwitch ? '企业演示账号' : roleLabel }}</small>
+            </div>
+            <div class="mac-actions">
+              <button v-if="canDemoSwitch" type="button" class="mac-action" @click="accessOpen = true">
+                切换身份
+              </button>
+              <button type="button" class="mac-action mac-more" @click="mobileMenuOpen = true">
+                更多
+              </button>
+            </div>
+          </div>
+          <div class="mac-scope">
+            <span class="mac-scope-text">{{ mobileScopeLine }}</span>
+            <button type="button" class="mac-action" :class="{ spinning: refreshing }" @click="refreshPortal">
+              刷新
             </button>
-            <button v-if="canDemoSwitch" type="button" class="demo-entry-btn" @click="accessOpen = true">
-              <el-icon><SwitchButton /></el-icon>
-              切换演示身份
-            </button>
-            <button type="button" class="logout-btn" @click="logoutSupply">
-              退出
+            <button type="button" class="mac-action mac-family" @click="returnFamily">
+              前往家庭端
             </button>
           </div>
+          <p v-if="canDemoSwitch" class="mac-demo-note">
+            演示身份 · 正式版按账号与邀请码隔离
+          </p>
+        </div>
 
-          <div
-            v-if="portal.identity && !portal.identity.onboarding_required"
-            class="bound-stores-chip"
-            :title="portal.role === 'admin' ? '指挥台可见全局网络' : portal.role === 'supplier' ? '供货商只能查看已绑定网络门店' : '门店账号只能查看本店'"
-          >
-            <span class="bound-chip-label">
-              <el-icon><Connection /></el-icon>
-              {{
-                portal.role === 'admin'
-                  ? '指挥台 · 全局供货网络'
-                  : portal.role === 'supplier'
-                    ? '供货商工作台 · 绑定网络'
-                    : '门店账号 · 本店固定'
-              }}
+        <div class="topbar-row topbar-row-scope">
+          <div class="topbar-scope-inline">
+            <span class="live-chip"><i />企业协同在线</span>
+            <strong>{{ scopeSummary }}</strong>
+            <span class="scope-muted">{{ storeCountLabel }}</span>
+            <span class="scope-muted">最后更新 {{ updatedCompactLabel }}</span>
+            <span v-if="canDemoSwitch" class="demo-mode-chip">
+              <el-icon><Warning /></el-icon>
+              演示身份 · 正式版按账号与邀请码隔离
             </span>
-            <strong>{{
-              portal.role === 'admin'
-                ? portal.scope?.supplier_name || '全局供货网络'
-                : portal.role === 'supplier'
-                  ? portal.identity?.network_name || portal.scope?.supplier_name || '待绑定供货网络'
-                  : portal.identity?.store_name || currentStoreLabel
-            }}</strong>
-            <small>
-              {{
-                portal.role === 'admin'
-                  ? `${portal.scope?.bound_store_count ?? 0} 家门店 · 指挥台全量口径`
-                  : portal.role === 'supplier'
-                    ? `${portal.identity?.bound_store_count ?? portal.scope?.bound_store_count ?? 0} 家绑定门店 · ${boundStoresLabel}`
-                    : `${portal.identity?.store?.code || '本店'} · 账号锁定，不可切换门店`
-              }}
-            </small>
           </div>
-
           <div class="topbar-utility">
             <button type="button" class="utility-btn" :class="{ spinning: refreshing }" @click="refreshPortal">
               <el-icon><Refresh /></el-icon>
@@ -536,20 +648,14 @@ onMounted(() => {
             </button>
             <button type="button" class="utility-btn family-btn" @click="returnFamily">
               <el-icon><Back /></el-icon>
-              返回家庭端
+              前往家庭端（独立账号）
             </button>
           </div>
         </div>
 
-        <div class="topbar-meta">
-          <span class="live-chip"><i />企业协同在线</span>
-          <span v-if="canDemoSwitch" class="demo-mode-chip">
-            <el-icon><Warning /></el-icon>
-            演示模式，正式版按账号与邀请码隔离
-          </span>
-          <span class="scope-chip-top">{{ scopeLabel }}</span>
-          <span>{{ storeCountLabel }}</span>
-          <span>{{ updatedLabel }}</span>
+        <div class="permission-strip">
+          <span><el-icon><Lock /></el-icon>{{ permissionLabel }}</span>
+          <button type="button" @click="portal.openContact()">查看绑定详情</button>
         </div>
       </header>
 
@@ -557,6 +663,39 @@ onMounted(() => {
         <slot />
       </main>
     </div>
+
+    <nav v-if="showStoreMobileNav" class="store-mobile-nav" aria-label="门店端快捷导航">
+      <button
+        type="button"
+        class="store-nav-item"
+        :class="{ active: activeView === 'overview' }"
+        @click="goView('overview')"
+      >
+        <el-icon><DataAnalysis /></el-icon>
+        <span>本店看板</span>
+      </button>
+      <button
+        type="button"
+        class="store-nav-item"
+        :class="{ active: activeView === 'receipt' }"
+        @click="goView('receipt')"
+      >
+        <el-icon><Finished /></el-icon>
+        <span>订单/签收</span>
+      </button>
+      <button type="button" class="store-nav-item" @click="portal.openContact()">
+        <el-icon><UserFilled /></el-icon>
+        <span>绑定详情</span>
+      </button>
+      <button v-if="canDemoSwitch" type="button" class="store-nav-item" @click="accessOpen = true">
+        <el-icon><SwitchButton /></el-icon>
+        <span>切换身份</span>
+      </button>
+      <button type="button" class="store-nav-item" title="前往家庭端（独立账号）" @click="returnFamily">
+        <el-icon><Back /></el-icon>
+        <span>前往家庭端</span>
+      </button>
+    </nav>
 
     <el-drawer v-model="mobileMenuOpen" direction="ltr" size="292px" :with-header="false" class="supply-mobile-drawer">
       <div class="mobile-drawer-inner">
@@ -608,7 +747,7 @@ onMounted(() => {
         </div>
         <button type="button" class="family-return mobile-family-return" @click="returnFamily">
           <el-icon><Back /></el-icon>
-          返回家庭端
+          前往家庭端（独立账号）
         </button>
         <button type="button" class="mobile-logout" @click="logoutSupply">退出企业端</button>
       </div>
@@ -939,6 +1078,15 @@ onMounted(() => {
   border-radius: 12px;
   background: #fff;
   box-shadow: 0 5px 16px rgba(44, 91, 68, 0.08);
+}
+
+/* 手机专用账户卡与门店端底部导航；桌面端保持原有顶部账户卡。 */
+.mobile-account-card {
+  display: none;
+}
+
+.store-mobile-nav {
+  display: none;
 }
 
 .identity-lock {
@@ -1294,9 +1442,233 @@ onMounted(() => {
   }
 }
 
+/* 企业版顶部：双行 sticky，权限说明压缩为一条轻量横条。 */
+.compact-topbar {
+  position: sticky;
+  top: 0;
+  padding: 10px 24px 0;
+}
+
+.topbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.topbar-row-primary {
+  min-height: 48px;
+}
+
+.topbar-heading {
+  align-items: center;
+  min-width: 0;
+}
+
+.topbar-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topbar-title .topbar-kicker {
+  margin: 0;
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.topbar-title h1 {
+  font-size: 20px;
+  white-space: nowrap;
+}
+
+.topbar-title h1 em {
+  font-size: 10px;
+  padding: 2px 6px;
+  vertical-align: 2px;
+}
+
+.topbar-portal-badge {
+  margin-left: 4px;
+  padding: 3px 8px;
+  border: 1px solid #d5e7db;
+  border-radius: 999px;
+  color: #6b8b7b;
+  background: #f4faf6;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.topbar-row-primary .topbar-actions {
+  margin: 0;
+  align-items: center;
+}
+
+.topbar-row-primary .account-card {
+  padding: 4px 5px;
+  gap: 7px;
+  box-shadow: none;
+}
+
+.topbar-row-primary .account-copy {
+  min-width: 0;
+}
+
+.topbar-row-primary .account-copy small {
+  display: none;
+}
+
+.topbar-row-scope {
+  min-height: 34px;
+  margin-top: 3px;
+  padding-top: 5px;
+  border-top: 1px dashed #e2ede6;
+}
+
+.topbar-scope-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  color: #496b59;
+  font-size: 10.5px;
+}
+
+.topbar-scope-inline > strong {
+  color: #174d37;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.topbar-scope-inline .scope-muted {
+  color: #8a9f92;
+  font-size: 9.5px;
+}
+
+.topbar-scope-inline .demo-mode-chip {
+  font-size: 9px;
+}
+
+.topbar-row-scope .topbar-utility {
+  flex-wrap: nowrap;
+}
+
+.topbar-row-scope .utility-btn {
+  padding: 5px 8px;
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.permission-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 26px;
+  margin-top: 4px;
+  padding: 3px 0;
+  border-top: 1px solid #e7f0e9;
+  color: #8a9d91;
+  font-size: 9px;
+}
+
+.permission-strip > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.permission-strip button {
+  border: 0;
+  padding: 0;
+  color: #2c7c5c;
+  background: transparent;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.secondary-family {
+  border-color: rgba(176, 220, 198, 0.12);
+  background: transparent;
+  color: rgba(218, 244, 230, 0.62);
+  font-size: 10px;
+}
+
+@media (max-width: 1100px) {
+  .topbar-scope-inline .scope-muted {
+    display: none;
+  }
+
+  .topbar-title .topbar-kicker,
+  .topbar-portal-badge {
+    display: none;
+  }
+}
+
+@media (max-width: 820px) {
+  .topbar-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .topbar-row-primary .topbar-actions {
+    width: 100%;
+  }
+
+  .topbar-row-primary .account-card {
+    width: 100%;
+  }
+
+  .topbar-row-scope {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .topbar-row-scope .topbar-utility {
+    width: 100%;
+  }
+
+  .permission-strip {
+    align-items: flex-start;
+  }
+}
+
 @media (max-width: 620px) {
   .supply-topbar {
     padding: 14px 14px 12px;
+  }
+
+  .compact-topbar {
+    padding: 8px 12px 0;
+  }
+
+  .topbar-scope-inline {
+    gap: 5px;
+  }
+
+  .topbar-scope-inline .live-chip {
+    display: none;
+  }
+
+  .topbar-row-scope .topbar-utility {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .topbar-row-scope .utility-btn {
+    justify-content: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .permission-strip > span {
+    max-width: 78%;
+    line-height: 1.45;
   }
 
   .supply-content {
@@ -1343,6 +1715,256 @@ onMounted(() => {
 
   .topbar-meta {
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 768px) {
+  .supply-topbar {
+    padding: calc(8px + env(safe-area-inset-top)) 12px 0;
+  }
+
+  .topbar-row-primary {
+    min-height: 44px;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .topbar-heading {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .topbar-title {
+    min-width: 0;
+  }
+
+  .topbar-title h1 {
+    overflow: hidden;
+    font-size: 17px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-title h1 em {
+    padding: 2px 5px;
+    font-size: 9px;
+    vertical-align: 1px;
+  }
+
+  /* 桌面账户卡在手机端隐藏，换成两行不挤压的专用卡。 */
+  .topbar-row-primary .topbar-actions {
+    display: none;
+  }
+
+  .mobile-account-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    margin: 7px 0 2px;
+    padding: 8px;
+    border: 1px solid #d4e5da;
+    border-radius: 11px;
+    background: #fff;
+    box-shadow: 0 4px 14px rgba(35, 82, 59, 0.06);
+  }
+
+  .mac-main,
+  .mac-scope {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .mac-role-block {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .mac-role-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex-wrap: nowrap;
+  }
+
+  .mac-role-line strong {
+    overflow: hidden;
+    color: #173f2f;
+    font-size: 13px;
+    font-weight: 800;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mac-role-block small {
+    overflow: hidden;
+    color: #7b9184;
+    font-size: 9px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mac-role-badge {
+    flex: 0 0 auto;
+    padding: 2px 5px;
+    border-radius: 999px;
+    color: #1d6e52;
+    background: #e3f6ec;
+    font-size: 8.5px;
+    font-weight: 750;
+    white-space: nowrap;
+  }
+
+  .mac-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .mac-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 4px 7px;
+    border: 1px solid #cfe2d6;
+    border-radius: 7px;
+    color: #2e6b51;
+    background: #f6fcf8;
+    font-size: 9.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .mac-action.spinning {
+    opacity: 0.6;
+  }
+
+  .mac-more {
+    color: #496b59;
+  }
+
+  .mac-scope {
+    padding-top: 6px;
+    border-top: 1px dashed #e4eee8;
+  }
+
+  .mac-scope-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: #4e6c5c;
+    font-size: 10px;
+    font-weight: 650;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mac-family {
+    border-color: #b8dbc8;
+    color: #1c6b51;
+    background: #eefaf3;
+  }
+
+  .mac-demo-note {
+    margin: 0;
+    color: #8a9e92;
+    font-size: 8.5px;
+    line-height: 1.4;
+  }
+
+  .topbar-row-scope {
+    display: none;
+  }
+
+  .permission-strip {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 2px 8px;
+    min-height: 0;
+    margin-top: 5px;
+    padding: 4px 0 2px;
+    font-size: 9px;
+    line-height: 1.45;
+  }
+
+  .permission-strip > span {
+    flex: 1 1 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .permission-strip button {
+    margin-left: auto;
+    padding: 1px 0;
+    font-size: 9px;
+  }
+
+  .supply-content {
+    padding: 10px 12px calc(84px + env(safe-area-inset-bottom));
+  }
+
+  .store-mobile-nav {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 65;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    gap: 2px;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid #d7e7dd;
+    background: rgba(255, 255, 255, 0.97);
+    box-shadow: 0 -8px 24px rgba(26, 61, 44, 0.08);
+    backdrop-filter: blur(10px);
+  }
+
+  .store-nav-item {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 3px 1px;
+    border: 0;
+    border-radius: 8px;
+    color: #71887a;
+    background: transparent;
+    font-size: 9.5px;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .store-nav-item .el-icon {
+    font-size: 17px;
+  }
+
+  .store-nav-item span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .store-nav-item.active {
+    color: #176b50;
+    background: #e9f8ef;
+    font-weight: 800;
   }
 }
 </style>

@@ -168,7 +168,7 @@ def test_supply_role_tokens_cannot_cross_portals(client, supply_data, app):
 
     admin_ok = raw.get("/api/supply/dashboard?role=admin", headers=admin_headers)
     assert admin_ok.status_code == 200
-    assert len(admin_ok.get_json()["data"]["stores"]) == 3
+    assert len(admin_ok.get_json()["data"]["stores"]) == 4
     admin_as_store = raw.get("/api/supply/dashboard?role=store", headers=admin_headers)
     assert admin_as_store.status_code == 403
 
@@ -526,7 +526,7 @@ def test_supply_dashboard_seed_state(client, auth, supply_data, app):
     assert response.status_code == 200, response.get_json()
     data = response.get_json()["data"]
 
-    assert len(data["stores"]) == 3
+    assert len(data["stores"]) == 4
     assert len(data["inventory"]) == 15
     assert len(data["requests"]) == 8
     metrics = data["metrics"]
@@ -552,7 +552,7 @@ def test_supply_dashboard_seed_state(client, auth, supply_data, app):
     assert "低于要货量" in shortage["shortage_reason"]
 
     with app.app_context():
-        assert Store.query.count() == 3
+        assert Store.query.count() == 4
         assert SupplyInventory.query.count() == 15
         assert SupplyRequest.query.count() == 8
 
@@ -898,7 +898,7 @@ def test_supply_demo_reset_requires_demo_or_admin(client, auth, supply_data, app
     reset = client.post("/api/supply/demo-reset", headers=auth, json={})
     assert reset.status_code == 200, reset.get_json()
     data = reset.get_json()["data"]
-    assert data["stores"] == 3
+    assert data["stores"] == 4
     assert data["inventory"] == 15
     assert data["requests"] == 8
     assert len(data["dashboard"]["requests"]) == 8
@@ -1177,17 +1177,10 @@ def test_invite_refresh_revoke_and_store_unbind(client, auth, supply_data, app):
     )
     assert refreshed.status_code == 200, refreshed.get_json()
     refreshed_invite = refreshed.get_json()["data"]["invite"]
-    assert refreshed_invite["code"] != supplier_invite["code"]
+    # 重置只恢复有效期/余量，不更换邀请码；已绑定关系也保持不变。
+    assert refreshed_invite["code"] == supplier_invite["code"]
     assert refreshed_invite["code"].startswith("SUP-")
     assert refreshed_invite["used_count"] == 0
-
-    # 旧供货商码立即失效
-    old_supplier_code = client.post(
-        "/api/supply/collaboration/supplier/join?role=supplier",
-        headers=auth,
-        json={"invite_code": supplier_invite["code"]},
-    )
-    assert old_supplier_code.status_code == 400
 
     revoked = client.post(
         f"/api/supply/invites/{store_invite['id']}/revoke?role=admin", headers=auth
@@ -1331,8 +1324,8 @@ def test_admin_global_scope_and_supplier_store_isolation(client, auth, supply_da
     admin = client.get("/api/supply/dashboard?role=admin", headers=auth).get_json()["data"]
     assert admin["scope"]["role"] == "admin"
     assert admin["scope"]["role_label"] == "指挥台"
-    assert len(admin["stores"]) == 3
-    assert len(admin["store_options"]) == 3
+    assert len(admin["stores"]) == 4
+    assert len(admin["store_options"]) == 4
     assert admin["invites"]
     assert admin["audit_summary"]["total"] >= 7
 

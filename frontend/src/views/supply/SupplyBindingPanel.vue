@@ -49,7 +49,7 @@ const boundCount = computed(() => collaboration.value?.bound_store_count || 0)
         <article class="rule-card">
           <span class="rule-step">01</span>
           <h3>供货商发码</h3>
-          <p>供货商生成邀请码并设置有效期。刷新邀请码后旧码立即失效，已绑定门店不受影响。</p>
+          <p>供货商生成邀请码并设置有效期。重置只恢复有效期或余量、不更换邀请码，已绑定门店不受影响。</p>
         </article>
         <article class="rule-card">
           <span class="rule-step">02</span>

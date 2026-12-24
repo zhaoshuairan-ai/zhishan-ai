@@ -31,6 +31,21 @@ const stapleSpec = (id: string, label: string, price: number, quantity: number, 
 
 export function buildFreshProduct(name: string, recipeAmount: string): ShoppingProduct {
   const text = name || ''
+  if (
+    !text.includes('小米辣') &&
+    !text.includes('小米椒') &&
+    ['杂粮', '糙米', '小米', '藜麦', '燕麦', '大米', '米饭', '八宝粥'].some((word) => text.includes(word))
+  ) {
+    return {
+      name: text,
+      sku: `${text} 一人份`,
+      kind: 'fresh',
+      specs: [
+        freshSpec('one', '1人份（约1小碗）', 6.8, 1, '份'),
+        freshSpec('family', '家庭装（约500g）', 12.8, 500, 'g'),
+      ],
+    }
+  }
   if (text.includes('鱼') || text.includes('虾') || text.includes('蟹')) {
     return {
       name: text,
@@ -122,8 +137,8 @@ export function buildStapleProduct(name: string): ShoppingProduct {
       sku: `${name} 一瓶`,
       kind: 'staple',
       specs: [
-        stapleSpec('small', '小瓶装（约250ml）', 6.9, 250, 'ml'),
-        stapleSpec('family', '家庭装（约500ml）', 12.9, 500, 'ml'),
+        stapleSpec('small', '小瓶装 约250ml', 6.9, 250, 'ml'),
+        stapleSpec('family', '家庭装 约500ml', 12.9, 500, 'ml'),
       ],
     }
   }
@@ -134,8 +149,8 @@ export function buildStapleProduct(name: string): ShoppingProduct {
       sku: `${name} 一袋`,
       kind: 'staple',
       specs: [
-        stapleSpec('small', '小包装（约200g）', 3.5, 200, 'g'),
-        stapleSpec('family', '家庭装（约500g）', 7.9, 500, 'g'),
+        stapleSpec('small', '小包装 约200g', 3.5, 200, 'g'),
+        stapleSpec('family', '家庭装 约500g', 7.9, 500, 'g'),
       ],
     }
   }

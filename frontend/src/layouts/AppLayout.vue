@@ -114,6 +114,27 @@ const mobileNav: NavItem[] = [
 
 const pageTitle = computed(() => (route.meta.title as string) || '智膳 AI')
 
+/**
+ * 手机端标题使用明确的短标题，避免把「3D 智膳厨房与 AI 厨师助手」压成省略号。
+ * 桌面端仍使用完整的 route.meta.title，不影响原有信息层级。
+ */
+const mobilePageTitle = computed(() => {
+  const shortTitles: Record<string, string> = {
+    home: '智膳 AI',
+    analyze: '开始检测',
+    knowledge: '智膳智库',
+    pantry: '3D智膳厨房',
+    'health-profile': '健康画像',
+    history: '历史记录',
+    result: '分析结果',
+    report: '分析报告',
+    assistant: 'AI 食安智询',
+    settings: '我的',
+    login: '登录 / 注册',
+  }
+  return shortTitles[String(route.name || '')] || pageTitle.value
+})
+
 const showBack = computed(() => !['home', 'login', 'admin-login'].includes(String(route.name || '')))
 
 // 手机端返回键：非首页且确实存在上一级历史时才显示
@@ -122,7 +143,8 @@ const mobileCanGoBack = computed(() => {
   return Boolean(window.history.state?.back)
 })
 
-const isDesktop = computed(() => width.value >= 768)
+// 断点与全局规范对齐：<=768 手机端，769-1024 平板端，>1024 桌面端。
+const isDesktop = computed(() => width.value > 768)
 
 const userLabel = computed(() => {
   const username = String(auth.user?.username || '').trim()
@@ -147,7 +169,16 @@ const userRoleLabel = computed(() => {
   return isNewUser.value ? '普通账号 · 昵称待完善' : '普通账号'
 })
 
-const avatarText = computed(() => userLabel.value.slice(0, 1).toUpperCase())
+/**
+ * 头像首字优先取真实昵称/姓名，不能取演示账号的用户名首字母。
+ * 例如 demo（张三）应显示“张”，而不是“D”，并与家庭/设置页保持同一身份。
+ */
+const avatarName = computed(() => {
+  const nickname = String(auth.user?.display_name || '').trim()
+  const realName = String(auth.user?.real_name || '').trim()
+  const username = String(auth.user?.username || '').trim()
+  return nickname || realName || username || '智膳用户'
+})
 
 
 
@@ -386,7 +417,7 @@ async function handleInstall() {
 
             <div class="user-trigger">
 
-              <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="36" />
+              <UserAvatar :avatar="auth.user?.avatar" :name="avatarName" :size="36" />
 
               <div class="user-meta">
 
@@ -460,7 +491,7 @@ async function handleInstall() {
 
       <!-- 中间标题区：绝对居中，不受两侧按钮影响 -->
       <div class="mobile-brand">
-        <span class="mobile-title">{{ pageTitle }}</span>
+        <span class="mobile-title">{{ mobilePageTitle }}</span>
       </div>
 
       <!-- 右侧固定区：铃铛通知 + 当前账号头像 -->
@@ -474,7 +505,7 @@ async function handleInstall() {
           title="编辑个人资料"
           @click="openProfileEditor"
         >
-          <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="25" />
+          <UserAvatar :avatar="auth.user?.avatar" :name="avatarName" :size="25" />
         </button>
       </div>
     </header>
@@ -518,7 +549,7 @@ async function handleInstall() {
           title="编辑个人资料"
           @click="openProfileEditor"
         >
-          <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="26" />
+          <UserAvatar :avatar="auth.user?.avatar" :name="avatarName" :size="26" />
           <span>{{ auth.user?.real_name || userLabel }}</span>
         </button>
 
@@ -592,7 +623,7 @@ async function handleInstall() {
 
     <nav
       v-if="!isDesktop"
-      class="mobile-tabbar fixed bottom-0 left-0 w-full z-50 md:hidden"
+      class="mobile-tabbar fixed bottom-0 left-0 w-full z-50"
     >
 
       <button
@@ -679,7 +710,7 @@ async function handleInstall() {
 
           <div v-if="auth.isAuthenticated" class="drawer-user">
 
-            <UserAvatar :avatar="auth.user?.avatar" :name="userLabel" :size="36" />
+            <UserAvatar :avatar="auth.user?.avatar" :name="avatarName" :size="36" />
 
             <div>
 
@@ -1472,7 +1503,7 @@ async function handleInstall() {
   background: rgba(255, 255, 255, 0.18);
 }
 
-@media (max-width: 767px) {
+@media (max-width: 768px) {
   .app-main.app-main--kitchen {
     height: calc(100vh - 56px - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
     height: calc(100dvh - 56px - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
@@ -1647,7 +1678,7 @@ async function handleInstall() {
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  text-overflow: clip;
 
 }
 
@@ -1920,7 +1951,7 @@ async function handleInstall() {
 
 
 
-@media (max-width: 767px) {
+@media (max-width: 768px) {
 
   .app-main {
 

@@ -297,20 +297,9 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             SupplyInvite.query.filter(SupplyInvite.id.in_(demo_invite_ids)).delete(
                 synchronize_session=False
             )
-        if demo_store_ids or demo_supplier_ids or demo_user_ids:
-            SupplyAuditLog.query.filter(
-                or_(
-                    SupplyAuditLog.store_id.in_(demo_store_ids)
-                    if demo_store_ids
-                    else False,
-                    SupplyAuditLog.supplier_id.in_(demo_supplier_ids)
-                    if demo_supplier_ids
-                    else False,
-                    SupplyAuditLog.user_id.in_(demo_user_ids)
-                    if demo_user_ids
-                    else False,
-                )
-            ).delete(synchronize_session=False)
+        # 审计基线按演示口径重建：清空后再写入 48 条固定种子，
+        # reset_demo 自身再写 1 条，因此重置后累计恒为 49。
+        SupplyAuditLog.query.delete(synchronize_session=False)
         if demo_store_ids:
             SupplyRequest.query.filter(SupplyRequest.store_id.in_(demo_store_ids)).delete(
                 synchronize_session=False
@@ -447,6 +436,32 @@ def seed_supply_demo(*, force: bool = False) -> dict:
         stores[name] = store
     db.session.flush()
 
+    # 第 4 家门店作为“独立/暂无要货”样本保留：它不属于华北优鲜网络，
+    # 因此全局门店数为 4，而当前网络的已绑定门店数仍是 3。
+    huali = Store.query.filter_by(name="华理百货").first()
+    if huali is None:
+        huali = Store(
+            name="华理百货",
+            code="ST-HUALI-04",
+            address="石家庄市新华区华理生活广场 2F",
+            manager="陈店长",
+            phone="136****5120",
+            display_note="独立门店 · 暂未加入华北优鲜网络",
+            business_hours="08:00-21:30",
+            receiving_note="独立采购，暂无要货需求。",
+            status="active",
+            supplier_id=None,
+            created_at=now - timedelta(days=60),
+            updated_at=now,
+        )
+        db.session.add(huali)
+    else:
+        # 老库中可能已经由自注册流程创建；重置演示数据时只修正演示口径，
+        # 不删除该门店的历史数据。
+        huali.supplier_id = None
+        huali.display_note = huali.display_note or "独立门店 · 暂未加入华北优鲜网络"
+    db.session.flush()
+
     db.session.add_all(
         [
             SupplyInviteUse(
@@ -502,6 +517,9 @@ def seed_supply_demo(*, force: bool = False) -> dict:
         inventory[(row["store"], row["ingredient_name"])] = item
     db.session.flush()
 
+    # 统一日期口径（相对“当前时刻”生成）：
+    # 今天 2 单待接单、昨天 4 单（其中 2 单已签收）、前天 2 单；
+    # 合计 8 单、未完成 6 单、已签收 2 单、履约 25%，与近 7 日趋势逐日一致。
     request_specs = [
         {
             "store": "城东店",
@@ -509,27 +527,25 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             "category": "vegetable",
             "quantity": 60,
             "unit": "kg",
-            "expected_at": now + timedelta(hours=4),
+            "expected_at": now - timedelta(hours=2),
             "urgency": "urgent",
-            "note": "晚市高峰前必须到店，优先安排冷链车。",
+            "note": "晚市高峰前必须到店，已超过约定时间，优先安排冷链车。",
             "status": "pending",
             "supplier_quantity": None,
-            "created_at": now - timedelta(minutes=26),
+            "created_at": now - timedelta(hours=4),
         },
         {
             "store": "社区店",
-            "ingredient_name": "巴沙鱼柳",
-            "category": "seafood",
-            "quantity": 18,
-            "unit": "kg",
+            "ingredient_name": "东北大米",
+            "category": "staple",
+            "quantity": 24,
+            "unit": "袋",
             "expected_at": now + timedelta(days=1, hours=2),
             "urgency": "normal",
-            "note": "周末套餐备货；原品缺货，建议龙利鱼柳同规格替代。",
+            "note": "社区店周末套餐主粮补货，按常规车次配送。",
             "status": "pending",
             "supplier_quantity": None,
-            "substitute_name": "龙利鱼柳",
-            "shortage_reason": "当前可配 0kg，低于要货量 18kg；建议使用龙利鱼柳替代",
-            "created_at": now - timedelta(hours=2, minutes=10),
+            "created_at": now - timedelta(minutes=80),
         },
         {
             "store": "城西店",
@@ -537,13 +553,57 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             "category": "egg_dairy",
             "quantity": 30,
             "unit": "箱",
-            "expected_at": now + timedelta(days=1, hours=1),
+            "expected_at": now + timedelta(days=1, hours=4),
             "urgency": "normal",
             "note": "门店早餐档口常规补货。",
             "status": "accepted",
             "supplier_quantity": None,
-            "accepted_at": now - timedelta(hours=2, minutes=50),
-            "created_at": now - timedelta(hours=3, minutes=40),
+            "accepted_at": now - timedelta(days=1, hours=2, minutes=30),
+            "created_at": now - timedelta(days=1, hours=4),
+        },
+        {
+            "store": "社区店",
+            "ingredient_name": "冷鲜鸡胸肉",
+            "category": "meat",
+            "quantity": 25,
+            "unit": "kg",
+            "expected_at": now + timedelta(hours=10),
+            "urgency": "normal",
+            "note": "社区店周末轻食套餐备货。",
+            "status": "shipped",
+            "supplier_quantity": 25,
+            "created_at": now - timedelta(days=1, hours=6),
+            "shipped_at": now - timedelta(days=1, hours=1),
+        },
+        {
+            "store": "城东店",
+            "ingredient_name": "东北大米",
+            "category": "staple",
+            "quantity": 50,
+            "unit": "袋",
+            "expected_at": now - timedelta(days=1, hours=2),
+            "urgency": "normal",
+            "note": "月度主粮补货，已完成门店验收。",
+            "status": "received",
+            "supplier_quantity": 50,
+            "created_at": now - timedelta(days=1, hours=8),
+            "shipped_at": now - timedelta(days=1, hours=5),
+            "received_at": now - timedelta(days=1, hours=2),
+        },
+        {
+            "store": "城西店",
+            "ingredient_name": "西兰花",
+            "category": "vegetable",
+            "quantity": 20,
+            "unit": "kg",
+            "expected_at": now - timedelta(days=1, hours=4),
+            "urgency": "normal",
+            "note": "轻食档口蔬菜补货，批次验收合格。",
+            "status": "received",
+            "supplier_quantity": 20,
+            "created_at": now - timedelta(days=1, hours=10),
+            "shipped_at": now - timedelta(days=1, hours=7),
+            "received_at": now - timedelta(days=1, hours=4),
         },
         {
             "store": "城东店",
@@ -557,65 +617,23 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             "status": "allocating",
             "supplier_quantity": 40,
             "expected_ship_at": now + timedelta(hours=20),
-            "created_at": now - timedelta(hours=6),
-        },
-        {
-            "store": "城西店",
-            "ingredient_name": "低脂牛奶",
-            "category": "egg_dairy",
-            "quantity": 20,
-            "unit": "箱",
-            "expected_at": now + timedelta(days=1, hours=4),
-            "urgency": "normal",
-            "note": "低温奶周二档期，配货后走冷藏车。",
-            "status": "allocating",
-            "supplier_quantity": 20,
-            "expected_ship_at": now + timedelta(hours=22),
-            "created_at": now - timedelta(hours=8),
+            "created_at": now - timedelta(days=2, hours=6),
         },
         {
             "store": "社区店",
-            "ingredient_name": "冷鲜鸡胸肉",
-            "category": "meat",
-            "quantity": 25,
+            "ingredient_name": "巴沙鱼柳",
+            "category": "seafood",
+            "quantity": 18,
             "unit": "kg",
-            "expected_at": now + timedelta(hours=2),
+            "expected_at": now + timedelta(days=2, hours=2),
             "urgency": "normal",
-            "note": "社区店周末轻食套餐备货。",
-            "status": "shipped",
-            "supplier_quantity": 25,
-            "created_at": now - timedelta(hours=12),
-            "shipped_at": now - timedelta(hours=2),
-        },
-        {
-            "store": "城东店",
-            "ingredient_name": "东北大米",
-            "category": "staple",
-            "quantity": 50,
-            "unit": "袋",
-            "expected_at": now - timedelta(hours=2),
-            "urgency": "normal",
-            "note": "月度主粮补货，已完成门店验收。",
-            "status": "received",
-            "supplier_quantity": 50,
-            "created_at": now - timedelta(days=1, hours=3),
-            "shipped_at": now - timedelta(hours=5),
-            "received_at": now - timedelta(hours=1),
-        },
-        {
-            "store": "城西店",
-            "ingredient_name": "西兰花",
-            "category": "vegetable",
-            "quantity": 20,
-            "unit": "kg",
-            "expected_at": now - timedelta(hours=4),
-            "urgency": "normal",
-            "note": "轻食档口蔬菜补货，批次验收合格。",
-            "status": "received",
-            "supplier_quantity": 20,
-            "created_at": now - timedelta(days=1, hours=6),
-            "shipped_at": now - timedelta(hours=7),
-            "received_at": now - timedelta(hours=3),
+            "note": "周末套餐备货；原品缺货，建议龙利鱼柳同规格替代。",
+            "status": "allocating",
+            "supplier_quantity": 18,
+            "expected_ship_at": now + timedelta(days=1, hours=4),
+            "substitute_name": "龙利鱼柳",
+            "shortage_reason": "当前可配 0kg，低于要货量 18kg；建议使用龙利鱼柳替代",
+            "created_at": now - timedelta(days=2, hours=9),
         },
     ]
 
@@ -689,86 +707,166 @@ def seed_supply_demo(*, force: bool = False) -> dict:
 
     db.session.commit()
 
-    # 审计演示日志：覆盖登录、绑定、接单、发货、签收、作废邀请码等关键操作。
+    # 审计演示基线：恰好 48 条。重置演示数据时 reset_demo 会再写 1 条，
+    # 因此重置后累计稳定为 49 条；今日 5 条登录 + 1 条重置 = 6 条今日操作。
     sample_requests = SupplyRequest.query.order_by(SupplyRequest.id.asc()).all()
     sample_by_name = {item.ingredient_name: item for item in sample_requests}
-    audit_specs = [
-        ("login", "admin", None, None, "session", "demo", now - timedelta(hours=6)),
-        ("join_supplier", "supplier", None, supplier, "invite", "SUP-8K2M", now - timedelta(hours=6)),
-        ("join_store", "store", stores["城东店"], supplier, "invite", "ST-2F7K", now - timedelta(hours=5)),
-        (
-            "view_order",
-            "supplier",
-            stores["城西店"],
-            supplier,
-            "request",
-            sample_by_name.get("鲜鸡蛋").request_no if sample_by_name.get("鲜鸡蛋") else "",
-            now - timedelta(hours=4, minutes=40),
-        ),
-        (
-            "view_store",
-            "store",
-            stores["城东店"],
-            supplier,
-            "store",
-            stores["城东店"].code,
-            now - timedelta(hours=4, minutes=20),
-        ),
-        (
-            "view_batch",
-            "supplier",
-            stores["社区店"],
-            supplier,
-            "batch",
-            sample_by_name.get("冷鲜鸡胸肉").batch_no if sample_by_name.get("冷鲜鸡胸肉") else "",
-            now - timedelta(hours=3, minutes=40),
-        ),
-        (
-            "accept_request",
-            "supplier",
-            stores["城西店"],
-            supplier,
-            "request",
-            sample_by_name.get("鲜鸡蛋").request_no if sample_by_name.get("鲜鸡蛋") else "",
-            now - timedelta(hours=2, minutes=50),
-        ),
-        (
-            "ship_request",
-            "supplier",
-            stores["社区店"],
-            supplier,
-            "request",
-            sample_by_name.get("冷鲜鸡胸肉").request_no if sample_by_name.get("冷鲜鸡胸肉") else "",
-            now - timedelta(hours=2),
-        ),
-        (
-            "receive_request",
-            "store",
-            stores["城东店"],
-            supplier,
-            "request",
-            sample_by_name.get("东北大米").request_no if sample_by_name.get("东北大米") else "",
-            now - timedelta(hours=1),
-        ),
-        (
-            "revoke_invite",
-            "admin",
-            None,
-            supplier,
-            "invite",
-            "ST-9Q4T",
-            now - timedelta(hours=3),
-        ),
+    audit_specs: list[tuple] = []
+
+    # ---- 今日：5 条登录 / 演示身份切换，支撑“今日登录 5”。 ----
+    today_logins = [
+        ("张三", "admin", None, "session", "demo", "登录指挥台并进入总部总览"),
+        ("王店长", "store", stores["城东店"], "session", "store_demo", "门店账号登录，仅加载城东店数据"),
+        ("赵经理", "supplier", None, "session", "supplier_demo", "供货商账号登录，仅加载华北优鲜网络"),
+        ("张三", "admin", None, "session", "demo", "一键演示：切换为指挥台身份"),
+        ("周店长", "store", stores["社区店"], "session", "store_community", "门店账号登录，仅加载社区店数据"),
     ]
-    for action, role, store, audit_supplier, object_type, object_no, created_at in audit_specs:
+    for index, (username, role, store, object_type, object_no, detail) in enumerate(today_logins):
+        audit_specs.append(
+            (
+                "login",
+                role,
+                store,
+                supplier if role != "store" else supplier,
+                object_type,
+                object_no,
+                now - timedelta(minutes=52 - index * 9),
+                "success",
+                detail,
+                username,
+            )
+        )
+
+    # ---- 历史：绑定 / 作废邀请码 / 订单流转，共 12 条。 ----
+    audit_specs.extend(
+        [
+            (
+                "join_supplier", "supplier", None, supplier, "invite", "SUP-8K2M",
+                now - timedelta(days=1, hours=4), "success",
+                "供货商使用 SUP 码进入独立工作台", "赵经理",
+            ),
+            (
+                "join_store", "store", stores["城东店"], supplier, "invite", "ST-2F7K",
+                now - timedelta(days=1, hours=3), "success",
+                "城东店使用 ST 码加入华北优鲜网络", "王店长",
+            ),
+            (
+                "join_store", "store", stores["城西店"], supplier, "invite", "SUP-8K2M",
+                now - timedelta(days=1, hours=2), "failed",
+                "类型隔离拒绝：门店入口不能使用供货商 SUP 码", "李店长",
+            ),
+            (
+                "revoke_invite", "admin", None, supplier, "invite", "ST-9Q4T",
+                now - timedelta(days=1, hours=1), "success",
+                "作废已泄漏的门店邀请码；已绑定门店不受影响", "张三",
+            ),
+            (
+                "accept_request", "supplier", stores["城西店"], supplier, "request",
+                sample_by_name.get("鲜鸡蛋").request_no if sample_by_name.get("鲜鸡蛋") else "",
+                now - timedelta(days=1, hours=2, minutes=30), "success",
+                "赵经理确认接单鲜鸡蛋需求", "赵经理",
+            ),
+            (
+                "ship_request", "supplier", stores["社区店"], supplier, "request",
+                sample_by_name.get("冷鲜鸡胸肉").request_no if sample_by_name.get("冷鲜鸡胸肉") else "",
+                now - timedelta(days=1, hours=1), "success",
+                "冷鲜鸡胸肉批次已装车，顺丰冷链发往社区店", "赵经理",
+            ),
+            (
+                "receive_request", "store", stores["城东店"], supplier, "request",
+                sample_by_name.get("东北大米").request_no if sample_by_name.get("东北大米") else "",
+                now - timedelta(days=1, hours=2), "success",
+                "城东店验收东北大米，批次与效期核对通过", "王店长",
+            ),
+            (
+                "receive_request", "store", stores["城西店"], supplier, "request",
+                sample_by_name.get("西兰花").request_no if sample_by_name.get("西兰花") else "",
+                now - timedelta(days=1, hours=4), "success",
+                "城西店验收西兰花，冷链温度记录正常", "李店长",
+            ),
+            (
+                "create_invite", "admin", None, supplier, "invite", "ST-2F7K",
+                now - timedelta(days=2, hours=5), "success",
+                "生成门店协同 ST 码，有效期 7 天", "张三",
+            ),
+            (
+                "refresh_invite", "admin", None, supplier, "invite", "SUP-8K2M",
+                now - timedelta(days=2, hours=4), "success",
+                "重置供货商码有效期与余量", "张三",
+            ),
+            (
+                "create_request", "store", stores["社区店"], supplier, "request",
+                sample_by_name.get("东北大米").request_no if sample_by_name.get("东北大米") else "",
+                now - timedelta(days=2, hours=3), "success",
+                "社区店提交东北大米补货需求", "周店长",
+            ),
+            (
+                "update_inventory", "store", stores["城西店"], supplier, "batch", "B-W-2606C",
+                now - timedelta(days=2, hours=2), "success",
+                "更新巴沙鱼柳批次效期并标记缺货", "李店长",
+            ),
+        ]
+    )
+
+    # ---- 历史：31 条查看/操作记录，覆盖看板、详情、批次与库存。 ----
+    history_actions = [
+        ("view_dashboard", "admin", None, "dashboard", "global"),
+        ("view_order", "supplier", stores["城西店"], "request", ""),
+        ("view_store", "admin", stores["城东店"], "store", "ST-EAST-01"),
+        ("view_batch", "supplier", stores["社区店"], "batch", "B-C-2607A"),
+        ("view_dashboard", "store", stores["城东店"], "dashboard", "ST-EAST-01"),
+        ("view_order", "store", stores["城西店"], "request", ""),
+        ("view_batch", "store", stores["城西店"], "batch", "B-W-2607A"),
+        ("view_store", "supplier", stores["城东店"], "store", "ST-EAST-01"),
+    ]
+    request_numbers = [item.request_no for item in sample_requests]
+    for index in range(31):
+        action, role, store, object_type, object_no = history_actions[index % len(history_actions)]
+        if object_type == "request" and not object_no:
+            object_no = request_numbers[index % len(request_numbers)] if request_numbers else ""
+        username = (
+            "张三"
+            if role == "admin"
+            else "赵经理"
+            if role == "supplier"
+            else (store.manager if store else "王店长")
+        )
+        audit_specs.append(
+            (
+                action,
+                role,
+                store,
+                supplier,
+                object_type,
+                object_no,
+                now - timedelta(days=1 + (index % 6), hours=6 + (index % 9), minutes=index % 60),
+                "success",
+                "演示审计日志：可追溯角色、门店/网络与对象编号",
+                username,
+            )
+        )
+
+    role_labels = {"store": "门店", "supplier": "供货商", "admin": "指挥台"}
+    for (
+        action,
+        role,
+        audit_store,
+        audit_supplier,
+        object_type,
+        object_no,
+        created_at,
+        result,
+        detail,
+        username,
+    ) in audit_specs:
         db.session.add(
             SupplyAuditLog(
                 user_id=None,
-                username="demo",
+                username=username,
                 role=role,
-                role_label={"store": "门店", "supplier": "供货商", "admin": "指挥台"}.get(role, role),
-                store_id=store.id if store else None,
-                store_name=store.name if store else "",
+                role_label=role_labels.get(role, role),
+                store_id=audit_store.id if audit_store else None,
+                store_name=audit_store.name if audit_store else "",
                 supplier_id=audit_supplier.id if audit_supplier else None,
                 supplier_name=audit_supplier.name if audit_supplier else "",
                 action=action,
@@ -776,33 +874,14 @@ def seed_supply_demo(*, force: bool = False) -> dict:
                 object_type=object_type,
                 object_id=None,
                 object_no=object_no,
-                result="success",
-                detail="演示审计日志：还原国赛演示关键操作链路",
+                result=result,
+                detail=detail,
                 ip="127.0.0.1",
+                user_agent="Chrome / Windows · 企业版演示会话",
                 created_at=created_at,
             )
         )
-    db.session.add(
-        SupplyAuditLog(
-            user_id=None,
-            username="demo",
-            role="store",
-            role_label="门店",
-            store_id=stores["城西店"].id,
-            store_name=stores["城西店"].name,
-            supplier_id=supplier.id,
-            supplier_name=supplier.name,
-            action="join_store",
-            action_label=AUDIT_ACTIONS.get("join_store", "绑定门店"),
-            object_type="invite",
-            object_id=None,
-            object_no="SUP-8K2M",
-            result="failed",
-            detail="演示失败审计：门店绑定入口误用供货商邀请码，被类型隔离拒绝",
-            ip="127.0.0.1",
-            created_at=now - timedelta(hours=4),
-        )
-    )
+    logger.info("企业版演示审计基线：%s 条", len(audit_specs))
     db.session.commit()
     accounts = ensure_supply_accounts()
     logger.info("企业版供应链演示数据已写入：%s 家门店，%s 条库存，%s 条要货", len(stores), len(inventory), len(request_specs))
@@ -890,6 +969,36 @@ def ensure_supply_accounts() -> dict:
         demo.supplier_id = None
         demo.display_name = demo.display_name or "评委演示 · 指挥台"
 
+    # 待分配账号示例：让“账号分配”抽屉能展示姓名、手机尾号、注册时间与来源。
+    pending = User.query.filter_by(username="pending_demo").first()
+    if pending is None:
+        pending = User(
+            username="pending_demo",
+            display_name="李四",
+            real_name="李四",
+            phone="13800001234",
+            password_hash=hash_password(password),
+            is_demo=True,
+            is_active=True,
+            role="user",
+            supply_role=None,
+            store_id=None,
+            supplier_id=None,
+            enterprise_portal="store",
+            created_at=utcnow() - timedelta(hours=3),
+        )
+        db.session.add(pending)
+        created += 1
+    elif pending.is_demo:
+        pending.display_name = "李四"
+        pending.real_name = pending.real_name or "李四"
+        pending.phone = pending.phone or "13800001234"
+        pending.role = "user"
+        pending.supply_role = None
+        pending.store_id = None
+        pending.supplier_id = None
+        pending.enterprise_portal = "store"
+
     # 演示网络补一个明确 Owner，便于验证供货商自助管理 ST 码与门店审批。
     supplier_demo_user = User.query.filter_by(username="supplier_demo").first()
     demo_supplier = SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
@@ -954,6 +1063,13 @@ def _ensure_supply_columns() -> None:
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
                 logger.info("企业版供应链：已补充 users.%s 字段", name)
+    if "supply_audit_logs" in tables:
+        columns = {column["name"] for column in inspector.get_columns("supply_audit_logs")}
+        if "user_agent" not in columns:
+            db.session.execute(
+                text("ALTER TABLE supply_audit_logs ADD COLUMN user_agent VARCHAR(300) NOT NULL DEFAULT ''")
+            )
+            logger.info("企业版供应链：已补充 supply_audit_logs.user_agent 字段")
     if "supply_requests" in tables:
         columns = {column["name"] for column in inspector.get_columns("supply_requests")}
         for name, ddl in (

@@ -437,12 +437,12 @@ def _recommend_options(question: str, dish: str) -> tuple[str, list[dict], str |
         if len(options) >= 2:
             return data.subject or subject, options, None
         ai_error = "AI 返回的选项少于 2 个"
-    except PydanticValidationError as exc:
-        ai_error = f"AI 选项格式不合法：{exc.__class__.__name__}"
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        ai_error = f"AI 选项解析失败：{exc.__class__.__name__}"
-    except Exception as exc:  # noqa: BLE001
-        ai_error = f"AI 选项生成失败：{exc.__class__.__name__}"
+    except PydanticValidationError:
+        ai_error = "AI 选项格式校验未通过，已展示本地候选做法"
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        ai_error = "AI 选项解析未通过，已展示本地候选做法"
+    except Exception:  # noqa: BLE001
+        ai_error = "AI 选项增强暂时不可用，已展示本地候选做法"
     return subject, _option_fallback(subject), ai_error
 
 
@@ -469,6 +469,107 @@ def _recipe_summary(recipe: dict) -> dict:
         "difficulty": "新手" if "新手" in intro or "简单" in intro else "家常",
         "main_ingredients": names[:4],
         "safety": " ".join(str(item) for item in (recipe.get("safety") or [])[:2])[:180],
+    }
+
+
+REPLACE_PATTERN = re.compile(
+    r"(?:能|可以|可)?\s*(?:换成|换为|改成|改为|改用|替换成|替换为|用)\s*([^\s，,。.？?！!]{1,10}?)"
+    r"(?:替代|替换|来做|试试|吧|呢|吗|可以吗|行吗)?\s*$"
+)
+
+
+def _replacement_intent(question: str) -> str:
+    text = (question or "").strip()
+    if not text or not any(word in text for word in ("换", "改", "替换", "替代")):
+        return ""
+    match = REPLACE_PATTERN.search(text)
+    if not match:
+        return ""
+    target = _clean_dish(match.group(1))
+    # “换成鸭蛋”要的是食材，不是“换成鸭蛋”这四个字当菜名。
+    if not target or any(word in target for word in ("怎么", "做法", "步骤", "可以")):
+        return ""
+    return target[:10]
+
+
+def _replace_text(text: str, original: str, target: str) -> str:
+    if not text:
+        return text
+    return text.replace(original, target)
+
+
+def _replacement_profile_safety(profile: dict | None) -> str:
+    """替换食材时不能把档案里的过敏原和慢病忌口一起“换掉”。"""
+    if not isinstance(profile, dict):
+        return ""
+    allergies = [str(item).strip() for item in profile.get("allergies") or [] if str(item).strip()]
+    conditions = [str(item).strip() for item in profile.get("conditions") or [] if str(item).strip()]
+    goals = [str(item).strip() for item in profile.get("goals") or [] if str(item).strip()]
+    parts: list[str] = []
+    if allergies:
+        labels = [item if item.endswith("过敏") else f"{item}过敏" for item in allergies]
+        parts.append("继续避开" + "、".join(dict.fromkeys(labels)))
+    if conditions or goals:
+        labels = list(dict.fromkeys([*conditions, *goals]))
+        parts.append("继续按" + "、".join(labels) + "控制油盐和份量")
+    if not parts:
+        return ""
+    return "替换不改变原有饮食禁忌：" + "；".join(parts) + "。"
+
+
+def _replacement_recipe(base_title: str, target: str, profile: dict | None = None) -> dict | None:
+    """把上一轮菜谱里的鸡蛋替换成鸭蛋等，保留步骤但重写标题、用量和说明。"""
+    base = lookup_recipe(base_title)
+    if not base:
+        return None
+    original = next((egg for egg in ("鸡蛋", "鸭蛋", "鹅蛋", "鹌鹑蛋") if egg in base_title), "")
+    if not original and "蛋" in base_title:
+        original = "鸡蛋"
+    if not original:
+        return None
+    if "番茄" in base_title and target.endswith("蛋"):
+        title = f"番茄炒{target}（{original}替换为{target}）"
+        note = (
+            f"已按当前菜谱将{original}替换为{target}，建议用量：{target}约2个（约120-140g），"
+            "具体以个头调整；其余食材不变。"
+        )
+        ingredients = [
+            "番茄 1.3个中等大小（约200g）",
+            f"{target} 约2个（约120-140g，替换原{original}2.4个/120g）",
+            "杂粮饭 1小碗（约150g）",
+            "小葱 1根（可选）",
+            "盐 半小勺（约2g）",
+            "食用油 1汤勺（约15ml）",
+        ]
+    else:
+        title = f"{base_title.replace('鸡蛋', target).replace('蛋', target)}（{original}替换为{target}）"
+        note = (
+            f"已按当前菜谱将{original}替换为{target}，用量按人数和个头调整；其余食材不变。"
+        )
+        ingredients = [
+            _replace_text(str(line), original, target)
+            for line in base.get("ingredients") or []
+        ]
+    steps = [_replace_text(str(step), original, target) for step in base.get("steps") or []]
+    tips = [_replace_text(str(tip), original, target) for tip in base.get("tips") or []]
+    safety = [_replace_text(str(item), original, target) for item in base.get("safety") or []]
+    profile_safety = _replacement_profile_safety(profile)
+    if profile_safety:
+        safety.append(profile_safety)
+    intro = _replace_text(str(base.get("intro") or "2 人份。"), original, target)
+    return {
+        "title": title,
+        "intro": f"{intro} {note}",
+        "ingredients": ingredients,
+        "steps": steps,
+        "tips": tips,
+        "safety": safety,
+        "replacement_note": (
+            f"{note}{(' ' + profile_safety) if profile_safety else ''} "
+            f"替换仅影响本菜谱建议，不自动改库存；点击完成/扣减库存时按实际食材处理，"
+            f"缺少{target}则提示补购。"
+        ),
+        "replacement": {"from": original, "to": target},
     }
 
 
@@ -506,15 +607,47 @@ def _ai_recipe(dish: str, history: str) -> tuple[dict | None, str | None]:
         data = json.loads(text)
         recipe = AiRecipeModel.model_validate(data)
         return recipe.model_dump(), None
-    except (PydanticValidationError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        return None, f"AI 菜谱格式不合法：{exc.__class__.__name__}"
-    except Exception as exc:  # 网络/模型失败
-        return None, f"AI 菜谱生成失败：{exc.__class__.__name__}"
+    except (PydanticValidationError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None, "AI 菜谱格式校验未通过，已改用本地规则"
+    except Exception:  # 网络/模型失败
+        return None, "AI 菜谱增强暂时不可用，已改用本地规则"
 
 
-def maybe_answer(question: str, history_text: str = "") -> dict | None:
+def maybe_answer(
+    question: str,
+    history_text: str = "",
+    recipe_titles: list[str] | None = None,
+    profile: dict | None = None,
+) -> dict | None:
     if not is_cooking_question(question):
         return None
+    replacement = _replacement_intent(question)
+    if replacement:
+        titles = [str(item) for item in (recipe_titles or []) if item]
+        base_title = next((title for title in reversed(titles) if title), "")
+        if not base_title:
+            match = re.search(r"\[菜谱:([^\]]+)\]", history_text)
+            base_title = match.group(1) if match else ""
+        if base_title:
+            variant = _replacement_recipe(base_title, replacement, profile)
+            if variant:
+                variant = _with_versions(variant)
+                sections, content = _sections(
+                    variant,
+                    source_label=f"已按当前菜谱把{base_title}中的食材替换为{replacement}，其余步骤沿用原菜谱",
+                )
+                return {
+                    "mode": "recipe_replace",
+                    "title": variant["title"],
+                    "answer": content,
+                    "sections": sections,
+                    "source_label": "按当前菜谱替换食材（本地规则生成）",
+                    "recipe": variant,
+                    "versions": variant["versions"],
+                    "context_used": True,
+                    "ai_error": None,
+                    "replacement": variant.get("replacement"),
+                }
     dish = extract_dish(question)
     context_used = False
     if not dish and history_text:

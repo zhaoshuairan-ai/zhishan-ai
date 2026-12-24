@@ -272,7 +272,7 @@ onMounted(() => {
         <span class="session-pill"><el-icon><Lock /></el-icon> 企业独立会话</span>
         <button type="button" class="family-link" @click="backFamily">
           <el-icon><Back /></el-icon>
-          返回家庭端
+          前往家庭端（独立账号）
         </button>
       </div>
     </header>

@@ -206,7 +206,12 @@ const missingText = computed(() =>
       </div>
 
       <footer class="detail-footer">
-        <span v-if="summary?.safety" class="detail-safety-tip">⚠️ {{ summary.safety }}</span>
+        <span
+          v-if="summary?.safety && !sections.some((section) => section.key === 'safety')"
+          class="detail-safety-tip"
+        >
+          ⚠️ {{ summary.safety }}
+        </span>
         <el-button @click="open = false">关闭</el-button>
         <el-button
           type="success"

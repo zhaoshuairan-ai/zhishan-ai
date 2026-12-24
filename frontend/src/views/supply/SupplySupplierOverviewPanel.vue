@@ -28,6 +28,7 @@ const EMPTY: SupplyMetrics = {
   open_requests: 0,
   urgent_open: 0,
   shortage_open: 0,
+  pending_warnings: 0,
   today_shortage: 0,
   yesterday_shortage: 0,
   inventory_alerts: 0,

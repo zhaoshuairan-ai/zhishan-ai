@@ -233,7 +233,7 @@ onMounted(loadAll)
         <h2>我的供货网络</h2>
         <p>
           你是「{{ networkName }}」的 Owner。可生成 ST 码、审批门店申请、移除绑定门店，
-          普通乡镇直连不需要指挥台。
+          普通单店直连不需要指挥台。
         </p>
       </div>
       <div class="head-actions">

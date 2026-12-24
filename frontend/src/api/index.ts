@@ -473,10 +473,14 @@ export const supplyApi = {
       `/supply/invites${supplyScopeQuery(scope)}`,
       payload,
     ),
-  refreshInvite: (inviteId: number, scope?: SupplyScopeParams) =>
-    api.post<{ invite: SupplyInviteList['items'][number] }>(
+  refreshInvite: (
+    inviteId: number,
+    scope?: SupplyScopeParams,
+    reset: 'expiry' | 'uses' | 'both' = 'both',
+  ) =>
+    api.post<{ invite: SupplyInviteList['items'][number]; reset: string }>(
       `/supply/invites/${inviteId}/refresh${supplyScopeQuery(scope)}`,
-      {},
+      { reset },
     ),
   revokeInvite: (inviteId: number, scope?: SupplyScopeParams) =>
     api.post<{ invite: SupplyInviteList['items'][number] }>(

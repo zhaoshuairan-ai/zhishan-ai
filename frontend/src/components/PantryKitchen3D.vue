@@ -48,6 +48,8 @@ const props = withDefaults(
     bookPageLines?: string[]
     cookMealIndex?: number
     cookIngredients?: string[]
+    /** 用户主动选择“轻量 2D”时生效；手机端默认仍优先加载 3D。 */
+    prefer2D?: boolean
   }>(),
   {
     items: () => [],
@@ -73,6 +75,7 @@ const props = withDefaults(
     bookPageLines: () => [],
     cookMealIndex: 0,
     cookIngredients: () => [],
+    prefer2D: false,
   },
 )
 
@@ -86,7 +89,7 @@ const emit = defineEmits<{
   'toggle-book': []
 }>()
 
-const { width, isMobile } = useBreakpoint()
+const { width } = useBreakpoint()
 
 /* Three.js 场景是独立 chunk：只有桌面端且 WebGL 可用时才动态 import */
 const Scene3D = shallowRef<any>(null)
@@ -99,8 +102,7 @@ const bubble = ref('')
 const bubbleVisible = ref(false)
 let bubbleTimer: number | undefined
 
-const mobile = computed(() => isMobile())
-const force2D = computed(() => mobile.value || !webglSupported.value || sceneFailed.value)
+const force2D = computed(() => props.prefer2D || !webglSupported.value || sceneFailed.value)
 
 function supportsWebGL() {
   try {
@@ -112,7 +114,7 @@ function supportsWebGL() {
 }
 
 async function loadScene3D() {
-  if (Scene3D.value || loadingScene.value || sceneFailed.value || mobile.value || !webglSupported.value) return
+  if (Scene3D.value || loadingScene.value || sceneFailed.value || !webglSupported.value) return
   loadingScene.value = true
   try {
     const module = await import('@/components/PantryKitchenScene3D.vue')
@@ -244,6 +246,16 @@ function openBubble() {
   bubbleVisible.value = true
 }
 
+/** 2D 模式下用户点击“切换 3D”：重新检测 WebGL 并重试加载场景。 */
+async function retry3D() {
+  webglSupported.value = supportsWebGL()
+  if (!webglSupported.value) return
+  Scene3D.value = null
+  sceneFailed.value = false
+  sceneReady.value = false
+  await loadScene3D()
+}
+
 watch(force2D, (value) => {
   if (value) sceneReady.value = false
 })
@@ -265,8 +277,15 @@ watch(
 )
 
 watch(width, () => {
-  if (!mobile.value) loadScene3D()
+  loadScene3D()
 })
+
+watch(
+  () => props.prefer2D,
+  (prefer2D) => {
+    if (!prefer2D && !force2D.value) loadScene3D()
+  },
+)
 
 onMounted(() => {
   webglSupported.value = supportsWebGL()
@@ -275,7 +294,8 @@ onMounted(() => {
     sceneReady.value = false
     emit('error')
   }
-  if (!mobile.value && webglSupported.value) loadScene3D()
+  // 手机端也优先加载 3D；只有 WebGL 不可用、加载失败或用户主动选“轻量 2D”时才降级。
+  if (webglSupported.value) loadScene3D()
 })
 
 onBeforeUnmount(() => {
@@ -288,6 +308,7 @@ defineExpose({
   startCookSequence,
   openBubble,
   closeBubble,
+  retry3D,
 })
 </script>
 
@@ -346,7 +367,9 @@ defineExpose({
       <span>正在搭建 3D 智膳厨房…</span>
     </div>
 
-    <div v-if="force2D && !mobile" class="kitchen-fallback-note">WebGL 不可用，已切换为 2D 卡通厨房</div>
+    <div v-if="force2D" class="kitchen-fallback-note">
+      {{ sceneFailed || !webglSupported ? 'WebGL 不可用，已切换为轻量 2D 模式' : '轻量 2D 模式 · 可切换 3D' }}
+    </div>
 
     <div
       v-if="bubbleVisible"
