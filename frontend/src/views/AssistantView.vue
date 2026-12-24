@@ -15,6 +15,7 @@ import type {
   AssistantSource,
   HealthProfile,
   PantryRecommendationDish,
+  RecipeIngredient,
   RecipeOption,
 } from '@/api/types'
 
@@ -33,6 +34,9 @@ const emit = defineEmits<{
   'open-inventory': []
   'open-plan': []
   'generate-plan': []
+  'open-shopping': [payload: { names: string[]; source?: string }]
+  'recipe-added': [payload: { plan_id: number; meals: unknown[] }]
+  'favorites-changed': []
 }>()
 
 const router = useRouter()
@@ -99,8 +103,10 @@ const recipeDrawerOpen = ref(false)
 const activeRecipeMessage = ref<AssistantMessage | null>(null)
 const activeRecipeVersion = ref<'novice' | 'chef'>('novice')
 const speechSupported = ref(false)
+const speechOutputSupported = ref(false)
 const listening = ref(false)
 const speakingId = ref<number | null>(null)
+const speechErrorShown = ref(false)
 let recognition: any = null
 let voiceBase = ''
 let voiceStartTimer: ReturnType<typeof setTimeout> | null = null
@@ -134,6 +140,65 @@ function recordOf(value: unknown): Record<string, any> {
 function textList(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   return value.map((item) => String(item || '').trim()).filter(Boolean)
+}
+
+const RECIPE_SAFETY_COPY =
+  '菜谱为烹饪参考，不构成医疗或食品安全结论；生熟分开、肉蛋彻底加热，具体以食材实际状态为准。'
+
+const LOCAL_GENERIC_STEPS = [
+  '先把所有食材洗净、切好，调料提前放在手边；新手不要边炒边找调料。',
+  '锅烧热后再放油，油面开始轻微晃动时下葱姜蒜等香料，小火炒香 10–20 秒，别炒焦。',
+  '转中大火下主料快速翻炒；难熟的先下、易熟的后下，避免生熟不均。',
+  '沿锅边淋少量料酒或清水，盖锅焖 1–2 分钟帮助食材熟透；时间按厚度调整。',
+  '加盐、生抽等基础调料，先少放，尝味后再补，避免一次做咸。',
+  '食材完全熟透、中心不再发白或带血水后出锅；剩菜及时冷藏，下次吃前热透。',
+]
+
+function friendlyAiError(raw?: string | null): string {
+  const text = String(raw || '')
+  if (!text) return ''
+  if (
+    /ConnectionError|Timeout|timed out|timeout|ECONN|Network|网络|连接|AI 菜谱生成失败|AI 选项生成失败/i.test(
+      text,
+    )
+  ) {
+    return 'AI 增强暂不可用，已保留可用的本地内容。'
+  }
+  if (/格式|解析|校验/.test(text)) return 'AI 返回内容未通过校验，已使用本地规则整理。'
+  return 'AI 增强未能完成，已保留可用的本地内容。'
+}
+
+function friendlyRequestError(raw?: string | null): string {
+  const text = String(raw || '')
+  if (
+    !text ||
+    /ConnectionError|Timeout|timed out|timeout|ECONN|Network|Failed to fetch|AbortError|aborted|网络|连接|服务暂不可用|Error|Exception|HTTP|失败|超时|不可用|余额|balance/i.test(
+      text,
+    )
+  ) {
+    return 'AI 厨师暂时繁忙，已为你保留当前对话，可点击重试或使用本地规则做法。'
+  }
+  return text
+}
+
+function replacementNoteOf(message: AssistantMessage): string {
+  const data = recipeDataOf(message)
+  return String(data.replacement_note || '')
+}
+
+function recipeIngredientLines(message: AssistantMessage): string[] {
+  const data = recipeDataOf(message)
+  const raw = Array.isArray(data.ingredients) ? data.ingredients : []
+  return raw
+    .map((item) => {
+      if (typeof item === 'string') return item.trim()
+      if (item && typeof item === 'object') {
+        const row = item as { name?: string; amount?: string }
+        return `${row.name || ''} ${row.amount || ''}`.trim()
+      }
+      return ''
+    })
+    .filter(Boolean)
 }
 
 const kitchenContext = computed(() => recordOf(props.kitchenContext))
@@ -494,11 +559,38 @@ const STAPLE_WORDS = ['油', '盐', '酱油', '生抽', '老抽', '蚝油', '醋
 const FRESH_WORDS = ['菜', '鱼', '肉', '蛋', '果', '葱', '姜', '蒜', '青椒', '瓜', '豆', '菌', '菇']
 const STAPLE_EXCEPTIONS = ['生抽', '老抽', '酱油', '蚝油', '料酒', '醋', '淀粉', '胡椒', '花椒', '豆瓣酱', '番茄酱', '辣椒酱', '香油', '芝麻', '孜然', '咖喱', '蒸鱼豉油', '豉油', '鱼露', '豆豉']
 
+const GRAIN_PATTERN = /杂粮|米饭|大米|糙米|燕麦|藜麦|面条|挂面|馒头|粥/
+
 function isStapleName(name: string): boolean {
   const text = name || ''
+  if (GRAIN_PATTERN.test(text)) return true
   if (STAPLE_EXCEPTIONS.some((word) => text.includes(word))) return true
   if (FRESH_WORDS.some((word) => text.includes(word))) return false
   return STAPLE_WORDS.some((word) => text.includes(word))
+}
+
+function canonicalPantryKey(name: string): string {
+  const text = String(name || '')
+    .replace(/[（(].*?[)）]/g, '')
+    .replace(/\d+(?:\.\d+)?.*$/, '')
+    .replace(/\s+/g, '')
+    .trim()
+  if (/食用油|植物油|花生油|菜籽油|玉米油|橄榄油|调和油|香油|^油$/.test(text)) return '食用油'
+  if (/食盐|^盐$/.test(text)) return '食盐'
+  if (/杂粮饭|杂粮米|米饭|大米|糙米|燕麦|藜麦/.test(text)) return '杂粮饭'
+  return text
+}
+
+function pantryItemLabel(name: string, amount = ''): string {
+  const key = canonicalPantryKey(name)
+  if (key === '食用油') return '食用油少量'
+  if (key === '食盐') return '食盐少量'
+  if (key === '杂粮饭') {
+    const value = String(amount || '').trim()
+    return value ? `杂粮饭${value.replace(/\s+/g, '')}` : '杂粮饭1小碗（约150g）'
+  }
+  const value = String(amount || '').trim()
+  return `${name}${value ? ` ${value}` : ''}`.trim()
 }
 
 function dishMain(dish: PantryRecommendationDish) {
@@ -510,7 +602,77 @@ function dishAuxiliary(dish: PantryRecommendationDish) {
 }
 
 function dishMissing(dish: PantryRecommendationDish) {
-  return (dish.missing || []).filter((item) => !isStapleName(item.name))
+  const seen = new Set<string>()
+  const items: RecipeIngredient[] = []
+  const push = (item: RecipeIngredient) => {
+    if (item.role === 'auxiliary') return
+    if (isStapleName(item.name)) return
+    const key = canonicalPantryKey(item.name)
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    items.push(item)
+  }
+  for (const item of dish.missing || []) push(item)
+  // 有些方案只把主食标成 from_pantry=false，没有写进 missing；这里按库存标记再兜底一次。
+  for (const item of dish.ingredients || []) {
+    if (item.from_pantry === false) push(item)
+  }
+  return items
+}
+
+/** 主料已齐时，仍要把油盐和主食单独列成“建议核对”，不能直接说整道菜都齐。 */
+function dishPantryChecks(dish: PantryRecommendationDish): string[] {
+  const seen = new Set<string>()
+  const checks: string[] = []
+  const push = (name: string, amount = '') => {
+    if (!isStapleName(name)) return
+    const key = canonicalPantryKey(name)
+    if (seen.has(key)) return
+    seen.add(key)
+    checks.push(pantryItemLabel(name, amount))
+  }
+  for (const item of dish.missing || []) push(item.name, item.amount)
+  for (const item of dish.ingredients || []) {
+    if (item.from_pantry === false) push(item.name, item.amount)
+  }
+  return checks
+}
+
+function pantryShoppingList(message: AssistantMessage): string[] {
+  const seen = new Set<string>()
+  const items: string[] = []
+  for (const raw of message.payload?.pantry_shopping || []) {
+    const text = String(raw || '').trim()
+    if (!text) continue
+    const key = canonicalPantryKey(text)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    if (key === '食用油' || key === '食盐') items.push(pantryItemLabel(key))
+    else if (key === '杂粮饭') {
+      const amount = text.replace(/^杂粮饭\s*/, '').trim()
+      items.push(pantryItemLabel('杂粮饭', amount))
+    } else {
+      items.push(text)
+    }
+  }
+  return items
+}
+
+function pantryShoppingIsStaple(item: string): boolean {
+  return isStapleName(item)
+}
+
+function dishShoppingNames(dish: PantryRecommendationDish): string[] {
+  const labels = new Map<string, string>()
+  for (const item of dish.missing || []) {
+    labels.set(canonicalPantryKey(item.name), pantryItemLabel(item.name, item.amount))
+  }
+  for (const item of dish.ingredients || []) {
+    if (item.from_pantry === false) {
+      labels.set(canonicalPantryKey(item.name), pantryItemLabel(item.name, item.amount))
+    }
+  }
+  return [...labels.values()]
 }
 
 function dishKey(message: AssistantMessage, dish: PantryRecommendationDish): string {
@@ -536,6 +698,20 @@ function toggleDish(message: AssistantMessage, dish: PantryRecommendationDish) {
 async function completeDish(message: AssistantMessage, dish: PantryRecommendationDish) {
   const planId = message.payload?.pantry_plan_id
   if (!planId) return
+  const missing = dish.missing || []
+  const replaced = /替换|鸭蛋版|换成/.test(dish.name)
+  if (missing.length || replaced) {
+    const missingText = missing.map((item) => `${item.name} ${item.amount}`).join('、')
+    try {
+      await ElMessageBox.confirm(
+        `${replaced ? '这道菜使用了替换食材；' : ''}${missingText ? `还有未备齐：${missingText}。` : ''}完成时只会按现有库存实际扣减，不存在的食材不会误扣。确定继续吗？`,
+        '扣减库存前确认',
+        { type: 'warning', confirmButtonText: '确认完成', cancelButtonText: '先不扣' },
+      )
+    } catch {
+      return
+    }
+  }
   const key = dishKey(message, dish)
   completingDish.value = key
   try {
@@ -567,6 +743,37 @@ function goInventory() {
     return
   }
   router.push('/inventory')
+}
+
+function openShoppingForDish(dish: PantryRecommendationDish) {
+  const names = dishShoppingNames(dish)
+  if (!names.length) {
+    ElMessage.info('这道菜没有需要补购的食材')
+    return
+  }
+  if (props.embedded) {
+    emit('open-shopping', { names, source: dish.name })
+    ElMessage.info(`已打开购物清单，并高亮「${dish.name}」缺料；不会扣库存或自动下单`)
+    return
+  }
+  router.push({
+    name: 'pantry',
+    query: { tab: 'shopping', purchase: names[0] },
+  })
+}
+
+function openShoppingForMessage(message: AssistantMessage) {
+  const names = pantryShoppingList(message)
+  if (!names.length) {
+    ElMessage.info('当前没有需要补购的食材')
+    return
+  }
+  if (props.embedded) {
+    emit('open-shopping', { names, source: 'AI 菜谱' })
+    ElMessage.info('已打开购物清单并高亮缺料；不会扣库存或自动下单')
+    return
+  }
+  router.push({ name: 'pantry', query: { tab: 'shopping', purchase: names[0] } })
 }
 
 function recipeNameOf(message: AssistantMessage): string {
@@ -623,6 +830,7 @@ async function toggleFavorite(name: string, data: Record<string, unknown>) {
       favoriteIds.value = next
       ElMessage.success('已加入我的收藏')
     }
+    emit('favorites-changed')
   } catch (error) {
     ElMessage.error((error as ApiError).message || '收藏操作失败')
   } finally {
@@ -739,11 +947,21 @@ function saveActiveRecipe(version: 'novice' | 'chef' = 'novice') {
 
 async function saveRecipeToPlan(message: AssistantMessage, version: 'novice' | 'chef' = 'novice') {
   const id = message.id
+  const alreadySaved = savedRecipeIds.value.has(id)
+  if (message.payload?.local_fallback) {
+    ElMessage.info('本地应急做法暂不能写入食谱规划，请等 AI 恢复后重试')
+    return
+  }
   savingRecipe.value = id
   try {
-    await pantryApi.addRecipeFromAssistant(id, version)
+    const result = await pantryApi.addRecipeFromAssistant(id, version)
     savedRecipeIds.value = new Set(savedRecipeIds.value).add(id)
-    ElMessage.success('已加入食谱规划，可在食谱规划里查看缺料并扣减库存')
+    emit('recipe-added', { plan_id: result.plan_id, meals: result.meals || [] })
+    ElMessage.success(
+      alreadySaved
+        ? '已更新食谱规划中的菜谱版本，今日方案与计数已同步'
+        : '已加入食谱规划，今日方案和「食谱规划」计数已同步',
+    )
   } catch (error) {
     ElMessage.error((error as ApiError).message || '加入食谱失败')
   } finally {
@@ -841,12 +1059,25 @@ async function send(text?: string) {
   } catch (error) {
     messages.value.pop()
     question.value = value
-    errorMessage.value = (error as ApiError).message || '提问失败，请稍后重试'
+    const raw = (error as ApiError).message || ''
+    errorMessage.value = friendlyRequestError(raw)
     ElMessage.error(errorMessage.value)
   } finally {
     sending.value = false
     scrollToBottom()
   }
+}
+
+function refreshSpeechOutputSupport() {
+  const synth = window.speechSynthesis
+  if (!synth) {
+    speechOutputSupported.value = false
+    return
+  }
+  const voices = synth.getVoices?.() || []
+  // 语音列表在部分浏览器里异步加载；为空时先保留入口，等 voiceschanged 或兜底计时器再判断。
+  if (!voices.length) return
+  speechOutputSupported.value = voices.some((voice) => /zh|chinese|中文|普通话/i.test(`${voice.lang} ${voice.name}`))
 }
 
 function setupSpeech() {
@@ -1004,6 +1235,119 @@ function sectionsOf(message: AssistantMessage) {
   return message.payload?.sections || []
 }
 
+function isAiDegraded(message: AssistantMessage): boolean {
+  return Boolean(
+    message.payload?.ai_error &&
+      (message.payload?.coverage === 'recipe' || message.payload?.coverage === 'recipe_options') &&
+      (message.payload?.recipe_summary || sectionsOf(message).length),
+  )
+}
+
+function messageAiError(message: AssistantMessage): string {
+  return friendlyAiError(message.payload?.ai_error)
+}
+
+function previousUserText(message: AssistantMessage): string {
+  const index = messages.value.findIndex((item) => item.id === message.id)
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const item = messages.value[cursor]
+    if (item.role === 'user' && item.content.trim()) return item.content.trim()
+  }
+  return ''
+}
+
+async function retryAssistant(message: AssistantMessage) {
+  if (sending.value) return
+  const text = previousUserText(message)
+  if (!text) {
+    ElMessage.info('没有找到这条回答对应的问题，请在输入框重新提问')
+    return
+  }
+  const index = messages.value.findIndex((item) => item.id === message.id)
+  if (index >= 0) {
+    messages.value.splice(index, 1)
+    let userIndex = index - 1
+    while (userIndex >= 0 && messages.value[userIndex]?.role !== 'user') userIndex -= 1
+    if (userIndex >= 0) messages.value.splice(userIndex, 1)
+  }
+  await send(text)
+}
+
+function localDishTopic(text: string): string {
+  const value = text
+    .replace(/^(请问|麻烦|帮我|能不能|能|可以|请)\s*/g, '')
+    .replace(/(怎么做|如何做|怎样做|的做法|做法|教程|步骤).*$/g, '')
+    .replace(/[，。！？,.!?]/g, '')
+    .trim()
+  return value && value.length <= 14 ? value : '这道菜'
+}
+
+function useLocalRuleFallback() {
+  const source = question.value.trim()
+  if (!source) {
+    ElMessage.info('请先在输入框写下想做的菜')
+    return
+  }
+  const topic = localDishTopic(source)
+  const title = `${topic} · 本地规则做法`
+  const versions = {
+    novice: { steps: LOCAL_GENERIC_STEPS, tips: ['先少放盐，尝味后再补。'] },
+    chef: {
+      steps: [
+        ...LOCAL_GENERIC_STEPS,
+        '大厨技巧：锅先烧到微微冒烟，再下冷油润锅，形成不粘面后再下主料。',
+        '大厨技巧：出锅前转大火收汁或勾薄芡，再淋少量明油提亮。',
+      ],
+      tips: ['先少放盐，尝味后再补。', '所有“适量”都先少放，尝味后再调整。'],
+    },
+  }
+  const sections = LOCAL_GENERIC_STEPS.map((step, index) => ({
+    key: `step-${index}`,
+    label: `第 ${index + 1} 步`,
+    text: step,
+  }))
+  messages.value.push({
+    id: -Date.now(),
+    role: 'assistant',
+    content: `AI 厨师暂时繁忙，先给你一套本地规则做法。\n\n${LOCAL_GENERIC_STEPS.map(
+      (step, index) => `${index + 1}. ${step}`,
+    ).join('\n')}`,
+    mode: 'recipe_rule_fallback',
+    matched_slug: null,
+    sources: [],
+    payload: {
+      coverage: 'recipe',
+      matched: true,
+      sections,
+      ai_error: null,
+      local_fallback: true,
+      recipe_title: title,
+      recipe_source: '本地规则兜底（未调用大模型）',
+      recipe_summary: {
+        title,
+        time: '约30分钟',
+        difficulty: '新手',
+        main_ingredients: ['主料 按现有食材', '基础调料 油盐'],
+        safety: RECIPE_SAFETY_COPY,
+      },
+      recipe_versions: versions,
+      recipe_data: {
+        title,
+        ingredients: ['主料 按现有食材准备', '基础调料 食用油、盐、生抽'],
+        steps: LOCAL_GENERIC_STEPS,
+        tips: ['先少放盐，尝味后再补。'],
+        safety: [RECIPE_SAFETY_COPY],
+        versions,
+      },
+    },
+    created_at: new Date().toISOString(),
+  })
+  question.value = ''
+  errorMessage.value = ''
+  scrollToBottom()
+  ElMessage.success('已切换到本地规则做法')
+}
+
 function speechTextOf(message: AssistantMessage) {
   const sections = sectionsOf(message)
   if (sections.length) {
@@ -1013,8 +1357,8 @@ function speechTextOf(message: AssistantMessage) {
 }
 
 function toggleSpeak(message: AssistantMessage) {
-  if (!('speechSynthesis' in window)) {
-    ElMessage.warning('当前浏览器不支持语音播报')
+  if (!speechOutputSupported.value || !window.speechSynthesis) {
+    ElMessage.warning('当前环境不支持语音播报')
     return
   }
 
@@ -1042,6 +1386,11 @@ function toggleSpeak(message: AssistantMessage) {
   }
   utterance.onerror = () => {
     if (speakingId.value === message.id) speakingId.value = null
+    speechOutputSupported.value = false
+    if (!speechErrorShown.value) {
+      speechErrorShown.value = true
+      ElMessage.warning('语音播报暂不可用，当前环境可能不支持中文语音，请直接阅读文字')
+    }
   }
   speakingId.value = message.id
   synth.speak(utterance)
@@ -1053,6 +1402,14 @@ function entryOf(message: AssistantMessage) {
 
 onMounted(async () => {
   setupSpeech()
+  refreshSpeechOutputSupport()
+  const synth = window.speechSynthesis
+  if (synth) {
+    synth.addEventListener?.('voiceschanged', refreshSpeechOutputSupport)
+    window.setTimeout(() => {
+      if (!synth.getVoices?.().length) speechOutputSupported.value = false
+    }, 1500)
+  }
   const routeContext = parseContextFromRoute()
   if (routeContext) contextRecipe.value = routeContext
   await Promise.all([
@@ -1087,7 +1444,10 @@ onUnmounted(() => {
   } catch {
     /* ignore */
   }
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+  if (window.speechSynthesis) {
+    window.speechSynthesis.removeEventListener?.('voiceschanged', refreshSpeechOutputSupport)
+    window.speechSynthesis.cancel()
+  }
   speakingId.value = null
   recognition = null
 })
@@ -1277,13 +1637,13 @@ onUnmounted(() => {
                     </div>
                   </template>
                   <template v-else-if="message.payload?.coverage === 'recipe'">
-                    <div class="answer-title">{{ message.payload?.recipe_title || '家常菜谱' }} · 新手步骤</div>
+                    <div class="answer-title">{{ message.payload?.recipe_title || '家常菜谱' }}</div>
                     <div class="answer-tags">
                       <el-tag size="small" type="success" effect="plain">
-                        {{ message.mode === 'recipe_ai' ? 'AI 烹饪步骤' : '菜谱整理' }}
+                        {{ message.mode === 'recipe_ai' ? 'AI 烹饪步骤' : message.mode === 'recipe_replace' ? '按当前菜谱替换' : '菜谱整理' }}
                       </el-tag>
                       <span class="answer-mode">
-                        {{ message.mode === 'recipe_ai' ? '按通用烹饪知识生成 · 非本站核验' : '新手分步教学 · 非食品安全结论' }}
+                        {{ message.mode === 'recipe_ai' ? '按通用烹饪知识生成 · 非本站核验' : '新手版 / 大厨版可切换 · 非食品安全结论' }}
                       </span>
                       <el-tag v-if="message.payload?.context_used" size="small" type="info" effect="plain">已结合上文</el-tag>
                     </div>
@@ -1341,7 +1701,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <div v-if="message.payload?.mode_note && message.payload?.coverage !== 'general'" class="mode-note">
+              <div
+                v-if="message.payload?.mode_note && message.payload?.coverage !== 'general' && message.payload?.coverage !== 'recipe'"
+                class="mode-note"
+              >
                 <el-icon><InfoFilled /></el-icon>
                 {{ message.payload.mode_note }}
               </div>
@@ -1351,9 +1714,14 @@ onUnmounted(() => {
                 <span>涉及用药、中毒、过敏请务必咨询医生或药师。</span>
               </div>
 
-              <div v-if="message.payload?.coverage === 'recipe'" class="general-warning">
+              <div v-if="message.payload?.coverage === 'recipe'" class="general-warning recipe-safety-once">
                 <el-icon><InfoFilled /></el-icon>
-                <span>菜谱用于烹饪参考，不是食品安全结论；生熟分开，肉类和蛋类要彻底加热。</span>
+                <span>{{ RECIPE_SAFETY_COPY }}</span>
+              </div>
+
+              <div v-if="isAiDegraded(message)" class="recipe-degraded">
+                <span>已使用本地规则引擎生成，AI增强暂不可用。</span>
+                <button type="button" :disabled="sending" @click="retryAssistant(message)">重新生成</button>
               </div>
 
               <div
@@ -1409,6 +1777,10 @@ onUnmounted(() => {
                   v-if="message.payload?.coverage === 'recipe' && message.payload?.recipe_summary"
                   :summary="message.payload.recipe_summary"
                   :versions="message.payload.recipe_versions || null"
+                  :ingredients="recipeIngredientLines(message)"
+                  :note="replacementNoteOf(message)"
+                  :show-safety="false"
+                  :local-only="Boolean(message.payload?.local_fallback)"
                   :saved="savedRecipeIds.has(message.id)"
                   :saving="savingRecipe === message.id"
                   :favorite="favoriteIds.has(recipeNameOf(message))"
@@ -1485,17 +1857,28 @@ onUnmounted(() => {
                       </div>
                     </div>
                     <div v-if="dishMissing(dish).length" class="pantry-missing-block">
-                      <div class="pantry-missing-title">这道菜需要补购（{{ dishMissing(dish).length }}）</div>
+                      <div class="pantry-missing-title">主料需要补购（{{ dishMissing(dish).length }}）</div>
                       <div class="pantry-missing-chips">
                         <span v-for="item in dishMissing(dish)" :key="item.name" class="pantry-missing-chip">
                           {{ item.name }} {{ item.amount }}
                         </span>
                       </div>
+                      <button type="button" class="pantry-buy-btn" @click="openShoppingForDish(dish)">
+                        去补购并高亮
+                      </button>
                     </div>
-                    <p v-else class="pantry-ready">这道菜食材已齐，可以直接做</p>
+                    <div v-else class="pantry-ready-block">
+                      <p class="pantry-ready">主料已齐，可以开始做</p>
+                      <p v-if="dishPantryChecks(dish).length" class="pantry-staple-check">
+                        常备调料/主食建议核对：{{ dishPantryChecks(dish).join('、') }}
+                        <button type="button" class="pantry-buy-btn inline" @click="openShoppingForDish(dish)">
+                          去核对
+                        </button>
+                      </p>
+                    </div>
                     <div class="pantry-actions">
                       <el-button size="small" @click="toggleDish(message, dish)">
-                        {{ isDishExpanded(message, dish) ? '收起步骤' : '去做' }}
+                        {{ isDishExpanded(message, dish) ? '收起步骤' : '查看步骤' }}
                       </el-button>
                       <el-button
                         size="small"
@@ -1511,9 +1894,17 @@ onUnmounted(() => {
                       <li v-for="(step, index) in dish.steps" :key="index">{{ step }}</li>
                     </ol>
                   </article>
-                  <p v-if="message.payload?.pantry_shopping?.length" class="pantry-shopping">
-                    全部可能需要补购：{{ message.payload.pantry_shopping.join('、') }}
-                  </p>
+                  <div v-if="pantryShoppingList(message).length" class="pantry-shopping">
+                    <p v-if="pantryShoppingList(message).some((item) => !pantryShoppingIsStaple(item))">
+                      全部可能需要补购：{{ pantryShoppingList(message).join('、') }}
+                    </p>
+                    <p v-else>
+                      主料已齐，可以开始做；常备调料/主食建议核对：{{ pantryShoppingList(message).join('、') }}
+                    </p>
+                    <button type="button" class="pantry-buy-btn" @click="openShoppingForMessage(message)">
+                      查看购物清单并高亮
+                    </button>
+                  </div>
                 </div>
 
                 <div v-if="!sectionsOf(message).length && message.payload?.evidence" class="evidence-block">
@@ -1597,7 +1988,10 @@ onUnmounted(() => {
                 </div>
               </template>
 
-              <div v-if="message.payload?.ai_error" class="ai-error">AI 调用失败：{{ message.payload.ai_error }}</div>
+              <div v-if="message.payload?.ai_error && !isAiDegraded(message)" class="ai-error">
+                <span>{{ messageAiError(message) }}</span>
+                <button type="button" :disabled="sending" @click="retryAssistant(message)">重新生成</button>
+              </div>
 
               <div v-if="message.payload?.coverage === 'general'" class="general-tips">
                 <p>可以补充品牌、配料或具体场景再问一次，答案会更贴近你的问题。</p>
@@ -1609,7 +2003,15 @@ onUnmounted(() => {
                   type="button"
                   class="speak-btn"
                   :class="{ speaking: speakingId === message.id }"
-                  :aria-label="speakingId === message.id ? '停止语音播报' : '语音播报'"
+                  :disabled="!speechOutputSupported"
+                  :title="speechOutputSupported ? '朗读这条回答' : '当前环境不支持语音播报'"
+                  :aria-label="
+                    speechOutputSupported
+                      ? speakingId === message.id
+                        ? '停止语音播报'
+                        : '语音播报'
+                      : '当前环境不支持语音播报'
+                  "
                   @click="toggleSpeak(message)"
                 >
                   {{ speakingId === message.id ? '⏹ 停止播报' : '🔊 语音播报' }}
@@ -1636,10 +2038,13 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div v-if="errorMessage" class="chat-error">
+        <div v-if="errorMessage" class="chat-error" role="alert">
           <el-icon><WarningFilled /></el-icon>
-          {{ errorMessage }}
-          <el-button text size="small" @click="send()">重试</el-button>
+          <span>{{ errorMessage }}</span>
+          <el-button text size="small" :disabled="sending" @click="send()">重试</el-button>
+          <el-button text size="small" :disabled="sending" @click="useLocalRuleFallback">
+            使用本地规则做法
+          </el-button>
         </div>
 
         <div class="quick-prompts" :class="{ 'is-scene': embedded }" aria-label="动态场景快捷提问">
@@ -1678,7 +2083,7 @@ onUnmounted(() => {
               class="voice-button"
               :class="{ listening }"
               circle
-              :disabled="sending"
+              :disabled="sending || !speechSupported"
               aria-label="语音输入"
               @click="toggleVoice"
             >
@@ -2636,10 +3041,42 @@ onUnmounted(() => {
   padding: 1px 7px;
 }
 
+.pantry-ready-block {
+  margin-top: 8px;
+}
+
 .pantry-ready {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 11px;
   color: #2f7a56;
+}
+
+.pantry-staple-check {
+  margin: 5px 0 0;
+  color: #8a6324;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.pantry-buy-btn {
+  margin-top: 6px;
+  padding: 2px 8px;
+  border: 1px solid #d8c49c;
+  border-radius: 999px;
+  color: #8a5a12;
+  background: #fffdf8;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.pantry-buy-btn.inline {
+  margin: 0 0 0 4px;
+  padding: 1px 6px;
+}
+
+.pantry-buy-btn:hover {
+  border-color: #b98d3d;
+  background: #fff7e6;
 }
 
 .pantry-missing {
@@ -2665,9 +3102,17 @@ onUnmounted(() => {
 }
 
 .pantry-shopping {
-  margin: 2px 0 0;
+  margin: 8px 0 0;
+  padding: 7px 9px;
+  border: 1px dashed #e4dccb;
+  border-radius: 8px;
   font-size: 11px;
   color: var(--muted);
+  line-height: 1.7;
+}
+
+.pantry-shopping p {
+  margin: 0;
 }
 
 .inventory-answer {
@@ -2715,9 +3160,53 @@ onUnmounted(() => {
 }
 
 .ai-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-top: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #fff6f4;
+  border: 1px solid #f1d5cf;
   font-size: 11.5px;
   color: #8b2f26;
+}
+
+.ai-error button,
+.recipe-degraded button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #2f6f57;
+  font-size: 11.5px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.recipe-degraded {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #f5f8f6;
+  border: 1px dashed #dbe5df;
+  color: #63776d;
+  font-size: 11px;
+}
+
+.recipe-degraded button:disabled,
+.ai-error button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.speak-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .sources-verified {

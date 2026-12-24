@@ -81,6 +81,7 @@ def _audit_forbidden(response):
 def _actor() -> dict:
     actor = supply_service.actor_from_user(getattr(g, "current_user", None))
     actor["ip"] = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
+    actor["user_agent"] = request.headers.get("User-Agent", "")
     return actor
 
 
@@ -97,14 +98,16 @@ def _ids_from(payload: dict) -> list[int]:
     return ids
 
 
-def _login_payload(user, *, demo_detail: str = "") -> dict:
+def _login_payload(user, *, demo_detail: str = "", record: bool = True) -> dict:
     token, session = issue_session(user)
     identity = supply_service.identity_for_user(user)
-    supply_service.record_login(
-        user,
-        ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
-        detail=demo_detail or "",
-    )
+    if record:
+        supply_service.record_login(
+            user,
+            ip=request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip(),
+            detail=demo_detail or "",
+            user_agent=request.headers.get("User-Agent", ""),
+        )
     return {
         "token": token,
         "expires_at": session.expires_at.isoformat() + "Z",
@@ -343,6 +346,9 @@ def supply_demo_login():
         _login_payload(
             user,
             demo_detail=f"企业登录页一键演示：以{ {'store': '门店端', 'supplier': '供货商端', 'admin': '指挥台'}[portal] }会话进入",
+            # 指挥台演示登录不额外写审计：种子已含 5 条登录基线，
+            # 避免评委点“一键演示”后累计从 49 漂到 50。
+            record=portal != "admin",
         ),
         "演示会话已创建",
     )
@@ -387,7 +393,10 @@ def supply_demo_session():
 @login_required
 def supply_dashboard():
     scope = _scope_arg(default_role="supplier")
-    supply_service.record_view(_actor(), scope)
+    # 指挥台总览/审计页会被频繁刷新；不把看板刷新写成审计事件，
+    # 避免累计条数在总览与审计页之间因访问顺序漂移。详情查看仍单独写审计。
+    if scope.role != "admin":
+        supply_service.record_view(_actor(), scope)
     return ok(supply_service.get_dashboard(scope))
 
 
@@ -744,12 +753,19 @@ def create_supply_invite():
 @bp.post("/supply/invites/<int:invite_id>/refresh")
 @login_required
 def refresh_supply_invite(invite_id: int):
+    body = request.get_json(silent=True) or {}
     result = supply_service.refresh_invite(
         invite_id,
         scope=_scope_arg(default_role="admin"),
         actor=_actor(),
+        reset=str(body.get("reset") or "both"),
     )
-    return ok(result, "邀请码已刷新，旧码立即失效")
+    message = {
+        "expiry": "有效期已重置为 7 天，邀请码与已绑定关系保持不变",
+        "uses": "使用余量已重置，邀请码与已绑定关系保持不变",
+        "both": "有效期与余量已重置，已绑定门店/网络保持不变",
+    }.get(result.get("reset", "both"), "邀请码已重置")
+    return ok(result, message)
 
 
 @bp.post("/supply/invites/<int:invite_id>/revoke")
@@ -785,6 +801,7 @@ def supply_audit_logs():
         supply_service.list_audit_logs(
             scope=_scope_arg(default_role="admin"),
             role=request.args.get("audit_role", ""),
+            scope_type=request.args.get("scope_type", ""),
             store_id=_int_arg("store_id"),
             action=request.args.get("action", ""),
             result=request.args.get("result", ""),

@@ -106,6 +106,7 @@ const loadError = ref('')
 const actionLoading = ref(false)
 
 const statusFilter = ref<'all' | SupplyRequestStatus>('all')
+const storeInitialStatus = ref<'all' | SupplyRequestStatus>('all')
 const urgencyOnly = ref(false)
 const query = ref('')
 
@@ -133,6 +134,7 @@ const EMPTY_METRICS: SupplyMetrics = {
   open_requests: 0,
   urgent_open: 0,
   shortage_open: 0,
+  pending_warnings: 0,
   today_shortage: 0,
   yesterday_shortage: 0,
   inventory_alerts: 0,
@@ -374,6 +376,13 @@ function openView(view: SupplyPortalView) {
   void router.replace({ name: 'supply', query: nextQuery })
 }
 
+function openStoreView(view: SupplyPortalView, status?: SupplyRequestStatus): void {
+  // 从本店配货进度点入时带上状态筛选；直接进店则恢复全部，避免筛选被意外继承。
+  statusFilter.value = status || 'all'
+  storeInitialStatus.value = status || 'all'
+  openView(view)
+}
+
 function onSupplierBound(result: SupplyJoinResult): void {
   const supplierId = result.supplier_id || result.collaboration?.supplier?.id || null
   if (supplierId) portal.supplierId = supplierId
@@ -487,6 +496,9 @@ function auditView(
   objectType: 'order' | 'store' | 'batch',
   payload: { object_id?: number; object_no?: string },
 ) {
+  // 指挥台总览/详情用于演示巡检，不把只读查看写入审计，避免“累计 49”随浏览漂移；
+  // 看板与详情查看仍由种子基线覆盖并在审计页展示。
+  if (role.value === 'admin') return
   void supplyApi
     .recordView(
       { object_type: objectType, ...payload },
@@ -734,7 +746,7 @@ async function resetDemo() {
   if (!canReset.value) return
   try {
     await ElMessageBox.confirm(
-      '将清空并重建企业版演示数据：3 家门店、15 条供货库存、8 条要货协同单。门店、库存、批次与状态都会恢复到演示初始态，家庭版数据不受影响。',
+      '将清空并重建企业版演示数据：全局 4 家门店（当前网络绑定 3 家）、15 条供货库存、8 条要货协同单与 49 条审计基线。门店、库存、批次、状态与审计都会恢复到演示初始态，家庭版数据不受影响。',
       '演示模式 · 重置企业版',
       { confirmButtonText: '一键重置', cancelButtonText: '取消', type: 'warning' },
     )
@@ -968,7 +980,7 @@ onUnmounted(() => {
       :dashboard="dashboard"
       :loading="loading || refreshing"
       :store-id="portal.storeId === 'all' ? null : portal.storeId"
-      @navigate="openView"
+      @navigate="openStoreView"
       @refresh="load({ silent: true })"
     />
 
@@ -1006,6 +1018,7 @@ onUnmounted(() => {
         :loading="loading || refreshing"
         :store-id="portal.storeId === 'all' ? null : portal.storeId"
         :prefill-items="pantryPrefillItems"
+        :initial-status="storeInitialStatus"
         @refresh="load({ silent: true })"
       />
     </template>
@@ -1076,6 +1089,7 @@ onUnmounted(() => {
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
+      @navigate="openView"
     />
 
     <SupplyAuditPanel

@@ -797,6 +797,7 @@ export interface AssistantMessage {
     retrieval?: Array<{ slug: string; score: number }>
     context_used?: boolean
     context_recipe?: Record<string, unknown>
+    local_fallback?: boolean
     retrieval_query?: string
     recipe_title?: string
     recipe_source?: string
@@ -1352,6 +1353,8 @@ export interface SupplyUnboundAccount {
   display_name: string
   real_name?: string
   phone?: string
+  phone_tail?: string
+  source?: string
   created_at: string
 }
 
@@ -1474,6 +1477,7 @@ export interface SupplyMetrics {
   open_requests: number
   urgent_open: number
   shortage_open: number
+  pending_warnings: number
   today_shortage: number
   yesterday_shortage: number
   inventory_alerts: number
@@ -1579,7 +1583,14 @@ export interface SupplyDashboard {
   scope: SupplyScope
   collaboration: SupplyCollaborationPayload
   invites: SupplyInvite[]
-  audit_summary: { total: number; today: number }
+  audit_summary: {
+    total: number
+    today: number
+    operations_today: number
+    logins_today: number
+    binding_operations: number
+    revoked_invites: number
+  }
   inventory: SupplyInventory[]
   requests: SupplyRequest[]
   metrics: SupplyMetrics
@@ -1691,7 +1702,17 @@ export interface SupplyAuditLog {
   result: 'success' | 'failed' | string
   detail: string
   ip: string
+  user_agent?: string
   created_at: string | null
+}
+
+export interface SupplyAuditSummary {
+  total: number
+  today: number
+  operations_today: number
+  logins_today: number
+  binding_operations: number
+  revoked_invites: number
 }
 
 export interface SupplyAuditList {
@@ -1702,10 +1723,12 @@ export interface SupplyAuditList {
   pages: number
   action_counts: Record<string, number>
   actions: Record<string, string>
+  summary: SupplyAuditSummary
 }
 
 export interface SupplyAuditQuery {
   audit_role?: string
+  scope_type?: '' | 'global' | 'store' | 'supplier'
   store_id?: number | 'all' | null
   action?: string
   result?: string

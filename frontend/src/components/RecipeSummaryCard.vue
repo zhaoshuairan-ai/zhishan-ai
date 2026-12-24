@@ -5,6 +5,10 @@ import type { RecipeSummary, RecipeVersionKey, RecipeVersions } from '@/api/type
 const props = defineProps<{
   summary: RecipeSummary
   versions?: RecipeVersions | null
+  ingredients?: string[]
+  note?: string
+  showSafety?: boolean
+  localOnly?: boolean
   saved?: boolean
   saving?: boolean
   favorite?: boolean
@@ -37,7 +41,7 @@ watch(
         <h3>{{ summary.title }}</h3>
       </div>
       <div class="recipe-top-actions">
-        <span class="recipe-ready">可以开做</span>
+        <span class="recipe-ready">{{ note ? '按清单备料' : '可以开做' }}</span>
         <button
           type="button"
           class="recipe-favorite"
@@ -55,14 +59,18 @@ watch(
       <span>难度 · {{ summary.difficulty }}</span>
     </div>
 
+    <div v-if="note" class="recipe-replacement-note">{{ note }}</div>
+
     <div class="recipe-block">
-      <span class="recipe-label">主要食材</span>
+      <span class="recipe-label">{{ ingredients?.length ? '食材清单（按本菜谱）' : '主要食材' }}</span>
       <div class="recipe-ingredients">
-        <span v-for="item in summary.main_ingredients" :key="item">{{ item }}</span>
+        <span v-for="item in ingredients?.length ? ingredients : summary.main_ingredients" :key="item">
+          {{ item }}
+        </span>
       </div>
     </div>
 
-    <div v-if="summary.safety" class="recipe-safety">
+    <div v-if="showSafety !== false && summary.safety" class="recipe-safety">
       <span>⚠️</span>
       <p>{{ summary.safety }}</p>
     </div>
@@ -90,23 +98,30 @@ watch(
           <span>{{ index + 1 }}</span>
           <p>{{ step.replace(/^\d+[.、]\s*/, '') }}</p>
         </div>
-        <p v-if="currentVersion.steps.length > 3" class="version-more">
-          还有 {{ currentVersion.steps.length - 3 }} 步，点「查看详细步骤」继续
-        </p>
+        <button
+          v-if="currentVersion.steps.length > 3"
+          type="button"
+          class="version-more"
+          @click="emit('view', activeVersion)"
+        >
+          展开全部 {{ currentVersion.steps.length }} 步 →
+        </button>
       </div>
     </div>
 
     <footer class="recipe-card-footer">
       <el-button type="primary" round @click="emit('view', activeVersion)">查看详细步骤</el-button>
       <el-button
+        v-if="!localOnly"
         plain
-        type="success"
+        class="recipe-save-btn"
         :loading="saving"
         @click="emit('save', activeVersion)"
       >
         {{ saved ? '更新食谱版本' : '📅 加入食谱规划' }}
       </el-button>
-      <el-tag v-if="saved" size="small" type="success" effect="plain">已加入</el-tag>
+      <el-tag v-if="localOnly" size="small" type="info" effect="plain">本地应急做法</el-tag>
+      <el-tag v-else-if="saved" size="small" type="success" effect="plain">已加入</el-tag>
     </footer>
   </article>
 </template>
@@ -209,6 +224,17 @@ watch(
   background: #f4f8f6;
   border-radius: 999px;
   padding: 3px 9px;
+}
+
+.recipe-replacement-note {
+  margin: 0 18px 12px;
+  padding: 9px 11px;
+  border: 1px solid #d7e7dd;
+  border-radius: 10px;
+  color: #416b58;
+  background: #f2faf5;
+  font-size: 12px;
+  line-height: 1.65;
 }
 
 .recipe-block {
@@ -325,9 +351,23 @@ watch(
 }
 
 .version-more {
-  margin: 3px 0 0;
-  color: #98aaa1;
-  font-size: 10.5px;
+  margin: 5px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #4f816c;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.version-more:hover {
+  color: #1f7a5f;
+  text-decoration: underline;
+}
+
+.recipe-save-btn {
+  color: #3a6e57;
 }
 
 .recipe-card-footer {

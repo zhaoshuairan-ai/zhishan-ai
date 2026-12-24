@@ -35,6 +35,8 @@ const props = defineProps<{
   loading: boolean
   storeId?: number | null
   prefillItems?: string[]
+  /** 从本店配货进度点入时预设状态筛选（如 pending / allocating）。 */
+  initialStatus?: 'all' | SupplyRequestStatus
 }>()
 
 const emit = defineEmits<{
@@ -43,7 +45,13 @@ const emit = defineEmits<{
 
 // 门店账号的门店由登录 Token 固定，组件内不再读取本地缓存或提供切换。
 const currentStoreId = ref<number>(props.storeId || 0)
-const statusFilter = ref<'all' | SupplyRequestStatus>('all')
+const statusFilter = ref<'all' | SupplyRequestStatus>(props.initialStatus || 'all')
+watch(
+  () => props.initialStatus,
+  (status) => {
+    if (status) statusFilter.value = status
+  },
+)
 const query = ref('')
 const submitting = ref(false)
 const withdrawingId = ref<number | null>(null)

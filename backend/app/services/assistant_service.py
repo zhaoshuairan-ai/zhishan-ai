@@ -1270,7 +1270,17 @@ def _servings_from_question(question: str) -> int:
     return CHINESE_SERVINGS.get(raw, int(raw) if raw.isdigit() else 2)
 
 
+def _safe_kitchen_error(raw: str | None) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if re.search(r"ConnectionError|Timeout|HTTP \d|ECONN|Network|Traceback|RuntimeError|余额|balance", text, re.I):
+        return "食材管家暂时无法完成推荐，请稍后重试；当前对话和库存不会丢失。"
+    return text[:160]
+
+
 def _pantry_answer(question: str, user_id: int, session_id: int | None, plan: dict | None, error: str | None = None) -> dict:
+    error = _safe_kitchen_error(error) or None
     session = _resolve_session(user_id, session_id, question)
     db.session.add(ChatMessage(session_id=session.id, role="user", content=question, mode="user"))
     dishes = []
@@ -1723,6 +1733,22 @@ def _save_profile_answer(
     }
 
 
+def _kitchen_plan_titles(context: dict | None) -> list[str]:
+    if not isinstance(context, dict):
+        return []
+    kitchen = context.get("kitchen_context")
+    if not isinstance(kitchen, dict):
+        return []
+    plan = kitchen.get("plan")
+    if not isinstance(plan, dict):
+        return []
+    titles: list[str] = []
+    for meal in plan.get("meals") or []:
+        if isinstance(meal, dict) and meal.get("name"):
+            titles.append(str(meal["name"]))
+    return titles
+
+
 def _kitchen_context_parts(context: dict | None) -> tuple[dict | None, str]:
     """从 3D 厨房传入的 context 中提取天气，兼容普通菜谱上下文。"""
     if not isinstance(context, dict):
@@ -1782,7 +1808,16 @@ def ask(
         context_answer = _context_recipe_answer(question, context, history_text)
         if context_answer:
             return _save_context_answer(question, user_id, session_id, context_answer, context)
-    cooking = cooking_service.maybe_answer(question, history_text)
+    plan_titles = _kitchen_plan_titles(context)
+    cooking_titles = plan_titles or [
+        str(item.get("recipe_title") or "") for item in history if item.get("recipe_title")
+    ]
+    cooking = cooking_service.maybe_answer(
+        question,
+        history_text,
+        cooking_titles,
+        profile_data,
+    )
     if cooking:
         if cooking.get("mode") == "recipe_options":
             return _recipe_options_answer(question, user_id, session_id, cooking)

@@ -185,7 +185,7 @@ const overflowText = computed(() => {
   if (!props.cabinetOpen) {
     // 选中食材或悬停柜体时标签已经自动展开，不再重复显示“查看全部”入口。
     if (showItemLabels.value) return ''
-    return total > previewItemIds.value.size ? `查看全部 ${total} 项 · 打开柜门` : ''
+    return total > previewItemIds.value.size ? `查看全部${total}项` : ''
   }
   if (overflowSummary.value) return `${overflowSummary.value} · 收起`
   return '收起全部标签'

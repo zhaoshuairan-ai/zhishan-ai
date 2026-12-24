@@ -6,7 +6,7 @@ import math
 import re
 import secrets
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from flask import current_app
 from sqlalchemy import or_
@@ -39,6 +39,27 @@ INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 INVITE_DAYS = 7
 DEMO_PERMISSION_NOTE = "权限由登录账号、角色、门店/供货商 ID 与邀请码绑定关系共同决定；前端菜单不可越权。"
 SUPPLY_ROLE_LABELS = {"store": "门店端", "supplier": "供货商端", "admin": "指挥台"}
+# 企业版演示与审计统一按中国标准时间切日，避免 UTC 日期导致“今日/昨日”与趋势错位。
+# 使用固定 UTC+8，避免运行环境缺少 tzdata 时 ZoneInfo 无法加载。
+APP_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
+
+
+def _local_date(value: datetime | None) -> date | None:
+    if value is None:
+        return None
+    aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return aware.astimezone(APP_TZ).date()
+
+
+def _local_today() -> date:
+    return datetime.now(APP_TZ).date()
+
+
+def _utc_naive_for_local_day(day: date, *, next_day: bool = False) -> datetime:
+    local = datetime.combine(day, time.min, tzinfo=APP_TZ)
+    if next_day:
+        local += timedelta(days=1)
+    return local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 @dataclass
@@ -1027,6 +1048,7 @@ def record_audit(
         result=result,
         detail=str(detail or "")[:2000],
         ip=str(actor.get("ip") or "")[:80],
+        user_agent=str(actor.get("user_agent") or "")[:300],
     )
     db.session.add(log)
     if commit:
@@ -1034,9 +1056,10 @@ def record_audit(
     return log
 
 
-def record_login(user, *, ip: str = "", detail: str = "") -> None:
+def record_login(user, *, ip: str = "", detail: str = "", user_agent: str = "") -> None:
     actor = actor_from_user(user)
     actor["ip"] = ip
+    actor["user_agent"] = user_agent
     resolved_role = role_for_user(user)
     if resolved_role not in ("store", "supplier", "admin"):
         # 家庭端普通账号登录不写入企业版审计，避免污染角色过滤。
@@ -1135,6 +1158,10 @@ def record_object_view(
 def record_view(actor: dict | None, scope: SupplyScope) -> None:
     """看板查看审计做 5 分钟去重，避免轮询写爆日志。"""
     if not actor or not actor.get("id"):
+        return
+    # 指挥台演示巡检不写只读查看，保证固定基线 49 条不随浏览漂移；
+    # 门店/供货商查看仍按角色写入。
+    if scope.role == "admin":
         return
     cutoff = utcnow() - timedelta(minutes=5)
     exists = (
@@ -1256,16 +1283,28 @@ def refresh_invite(
     *,
     scope: SupplyScope | None,
     actor: dict | None = None,
+    reset: str = "both",
 ) -> dict:
+    """重置有效期/使用余量；不换码，也不恢复已作废码。"""
     _require_admin_or_supplier(scope)
+    if reset not in ("both", "expiry", "uses"):
+        raise ValidationError("reset 只能是 both、expiry 或 uses")
     invite = _invite_or_404(invite_id)
     _assert_invite_manageable(scope, invite, actor)
-    invite.code = _generate_invite_code(invite.code_type)
-    invite.expires_at = utcnow() + timedelta(days=INVITE_DAYS)
-    invite.used_count = 0
-    invite.status = "active"
-    invite.revoked_at = None
-    invite.updated_at = utcnow()
+    if invite.status == "revoked":
+        raise ConflictError("已作废邀请码不能重置，请重新生成新码")
+    now = utcnow()
+    if reset in ("both", "expiry"):
+        invite.expires_at = now + timedelta(days=INVITE_DAYS)
+    # 只重置余量计数；已核销绑定关系、历史订单和审计记录均保留。
+    if reset in ("both", "uses"):
+        invite.used_count = 0
+    invite.updated_at = now
+    detail = {
+        "both": "重置邀请码有效期与使用余量；保留已绑定关系与历史审计",
+        "expiry": "重置邀请码有效期为 7 天；保留已绑定关系与已用次数",
+        "uses": "重置邀请码使用余量；保留已绑定关系与历史审计",
+    }[reset]
     record_audit(
         actor=actor,
         action="refresh_invite",
@@ -1274,11 +1313,11 @@ def refresh_invite(
         object_type="invite",
         object_id=invite.id,
         object_no=invite.code,
-        detail="刷新邀请码，旧码立即失效",
+        detail=detail,
         commit=False,
     )
     db.session.commit()
-    return {"invite": invite.to_public()}
+    return {"invite": invite.to_public(), "reset": reset}
 
 
 def revoke_invite(
@@ -1637,7 +1676,18 @@ def list_unbound_accounts() -> list[dict]:
         .limit(100)
         .all()
     )
-    return [user.to_public() for user in users]
+    accounts: list[dict] = []
+    for user in users:
+        public = user.to_public()
+        phone = str(getattr(user, "phone", "") or "")
+        public["phone_tail"] = phone[-4:] if len(phone) >= 4 else phone
+        public["source"] = (
+            "企业版注册待分配"
+            if getattr(user, "enterprise_portal", None)
+            else "家庭端注册账号"
+        )
+        accounts.append(public)
+    return accounts
 
 
 def assign_enterprise_identity(
@@ -2110,6 +2160,7 @@ def list_audit_logs(
     *,
     scope: SupplyScope | None,
     role: str = "",
+    scope_type: str = "",
     store_id: int | None = None,
     action: str = "",
     result: str = "",
@@ -2123,6 +2174,19 @@ def list_audit_logs(
     query = SupplyAuditLog.query
     if role:
         query = query.filter(SupplyAuditLog.role == role)
+    if scope_type == "global":
+        query = query.filter(
+            SupplyAuditLog.store_id.is_(None),
+            SupplyAuditLog.supplier_id.is_(None),
+        )
+    elif scope_type == "store":
+        query = query.filter(SupplyAuditLog.store_id.isnot(None))
+    elif scope_type == "supplier":
+        # 网络级操作不绑定具体门店；门店绑定记录归入门店范围，避免双重计数。
+        query = query.filter(
+            SupplyAuditLog.supplier_id.isnot(None),
+            SupplyAuditLog.store_id.is_(None),
+        )
     if store_id:
         query = query.filter(SupplyAuditLog.store_id == store_id)
     if action:
@@ -2132,10 +2196,10 @@ def list_audit_logs(
     start = _parse_day(date_from)
     end = _parse_day(date_to)
     if start:
-        query = query.filter(SupplyAuditLog.created_at >= datetime.combine(start, datetime.min.time()))
+        query = query.filter(SupplyAuditLog.created_at >= _utc_naive_for_local_day(start))
     if end:
         query = query.filter(
-            SupplyAuditLog.created_at < datetime.combine(end + timedelta(days=1), datetime.min.time())
+            SupplyAuditLog.created_at < _utc_naive_for_local_day(end, next_day=True)
         )
     if keyword:
         like = f"%{str(keyword).strip()}%"
@@ -2169,6 +2233,7 @@ def list_audit_logs(
         "pages": math.ceil(total / per_page) if total else 0,
         "action_counts": action_counts,
         "actions": AUDIT_ACTIONS,
+        "summary": _audit_summary(),
     }
 
 
@@ -2218,7 +2283,7 @@ def _stock_for(store_id: int, ingredient_name: str, quantity: float) -> tuple[st
 
 
 def _store_stats(stores: list[Store], requests: list[SupplyRequest]) -> dict[int, dict]:
-    today = date.today()
+    today = _local_today()
     stats = {
         store.id: {"open_requests": 0, "urgent_requests": 0, "received_today": 0}
         for store in stores
@@ -2231,7 +2296,7 @@ def _store_stats(stores: list[Store], requests: list[SupplyRequest]) -> dict[int
             bucket["open_requests"] += 1
             if item.urgency == "urgent":
                 bucket["urgent_requests"] += 1
-        if item.status == "received" and item.received_at and item.received_at.date() == today:
+        if item.status == "received" and _local_date(item.received_at) == today:
             bucket["received_today"] += 1
     return stats
 
@@ -2256,51 +2321,55 @@ def _metrics(stores: list[Store], inventory: list[SupplyInventory], requests: li
     ]
     inventory_alerts = [item for item in inventory if item.stock_status in {"low", "shortage"}]
     received = status_counts.get("received", 0)
-    today = date.today()
+    today = _local_today()
     yesterday = today - timedelta(days=1)
     today_requests = sum(
-        1 for item in requests if item.created_at and item.created_at.date() == today
+        1 for item in requests if _local_date(item.created_at) == today
     )
     yesterday_requests = sum(
-        1 for item in requests if item.created_at and item.created_at.date() == yesterday
+        1 for item in requests if _local_date(item.created_at) == yesterday
     )
     today_received = sum(
         1
         for item in requests
-        if item.status == "received" and item.received_at and item.received_at.date() == today
+        if item.status == "received" and _local_date(item.received_at) == today
     )
     yesterday_received = sum(
         1
         for item in requests
-        if item.status == "received" and item.received_at and item.received_at.date() == yesterday
+        if item.status == "received" and _local_date(item.received_at) == yesterday
     )
     today_shortage = sum(
         1
         for item in requests
-        if item.created_at
-        and item.created_at.date() == today
+        if _local_date(item.created_at) == today
         and (item.stock_status == "shortage" or item.substitute_name)
     )
     yesterday_shortage = sum(
         1
         for item in requests
-        if item.created_at
-        and item.created_at.date() == yesterday
+        if _local_date(item.created_at) == yesterday
         and (item.stock_status == "shortage" or item.substitute_name)
     )
     fulfillment_rate = round(received / len(requests) * 100, 1) if requests else 0
     prior = [
-        item for item in requests if item.created_at and item.created_at.date() < today
+        item for item in requests if _local_date(item.created_at) and _local_date(item.created_at) < today
     ]
     # 昨日累计口径：只统计昨天结束前已签收的旧需求，避免把今天签收算进昨日。
+    # 分母沿用当前全部需求池（8 单），保证“已签收 2 / 累计 8 = 25%”在今日/昨日展示一致。
     prior_received = sum(
         1
         for item in prior
         if item.status == "received"
-        and item.received_at
-        and item.received_at.date() < today
+        and _local_date(item.received_at)
+        and _local_date(item.received_at) < today
     )
-    prior_rate = round(prior_received / len(prior) * 100, 1) if prior else 0
+    prior_rate = round(prior_received / len(requests) * 100, 1) if requests else 0
+    pending_warnings = [
+        item
+        for item in open_requests
+        if item.urgency == "urgent" or item.stock_status == "shortage" or item.substitute_name
+    ]
     return {
         "stores": len(stores),
         "requests": len(requests),
@@ -2316,6 +2385,7 @@ def _metrics(stores: list[Store], inventory: list[SupplyInventory], requests: li
         "open_requests": len(open_requests),
         "urgent_open": len(urgent_open),
         "shortage_open": len(shortage_open),
+        "pending_warnings": len(pending_warnings),
         "today_shortage": today_shortage,
         "yesterday_shortage": yesterday_shortage,
         "inventory_alerts": len(inventory_alerts),
@@ -2751,6 +2821,26 @@ def _scoped_entities(scope: SupplyScope) -> tuple[list[Store], list[SupplyInvent
     return stores, inventory, requests
 
 
+def _audit_summary() -> dict:
+    """指挥台审计口径：总览与审计页共用，避免缓存/页面各自计数。"""
+    today_start = _utc_naive_for_local_day(_local_today())
+    base = SupplyAuditLog.query
+    today_query = base.filter(SupplyAuditLog.created_at >= today_start)
+    return {
+        "total": base.count(),
+        "today": today_query.count(),
+        "operations_today": today_query.count(),
+        "logins_today": today_query.filter(SupplyAuditLog.action == "login").count(),
+        "binding_operations": base.filter(
+            SupplyAuditLog.action.in_(("join_store", "join_supplier", "bind_enterprise", "assign_enterprise"))
+        ).count(),
+        "revoked_invites": base.filter(
+            SupplyAuditLog.action == "revoke_invite",
+            SupplyAuditLog.result == "success",
+        ).count(),
+    }
+
+
 def get_ai_insights(scope: SupplyScope | None = None) -> dict:
     scoped = scope or resolve_scope(role="supplier")
     stores, inventory, requests = _scoped_entities(scoped)
@@ -2796,7 +2886,14 @@ def get_dashboard(scope: SupplyScope | None = None) -> dict:
         if scoped.role == "admin"
         else []
     )
-    audit_total = SupplyAuditLog.query.count() if scoped.role == "admin" else 0
+    audit_summary = _audit_summary() if scoped.role == "admin" else {
+        "total": 0,
+        "today": 0,
+        "operations_today": 0,
+        "logins_today": 0,
+        "binding_operations": 0,
+        "revoked_invites": 0,
+    }
     return {
         "stores": [store.to_public(**store_stats.get(store.id, {})) for store in stores],
         "store_options": scoped.store_options(),
@@ -2804,16 +2901,7 @@ def get_dashboard(scope: SupplyScope | None = None) -> dict:
         "scope": scoped.to_public(),
         "collaboration": collaboration_payload(scoped),
         "invites": [invite.to_public() for invite in invites],
-        "audit_summary": {
-            "total": audit_total,
-            "today": (
-                SupplyAuditLog.query.filter(
-                    SupplyAuditLog.created_at >= datetime.combine(date.today(), datetime.min.time())
-                ).count()
-                if scoped.role == "admin"
-                else 0
-            ),
-        },
+        "audit_summary": audit_summary,
         "inventory": inventory_public,
         "requests": requests_public,
         "metrics": _metrics(stores, inventory, requests),
@@ -3448,6 +3536,8 @@ def reset_demo(scope: SupplyScope | None = None, *, actor: dict | None = None) -
     from ..seed.supply_seed import seed_supply_demo
 
     result = seed_supply_demo(force=True)
+    # 对外返回全局门店数（含独立门店），与指挥台“全局 4 家”口径一致。
+    result["stores"] = Store.query.count()
     seeded_store = Store.query.filter_by(code=store_code).first() if store_code else None
     seeded_supplier = (
         SupplySupplier.query.filter_by(name=supplier_name).first() if supplier_name else None

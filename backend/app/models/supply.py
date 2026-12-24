@@ -314,6 +314,7 @@ class SupplyAuditLog(db.Model):
     result: Mapped[str] = mapped_column(String(20), nullable=False, default="success", index=True)
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
     ip: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    user_agent: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
 
     def to_public(self) -> dict:
@@ -335,6 +336,7 @@ class SupplyAuditLog(db.Model):
             "result": self.result,
             "detail": self.detail,
             "ip": self.ip,
+            "user_agent": self.user_agent or "",
             "created_at": _iso(self.created_at),
         }
 

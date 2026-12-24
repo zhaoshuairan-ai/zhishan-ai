@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import type { SupplyDashboard, SupplyInvite, SupplyMetrics, SupplyRequest } from '@/api/types'
 import type { SupplyPortalView } from '@/stores/supplyPortal'
+import { isOpenSupplyRequest } from '@/utils/supply'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -31,6 +32,7 @@ const EMPTY: SupplyMetrics = {
   open_requests: 0,
   urgent_open: 0,
   shortage_open: 0,
+  pending_warnings: 0,
   today_shortage: 0,
   yesterday_shortage: 0,
   inventory_alerts: 0,
@@ -69,19 +71,81 @@ const statusRows = computed(() => {
   const map = new Map(metrics.value.status_distribution.map((row) => [row.key, row.count]))
   return [
     { key: 'pending', label: '待接单', count: map.get('pending') ?? metrics.value.pending, tone: 'amber' },
-    { key: 'accepted', label: '已接单', count: map.get('accepted') ?? metrics.value.accepted, tone: 'teal' },
+    { key: 'accepted', label: '已接单', count: map.get('accepted') ?? metrics.value.accepted, tone: 'blue' },
     {
       key: 'allocating',
       label: '配货中',
       count: map.get('allocating') ?? metrics.value.allocating,
-      tone: 'blue',
+      tone: 'cyan',
     },
-    { key: 'shipped', label: '已发货', count: map.get('shipped') ?? metrics.value.shipped, tone: 'indigo' },
+    { key: 'shipped', label: '已发货', count: map.get('shipped') ?? metrics.value.shipped, tone: 'purple' },
     { key: 'received', label: '已签收', count: map.get('received') ?? metrics.value.received, tone: 'green' },
   ]
 })
 
 const statusMax = computed(() => Math.max(1, ...statusRows.value.map((row) => row.count)))
+const networkStoreCount = computed(() => stores.value.filter((store) => store.supplier_id).length)
+const globalStoreCount = computed(() => metrics.value.stores || stores.value.length)
+const pendingWarnings = computed(() => {
+  const value = Number(metrics.value.pending_warnings || 0)
+  if (value) return value
+  const ids = new Set<number>()
+  for (const item of requests.value) {
+    if (item.status === 'received') continue
+    if (item.urgency === 'urgent' || item.stock_status === 'shortage' || item.substitute_name) ids.add(item.id)
+  }
+  return ids.size
+})
+const auditTotal = computed(() => props.dashboard?.audit_summary?.total ?? 0)
+const auditToday = computed(() => props.dashboard?.audit_summary?.today ?? 0)
+
+function isOverdue(item: SupplyRequest): boolean {
+  if (!item.expected_at || item.status === 'received') return false
+  return new Date(item.expected_at).getTime() < Date.now()
+}
+
+function trendUnit(row: { key: string }): string {
+  return row.key === 'fulfillment' ? '%' : row.key === 'shortage' ? '项' : '单'
+}
+
+function trendComparison(row: { key: string; trend: { current: number; previous: number } }): string {
+  const unit = trendUnit(row)
+  if (row.key === 'shortage') {
+    return `今日新增缺口 ${metrics.value.today_shortage} 项；当前待处理预警 ${pendingWarnings.value} 条（含跨日未处理）`
+  }
+  if (row.key === 'fulfillment') {
+    return `已签收 ${metrics.value.received} / 累计 ${metrics.value.requests} 单`
+  }
+  return `今日 ${row.trend.current}${unit} / 昨日 ${row.trend.previous}${unit}`
+}
+
+function trendPill(row: { key: string; trend: { display: string; label: string; current: number; previous: number } }): string {
+  if (row.key === 'shortage') return `${pendingWarnings.value} 条待处理`
+  if (row.key === 'fulfillment') {
+    return `今日 ${row.trend.current}% / 昨日 ${row.trend.previous}%`
+  }
+  return `${row.trend.display} ${row.trend.label}`
+}
+
+function trendPillClass(row: { key: string; trend: { display: string } }): string {
+  if (row.key === 'shortage') return 'flat'
+  return trendClass(row.trend.display)
+}
+
+function openHandleRequest(item: SupplyRequest): void {
+  emit('open-request', item.id)
+  ElMessage.info('已打开需求详情；指挥台可查看流转记录，接单/改期等操作请在对应门店或供货商端完成。')
+}
+
+function promptRenegotiate(item: SupplyRequest): void {
+  emit('open-request', item.id)
+  ElMessage.info(`已打开「${item.request_no}」详情，请在门店端重新约定到货时间。`)
+}
+
+function promptUrgent(item: SupplyRequest): void {
+  emit('open-request', item.id)
+  ElMessage.info(`已打开「${item.request_no}」详情；加急标记需由所属门店在门店端提交。`)
+}
 
 const urgentRequests = computed(() =>
   [...requests.value]
@@ -101,16 +165,33 @@ function unitSummary(list: SupplyRequest[]): string {
     .join(' / ')
 }
 
+function localDateKey(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+const todayKey = computed(() => localDateKey(new Date().toISOString()))
+
 const storeDemand = computed(() => {
   const rows = stores.value.map((store) => {
     const list = requests.value.filter((item) => item.store_id === store.id)
-    const openList = list.filter((item) => item.status !== 'received')
+    // 与门店端共用同一个“未完成”口径，避免指挥台漏算 accepted 或把其他状态算进来。
+    const openList = list.filter(isOpenSupplyRequest)
+    const historicalOpen = openList.filter((item) => {
+      const created = localDateKey(item.created_at)
+      return Boolean(created && todayKey.value && created < todayKey.value)
+    }).length
     return {
       id: store.id,
       name: store.name,
       code: store.code,
+      independent: !store.supplier_id,
       count: list.length,
       open: openList.length,
+      historicalOpen,
       received: list.length - openList.length,
       units: unitSummary(list) || '暂无要货',
       urgent: openList.filter((item) => item.urgency === 'urgent').length,
@@ -131,6 +212,7 @@ const storeTotals = computed(() => {
   return {
     count: storeDemand.value.reduce((sum, store) => sum + store.count, 0),
     open: storeDemand.value.reduce((sum, store) => sum + store.open, 0),
+    historicalOpen: storeDemand.value.reduce((sum, store) => sum + store.historicalOpen, 0),
     received: storeDemand.value.reduce((sum, store) => sum + store.received, 0),
     units: [...allUnits.entries()]
       .map(([unit, quantity]) => `${Number(quantity.toFixed(1))}${unit}`)
@@ -157,6 +239,9 @@ function pickInvite(type: 'store' | 'supplier'): SupplyInvite | null {
 
 const activeStoreInvite = computed(() => pickInvite('store'))
 const activeSupplierInvite = computed(() => pickInvite('supplier'))
+const exampleStore = computed(
+  () => stores.value.find((store) => store.supplier_id) || stores.value[0] || null,
+)
 
 function inviteUsage(invite: SupplyInvite): string {
   return invite.single_use ? '一次性' : '多次使用'
@@ -184,9 +269,9 @@ async function refreshInvite(invite: SupplyInvite | null): Promise<void> {
   if (!invite || inviteBusy.value) return
   try {
     await ElMessageBox.confirm(
-      `刷新后旧码 ${invite.code} 立即失效，并重新计算有效期与使用次数。`,
-      '刷新邀请码',
-      { confirmButtonText: '刷新', cancelButtonText: '取消', type: 'warning' },
+      `将 ${invite.code} 的有效期重置为 7 天、使用余量重置为 ${invite.max_uses} 次；邀请码本身不更换，已绑定门店/网络不受影响。`,
+      '重置有效期与余量',
+      { confirmButtonText: '确认重置', cancelButtonText: '取消', type: 'warning' },
     )
   } catch {
     return
@@ -227,9 +312,9 @@ async function revokeInvite(invite: SupplyInvite | null): Promise<void> {
 }
 
 const trendRows = computed(() => [
-  { key: 'requests', label: '今日需求', value: metrics.value.today_requests, suffix: '单', trend: metrics.value.trends.requests, icon: 'Document' },
-  { key: 'shortage', label: '今日缺口', value: metrics.value.today_shortage, suffix: '项', trend: metrics.value.trends.shortage, icon: 'Warning' },
-  { key: 'fulfillment', label: '履约完成率', value: fulfillment.value, suffix: '%', trend: metrics.value.trends.fulfillment, icon: 'CircleCheck' },
+  { key: 'requests', label: '今日新增要货', value: metrics.value.today_requests, suffix: '单', trend: metrics.value.trends.requests, icon: 'Document' },
+  { key: 'shortage', label: '今日新增缺口', value: metrics.value.today_shortage, suffix: '项', trend: metrics.value.trends.shortage, icon: 'Warning' },
+  { key: 'fulfillment', label: '今日履约完成率', value: fulfillment.value, suffix: '%', trend: metrics.value.trends.fulfillment, icon: 'CircleCheck' },
   { key: 'received', label: '今日签收', value: metrics.value.today_received, suffix: '单', trend: metrics.value.trends.received, icon: 'Finished' },
 ])
 
@@ -245,7 +330,13 @@ const weekTrend = computed(() => {
     date.setDate(today.getDate() - offset)
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
     const label = `${date.getMonth() + 1}/${date.getDate()}`
-    const dayRequests = requests.value.filter((item) => item.created_at?.slice(0, 10) === key)
+    const dayRequests = requests.value.filter((item) => {
+      if (!item.created_at) return false
+      const created = new Date(item.created_at)
+      if (Number.isNaN(created.getTime())) return false
+      const localKey = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}-${String(created.getDate()).padStart(2, '0')}`
+      return localKey === key
+    })
     days.push({
       label,
       date: key,
@@ -297,28 +388,30 @@ function openRequest(item: SupplyRequest): void {
   <section id="supply-command-overview" class="command-overview">
     <header class="command-hero">
       <div class="hero-copy">
-        <span class="hero-kicker">COMMAND CENTER · 国赛协同指挥台</span>
+        <span class="hero-kicker">COMMAND CENTER · 企业版</span>
         <h2>全局供应链协同指挥台</h2>
         <p>
-          统一管理门店与供货网络绑定、双邀请码、履约状态与审计追踪；所有角色按账号、网络与门店 ID 隔离。
+          统一管理绑定、双邀请码、履约与审计；账号、角色、门店 ID、供货网络 ID 四重隔离。
         </p>
         <div class="hero-meta">
           <span><i class="hero-dot" /> {{ businessDate }} · {{ weather }}</span>
-          <span>{{ metrics.stores }} 家绑定门店</span>
+          <span>{{ globalStoreCount }} 家全局门店 · 当前网络已绑 {{ networkStoreCount }} 家</span>
           <span>{{ networks.length }} 个供货网络</span>
-          <span>履约 {{ fulfillment }}% · 已签收 {{ metrics.received }}/{{ metrics.requests }} 单</span>
+          <span>已签收 {{ metrics.received }}/{{ metrics.requests }} 单 = {{ fulfillment }}%</span>
         </div>
       </div>
       <div class="hero-actions">
         <button type="button" class="hero-btn primary" @click="emit('navigate', 'command-invites')">
           <el-icon><Ticket /></el-icon>双邀请码管理
+          <em>{{ invites.filter((item) => item.is_valid).length }} 有效</em>
         </button>
         <button type="button" class="hero-btn" @click="emit('navigate', 'command-network')">
           <el-icon><Connection /></el-icon>供货网络绑定
+          <em>{{ networkStoreCount }} 家已绑</em>
         </button>
-        <button type="button" class="hero-btn" @click="emit('navigate', 'audit')">
+        <button type="button" class="hero-btn audit-hero-btn" @click="emit('navigate', 'audit')">
           <el-icon><Document /></el-icon>审计日志
-          <em>{{ dashboard?.audit_summary?.today ?? 0 }}</em>
+          <em>累计 {{ auditTotal }} · 今日 {{ auditToday }}</em>
         </button>
       </div>
     </header>
@@ -338,15 +431,17 @@ function openRequest(item: SupplyRequest): void {
           <div class="trend-top">
             <span class="trend-icon"><el-icon><component :is="row.icon" /></el-icon></span>
             <span class="trend-label">{{ row.label }}</span>
-            <span class="trend-pill" :class="trendClass(row.trend.display)">
-              {{ row.trend.display }} <small>{{ row.trend.label }}</small>
+            <span class="trend-pill" :class="trendPillClass(row)">
+              {{ trendPill(row) }}
             </span>
           </div>
           <strong class="trend-value">{{ row.value }}<small>{{ row.suffix }}</small></strong>
-          <p>
-            今日 {{ row.trend.current }} / 昨日 {{ row.trend.previous }}
-            <template v-if="row.key === 'shortage'"> · 加急 {{ metrics.urgent_open }} 单</template>
-            <template v-if="row.key === 'fulfillment'"> · 已签收 {{ metrics.received }} / 累计 {{ metrics.requests }} 单 = {{ fulfillment }}%</template>
+          <p :class="{ 'trend-explainer': row.key === 'shortage' }">
+            {{ trendComparison(row) }}
+            <template v-if="row.key === 'received' && metrics.today_received === 0">
+              · 昨日签收 {{ metrics.yesterday_received }} 单
+            </template>
+
           </p>
         </article>
       </section>
@@ -409,10 +504,10 @@ function openRequest(item: SupplyRequest): void {
         <article class="command-card store-card">
           <header class="card-head">
             <div>
-              <span class="card-kicker">BOUND STORES</span>
-              <h3>绑定门店需求分布</h3>
+              <span class="card-kicker">STORE DEMAND</span>
+              <h3>门店需求分布</h3>
             </div>
-            <span class="soft-chip">{{ stores.length }} 家 · {{ storeTotals.count }} 单</span>
+            <span class="soft-chip">全局 {{ globalStoreCount }} 家 · 当前网络 {{ networkStoreCount }} 家 · {{ storeTotals.count }} 单</span>
           </header>
           <div class="store-summary">
             <span><b>{{ storeTotals.count }}</b> 单需求</span>
@@ -428,25 +523,32 @@ function openRequest(item: SupplyRequest): void {
               :class="{ 'is-empty-store': row.count === 0 }"
             >
               <div class="store-demand-head">
-                <span><b>{{ row.name }}</b><small>{{ row.code }}</small></span>
+                <span>
+                  <b>{{ row.name }}</b>
+                  <small>{{ row.code }}</small>
+                  <em v-if="row.independent" class="store-independent-tag">独立/暂无要货</em>
+                </span>
                 <span class="store-demand-num">{{ row.count ? `${row.count} 单` : '暂无要货' }}</span>
               </div>
               <template v-if="row.count">
                 <span class="demand-bar"><i :style="{ width: `${Math.max(8, row.ratio * 100)}%` }" /></span>
                 <div class="store-demand-meta">
                   <span class="store-unit-text">{{ row.units }}</span>
-                  <span>未完成 {{ row.open }} 单</span>
+                  <span>
+                    未完成 {{ row.open }} 单<template v-if="row.historicalOpen">（含历史跨日 {{ row.historicalOpen }} 单）</template>
+                  </span>
                   <span v-if="row.urgent" class="urgent-text">{{ row.urgent }} 单加急</span>
                   <span v-else>无加急</span>
                 </div>
               </template>
-              <p v-else class="store-empty">该门店当前没有要货需求</p>
+              <p v-else class="store-empty">未绑定当前华北优鲜网络或暂无要货需求</p>
             </div>
             <p v-if="!storeDemand.length" class="empty-line">暂无绑定门店</p>
           </div>
           <p class="store-total">
-            {{ stores.length }} 家合计 <b>{{ storeTotals.count }}</b> 单 · 未完成 <b>{{ storeTotals.open }}</b> 单 ·
-            已签收 <b>{{ storeTotals.received }}</b> 单，与全局 {{ metrics.requests }} 单同口径。
+            {{ stores.length }} 家合计 <b>{{ storeTotals.count }}</b> 单 · 未完成 <b>{{ storeTotals.open }}</b> 单
+            <template v-if="storeTotals.historicalOpen">（含历史跨日 {{ storeTotals.historicalOpen }} 单）</template> ·
+            已签收 <b>{{ storeTotals.received }}</b> 单，与全局 {{ metrics.requests }} 单同口径；当前华北优鲜网络仅绑定 {{ networkStoreCount }} 家，独立门店单独列示。
           </p>
         </article>
 
@@ -463,6 +565,10 @@ function openRequest(item: SupplyRequest): void {
             <span class="alert-summary-shortage">缺口 {{ metrics.shortage_open }}</span>
             <span>替代建议已标注</span>
           </div>
+          <p class="alert-explain">
+            今日新增缺口 {{ metrics.today_shortage }} 项（当前待处理预警 {{ pendingWarnings }} 条，含跨日未处理；
+            加急 {{ metrics.urgent_open }} 单与缺口预警可能重叠，不重复相加）。
+          </p>
           <div class="alert-list">
             <article
               v-for="item in urgentRequests"
@@ -478,6 +584,7 @@ function openRequest(item: SupplyRequest): void {
                   <span v-if="item.urgency === 'urgent'" class="tag coral">加急</span>
                   <span v-if="item.stock_status === 'shortage' || item.substitute_name" class="tag amber">缺口</span>
                   <span v-if="item.substitute_name" class="tag mint">替代建议</span>
+                  <span v-if="isOverdue(item)" class="tag expired">已超期</span>
                   <span class="tag plain">{{ item.status_label }}</span>
                 </span>
                 <span class="alert-name">{{ item.store_name }} · {{ item.ingredient_name }}</span>
@@ -489,8 +596,24 @@ function openRequest(item: SupplyRequest): void {
                 </span>
               </div>
               <div class="alert-actions">
-                <button type="button" class="alert-action" @click="openRequest(item)">查看需求</button>
-                <button type="button" class="alert-action primary" @click="openRequest(item)">去处理</button>
+                <button type="button" class="alert-action read-only" @click="openRequest(item)">查看需求</button>
+                <button
+                  v-if="isOverdue(item)"
+                  type="button"
+                  class="alert-action"
+                  @click="promptRenegotiate(item)"
+                >
+                  重新约定时间
+                </button>
+                <button
+                  v-if="isOverdue(item)"
+                  type="button"
+                  class="alert-action"
+                  @click="promptUrgent(item)"
+                >
+                  转加急
+                </button>
+                <button type="button" class="alert-action primary" @click="openHandleRequest(item)">去处理</button>
               </div>
             </article>
             <p v-if="!urgentRequests.length" class="empty-line">当前没有加急或缺口需求，履约链路平稳。</p>
@@ -505,7 +628,7 @@ function openRequest(item: SupplyRequest): void {
               <span class="card-kicker">7-DAY TREND</span>
               <h3>近 7 日需求与签收</h3>
             </div>
-            <button type="button" class="link-btn" @click="emit('refresh')">刷新数据</button>
+            <span class="soft-chip">按本地自然日口径</span>
           </header>
           <div class="week-chart">
             <div
@@ -557,7 +680,7 @@ function openRequest(item: SupplyRequest): void {
             <article class="invite-type store">
               <div class="invite-type-head">
                 <span class="invite-icon">ST</span>
-                <span class="invite-title"><b>门店邀请码</b><small>ST-XXXX · 绑定单个门店</small></span>
+                <span class="invite-title"><b>门店邀请码</b><small>演示备注：华北优鲜供应链 · ST-XXXX</small></span>
                 <strong>{{ inviteSummary.store }}<small>个有效</small></strong>
               </div>
               <template v-if="activeStoreInvite">
@@ -569,6 +692,7 @@ function openRequest(item: SupplyRequest): void {
                   <span><em>有效期</em>{{ activeStoreInvite.remaining_time_label }}</span>
                   <span><em>使用方式</em>{{ inviteUsage(activeStoreInvite) }} · {{ activeStoreInvite.usage_label }}</span>
                   <span><em>已绑定</em>{{ inviteBound(activeStoreInvite) }}</span>
+                  <span><em>绑定目标</em>{{ exampleStore ? `${exampleStore.name} ${exampleStore.code}（示例）` : '单个门店（示例）' }}</span>
                 </div>
               </template>
               <p v-else class="invite-empty">暂无有效门店邀请码</p>
@@ -580,7 +704,7 @@ function openRequest(item: SupplyRequest): void {
                   :disabled="!activeStoreInvite || inviteBusy !== null"
                   @click="refreshInvite(activeStoreInvite)"
                 >
-                  刷新
+                  重置有效期/余量
                 </button>
                 <button
                   type="button"
@@ -618,7 +742,7 @@ function openRequest(item: SupplyRequest): void {
                   :disabled="!activeSupplierInvite || inviteBusy !== null"
                   @click="refreshInvite(activeSupplierInvite)"
                 >
-                  刷新
+                  重置有效期/余量
                 </button>
                 <button
                   type="button"
@@ -632,10 +756,10 @@ function openRequest(item: SupplyRequest): void {
             </article>
           </div>
           <p class="invite-note">
-            错误类型会被后端直接拒绝；刷新或作废后旧码立即失效，已绑定门店/网络不受影响。
+            错误类型会被后端直接拒绝；重置只恢复有效期与余量、不更换邀请码；作废后旧码立即失效，已绑定门店/网络均保留。
           </p>
           <div class="audit-strip">
-            <span><el-icon><Document /></el-icon>审计日志累计 {{ dashboard?.audit_summary?.total ?? 0 }} 条，今日 {{ dashboard?.audit_summary?.today ?? 0 }} 条</span>
+            <span><el-icon><Document /></el-icon>审计累计 {{ auditTotal }} 条 · 今日 {{ auditToday }} 条（今日登录 {{ dashboard?.audit_summary?.logins_today ?? 0 }} 条）</span>
             <button type="button" class="link-btn" @click="emit('navigate', 'audit')">查看审计 →</button>
           </div>
         </article>
@@ -854,6 +978,23 @@ function openRequest(item: SupplyRequest): void {
   display: grid;
   grid-template-columns: 1.15fr 1fr;
   gap: 14px;
+}
+
+/* 首屏优先露出门店分布与加急/缺口预警，履约与状态分布在下一行。 */
+.store-card {
+  order: 1;
+}
+
+.alert-card {
+  order: 2;
+}
+
+.fulfillment-card {
+  order: 3;
+}
+
+.status-card {
+  order: 4;
 }
 
 .command-card {
@@ -1709,6 +1850,117 @@ function openRequest(item: SupplyRequest): void {
   border: 1px solid #dceae0;
   border-radius: 16px;
   background: #fff;
+}
+
+/* 压缩绿色指挥横幅约 35%，首屏尽快露出 KPI 与门店/预警。 */
+.command-hero {
+  align-items: center;
+  gap: 16px;
+  padding: 15px 20px;
+  border-radius: 16px;
+  box-shadow: 0 10px 22px rgba(16, 74, 54, 0.18);
+}
+
+.hero-kicker {
+  margin-bottom: 4px;
+  font-size: 9px;
+  letter-spacing: 0.13em;
+}
+
+.hero-copy h2 {
+  margin-bottom: 3px;
+  font-size: clamp(22px, 1.8vw, 27px);
+}
+
+.hero-copy p {
+  max-width: 690px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.hero-meta {
+  gap: 4px 13px;
+  margin-top: 7px;
+  font-size: 9.5px;
+}
+
+.hero-actions {
+  flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hero-btn {
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+.hero-btn em {
+  padding: 1px 5px;
+  font-size: 8.5px;
+  white-space: nowrap;
+}
+
+.audit-hero-btn em {
+  max-width: 150px;
+}
+
+.trend-explainer {
+  color: #7f7256 !important;
+  line-height: 1.55;
+}
+
+.store-independent-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #7a6a4d;
+  background: #f5efe2;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 650;
+  vertical-align: 1px;
+}
+
+.tag.expired {
+  color: #a92d1f;
+  background: #ffe1dc;
+  border: 1px solid #f2b6ab;
+  font-weight: 750;
+}
+
+.alert-explain {
+  margin: 5px 0 7px;
+  color: #8a7550;
+  font-size: 9px;
+  line-height: 1.55;
+}
+
+.alert-action.read-only {
+  color: #64796d;
+  background: #f6faf7;
+}
+
+.status-dot.cyan { background: #2aa9b8; }
+.status-dot.purple { background: #8b72d9; }
+.bar-fill.cyan { background: linear-gradient(90deg, #9adce2, #2aa9b8); }
+.bar-fill.purple { background: linear-gradient(90deg, #c7b9ef, #8b72d9); }
+
+@media (max-width: 1300px) {
+  .command-hero {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .hero-actions {
+    justify-content: flex-start;
+  }
 }
 
 @media (max-width: 1100px) {

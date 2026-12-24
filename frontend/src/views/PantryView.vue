@@ -2,12 +2,11 @@
 import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { familyApi, favoriteApi, pantryApi } from '@/api'
-import { buildFreshProduct, buildStapleProduct, formatPrice, specLabel, type ProductSpec } from '@/data/shoppingCatalog'
+import { buildFreshProduct, buildStapleProduct, formatPrice, type ProductSpec } from '@/data/shoppingCatalog'
 import { ApiError } from '@/api/client'
 import type { FamilyInfo, HealthProfile, PantryItem, PantryReminder, PantryShelfEstimate, RecipeHistoryItem, RecipeIngredient, RecipeMeal, RecipePlan } from '@/api/types'
 import type { RecipeSeed } from '@/data/recipeCatalog'
 import PantrySmartImport from '@/components/PantrySmartImport.vue'
-import FavoritesView from '@/views/FavoritesView.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
 import { useWeatherStore } from '@/stores/weather'
 import OfflineShoppingMemo from '@/components/OfflineShoppingMemo.vue'
@@ -20,6 +19,8 @@ import { buildHealthTwinModel } from '@/utils/healthTwin'
 import {
   buildRecipeAskPrompt,
   buildRecipeBookPages,
+  mealCalories,
+  mealTypeLabel,
   recipeBookPageLines as buildRecipeBookPageLines,
   type RecipeBookPage,
 } from '@/utils/recipeBook'
@@ -41,13 +42,13 @@ const route = useRoute()
 const router = useRouter()
 
 type KitchenTab = 'ai' | 'inventory' | 'plan' | 'shopping' | 'favorites'
+type BookTab = 'today' | 'plan' | 'favorites' | 'library'
 
+/** 右侧抽屉只保留高频执行工具；规划与收藏统一迁入家庭菜谱书。 */
 const kitchenTabs: Array<{ key: KitchenTab; label: string; icon: string }> = [
   { key: 'ai', label: 'AI 厨师', icon: '👨‍🍳' },
   { key: 'inventory', label: '库存表', icon: '🧺' },
-  { key: 'plan', label: '食谱规划', icon: '🍲' },
   { key: 'shopping', label: '购物清单', icon: '🛒' },
-  { key: 'favorites', label: '我的收藏', icon: '⭐' },
 ]
 
 const activeTab = ref<KitchenTab>('ai')
@@ -203,7 +204,30 @@ const kitchenCabinetOpen = ref(false)
 const kitchenSelectedId = ref<number | null>(null)
 const kitchenSceneReady = ref(false)
 const kitchenSceneError = ref(false)
+/** 用户主动选择轻量 2D；默认 false，手机与桌面都优先加载 3D。 */
+const kitchenForce2D = ref(false)
 const kitchenStageRef = ref<InstanceType<typeof PantryKitchen3D> | null>(null)
+
+const kitchenModeLabel = computed(() => {
+  if (kitchenForce2D.value) return '轻量2D模式 · 可切换3D'
+  if (kitchenSceneError.value) return '轻量2D模式 · 3D加载失败'
+  return kitchenSceneReady.value ? '3D 智膳厨房' : '3D 厨房加载中'
+})
+
+const kitchenModeToggleLabel = computed(() =>
+  kitchenForce2D.value || kitchenSceneError.value ? '切换3D' : '轻量2D',
+)
+
+async function toggleKitchen3D() {
+  if (!kitchenForce2D.value && !kitchenSceneError.value) {
+    kitchenForce2D.value = true
+    return
+  }
+  kitchenForce2D.value = false
+  kitchenSceneError.value = false
+  await nextTick()
+  await kitchenStageRef.value?.retry3D?.()
+}
 const kitchenHudRef = ref<HTMLElement | null>(null)
 const kitchenHudHeight = ref(104)
 let kitchenHudObserver: ResizeObserver | null = null
@@ -231,6 +255,12 @@ const family = ref<FamilyInfo | null>(null)
 const familyLoading = ref(false)
 const inviteCode = ref('')
 const joiningFamily = ref(false)
+
+const familyDisplayName = computed(() => family.value?.family.name || '我的家庭')
+/** 手机端家庭头像取家庭名首字（如“张三的家庭”取“张”），不再使用账号用户名的“D”。 */
+const familyInitial = computed(
+  () => familyDisplayName.value.replace(/的家庭$/, '').trim().slice(0, 1) || '家',
+)
 
 function currentFamilyInviteCode() {
   return family.value?.family.invite_code || ''
@@ -980,6 +1010,12 @@ const weather = computed(() => weatherStore.current)
 
 const weatherLoading = ref(false)
 
+/** 线下商超面板只读取全局天气，不再维护第二份城市/天气。 */
+const shoppingMapWeather = computed(() => {
+  const temperature = weather.value.temperature
+  return [temperature != null ? `${temperature}℃` : '', weather.value.description || ''].filter(Boolean).join(' ')
+})
+
 /** 3D 场景的天气展示类型不接收 null；未取到温度时按缺省处理，不影响食谱生成。 */
 const kitchenWeatherProp = computed(() => ({
   ...weather.value,
@@ -1012,6 +1048,7 @@ const isFatLossMode = computed(
 )
 const planning = ref(false)
 const plan = ref<RecipePlan | null>(null)
+const planMealCount = computed(() => plan.value?.meals?.length || 0)
 const planError = ref('')
 const planWeatherAdcode = ref('')
 const planWeatherRefreshPending = ref(false)
@@ -1025,16 +1062,25 @@ const completedMeals = ref<Set<string>>(new Set())
 const completingMeal = ref('')
 const shoppingOpen = ref(false)
 const shoppingSource = ref<{ id: number; name: string } | null>(null)
+/** 从收藏带入购物清单的缺料，仅用于高亮与来源说明，不直接扣库存。 */
+const favoriteShoppingLabels = ref<string[]>([])
+/** AI 菜谱缺料高亮，仅影响购物清单展示，不扣库存、不下单。 */
+const assistantShoppingNames = ref<Set<string>>(new Set())
 const shoppingPurchasing = ref(false)
 const shoppingFreshRows = ref<Array<{ label: string; name: string; recipeAmount: string; sku: string; checked: boolean; specs: ProductSpec[]; specId: string }>>([])
 const shoppingStaples = ref<Array<{ name: string; sku: string; checked: boolean; specs: ProductSpec[]; specId: string }>>([])
 const staplesInCart = ref(false)
+/** 家中已有、本次跳过的常备调料（按归一化名称保存，取消勾选即可恢复）。 */
+const skippedStaples = ref<string[]>([])
 const shoppingCollapse = ref<string[]>([])
 const favoriteIds = ref<Map<string, number>>(new Map())
 const favoritingName = ref('')
 const expandedMealKeys = ref<Set<string>>(new Set())
 const offlineMemoOpen = ref(false)
-const offlineMemoItems = ref<Array<{ id: string; name: string; detail: string }>>([])
+const pendingOfflineMemo = ref(false)
+const offlineMemoItems = ref<
+  Array<{ id: string; name: string; detail: string; category: 'fresh' | 'grain' | 'staple' }>
+>([])
 const selectedIds = ref<number[]>([])
 const tableRef = ref<{ clearSelection: () => void } | null>(null)
 const batchDeleting = ref(false)
@@ -1047,14 +1093,15 @@ const kitchenCookIngredients = ref<string[]>([])
 const itemRecipeLoadingId = ref<number | null>(null)
 const recipeBookOpen = ref(false)
 const recipeBookPage = ref(0)
+const recipeBookTab = ref<BookTab>('today')
+const planPreview = ref<RecipePlan | null>(null)
+const planApplying = ref(false)
+const favoriteCount = ref(0)
 const recipeBookAdding = ref(false)
 const recipeBookPlanTick = ref(0)
-/** 菜谱书现在是居中的模态层，关闭时要把打开前的右侧标签与抽屉状态原样还回去。 */
-const recipeBookReturnTab = ref<KitchenTab | null>(null)
-const recipeBookReturnDrawer = ref(false)
 const restoringRecipeBookView = ref(false)
 /** 自己写入 URL 时，避免 route watcher 又把抽屉强行打开。 */
-let pendingTabQuery: KitchenTab | null = null
+let pendingTabQuery: KitchenTab | BookTab | null = null
 const shoppingExtras = ref<string[]>([])
 
 const kitchenProfile = computed(() => ({
@@ -1079,7 +1126,8 @@ const recipeBookPageSubtitle = computed(() => recipeBookCurrentPage.value?.subti
 const recipeBookPageLines = computed(() => buildRecipeBookPageLines(recipeBookCurrentPage.value))
 const recipeBookFallback = computed(() => isMobile() || kitchenSceneError.value)
 
-const KITCHEN_TAB_KEYS: KitchenTab[] = ['ai', 'inventory', 'plan', 'shopping', 'favorites']
+const KITCHEN_TAB_KEYS: KitchenTab[] = ['ai', 'inventory', 'shopping']
+const BOOK_TAB_KEYS: BookTab[] = ['today', 'plan', 'favorites', 'library']
 
 function kitchenTabFromQuery(value: unknown): KitchenTab | null {
   const raw = String(value || '')
@@ -1087,8 +1135,15 @@ function kitchenTabFromQuery(value: unknown): KitchenTab | null {
   return KITCHEN_TAB_KEYS.includes(wanted as KitchenTab) ? (wanted as KitchenTab) : null
 }
 
+function bookTabFromQuery(value: unknown): BookTab | null {
+  const raw = String(value || '')
+  const wanted = raw === 'assistant' ? 'ai' : raw
+  if (wanted === 'book' || wanted === 'recipe-book') return 'today'
+  return BOOK_TAB_KEYS.includes(wanted as BookTab) ? (wanted as BookTab) : null
+}
+
 /** 右侧标签是唯一入口：点击/程序切换都会把 ?tab= 写回地址栏。 */
-function syncPantryTabQuery(tab: KitchenTab) {
+function syncPantryTabQuery(tab: KitchenTab | BookTab) {
   if (typeof window === 'undefined') return
   if (String(route.query.tab || '') === tab) return
   pendingTabQuery = tab
@@ -1168,13 +1223,32 @@ const aiKitchenContext = computed(() => ({
     allergies: normalizeAllergyList(profile.value?.allergies),
     goals: profile.value?.goal_labels || [],
   },
+  // 只带当前方案的餐名与食材，供 AI 理解“能换成鸭蛋”指哪道菜；不改变生成/扣减逻辑。
+  plan: {
+    meals: (plan.value?.meals || []).map((meal) => ({
+      name: meal.name,
+      meal_type: meal.meal_type,
+      ingredients: (meal.ingredients || []).map((item) => ({
+        name: item.name,
+        amount: item.amount,
+      })),
+    })),
+  },
 }))
 
-const stats = computed(() => ({
-  total: items.value.length,
-  expiring: items.value.filter((item) => item.status === 'expiring').length,
-  expired: items.value.filter((item) => item.status === 'expired').length,
-}))
+/**
+ * 顶栏库存/临期/过期、库存抽屉与提醒条必须取同一份合并去重后的数据。
+ * reminder.counts 在 load() 中由 mergeReminder() 基于合并后的 items 计算，
+ * 避免桌面端和手机端因各自遍历原始列表出现 2 临期 / 3 临期不一致。
+ */
+const stats = computed(() => {
+  const counts = reminder.value?.counts
+  return {
+    total: counts?.total ?? items.value.length,
+    expiring: counts?.expiring ?? items.value.filter((item) => item.status === 'expiring').length,
+    expired: counts?.expired ?? items.value.filter((item) => item.status === 'expired').length,
+  }
+})
 
 const statusType = (status: string) => {
   if (status === 'expired') return 'danger'
@@ -1236,8 +1310,12 @@ const hudProfileTags = computed(() => {
 })
 
 /** 顶部只露出 3 个核心标签，其余折叠到「+N」并跳转健康画像。 */
-const hudProfileVisible = computed(() => hudProfileTags.value.slice(0, 3))
-const hudProfileMoreCount = computed(() => Math.max(0, hudProfileTags.value.length - 3))
+// 手机端保持「花生过敏 / 高血压 / 痛风/高尿酸 / +N」的四段式，标签只横向滚动不换行。
+const hudProfileVisibleCount = computed(() => 3)
+const hudProfileVisible = computed(() => hudProfileTags.value.slice(0, hudProfileVisibleCount.value))
+const hudProfileMoreCount = computed(() =>
+  Math.max(0, hudProfileTags.value.length - hudProfileVisibleCount.value),
+)
 
 /**
  * 临期提醒统一取合并后的提醒数据；顶部只放 2 个紧凑胶囊，
@@ -1844,12 +1922,24 @@ async function saveProfile(successMessage = '健康画像已保存并同步'): P
   }
 }
 
+function isPlaceholderMeal(meal: RecipeMeal | null | undefined): boolean {
+  const name = String(meal?.name || '')
+  return /库存不足|建议先补购|暂无可用|无法生成/.test(name)
+}
+
+/** 后端会用“库存不足”占位餐补足 requested_meals；展示层必须剔除并保留真实请求数。 */
+function normalizePlanForDisplay(candidate: RecipePlan | null | undefined): RecipePlan | null {
+  if (!candidate) return null
+  const meals = (candidate.meals || []).filter((meal) => !isPlaceholderMeal(meal))
+  if (meals.length === (candidate.meals || []).length) return candidate
+  return { ...candidate, meals, actual_meals: meals.length }
+}
+
 function isUsablePlan(candidate: RecipePlan | null | undefined): boolean {
   return Boolean(
     candidate?.meals?.some(
       (meal) =>
-        meal.name &&
-        !meal.name.includes('库存不足') &&
+        !isPlaceholderMeal(meal) &&
         ((meal.ingredients || []).length > 0 ||
           (meal.main_ingredients || []).length > 0),
     ),
@@ -1857,15 +1947,15 @@ function isUsablePlan(candidate: RecipePlan | null | undefined): boolean {
 }
 
 function latestUsablePlan(): RecipePlan | null {
-  return history.value.find((item) => isUsablePlan(item.result))?.result || null
+  return normalizePlanForDisplay(history.value.find((item) => isUsablePlan(item.result))?.result || null)
 }
 
 function applyBestPlan(candidate: RecipePlan) {
   // 后端在库存为空时可能返回“库存不足”占位方案；
   // 若历史里有模型生成的有效食谱，优先展示有效方案。
-  plan.value = isUsablePlan(candidate)
-    ? candidate
-    : latestUsablePlan() || candidate
+  plan.value = normalizePlanForDisplay(
+    isUsablePlan(candidate) ? candidate : latestUsablePlan() || candidate,
+  )
 }
 
 function clampRecipeBookPage(index: number, count = recipeBookPageCount.value) {
@@ -1883,54 +1973,53 @@ function scrollPlanMealIntoView(index: number) {
 
 function syncRecipeBookPlanPanel(page: number) {
   const current = plan.value
-  if (!current?.meals?.length) return
+  if (!current?.meals?.length || recipeBookTab.value !== 'today') return
   const mealIndex = Number(page) - 1
   if (mealIndex < 0 || mealIndex >= current.meals.length) return
-  // 只同步排餐面板的展开项，不再偷偷把右侧标签切去“食谱规划”。
-  // 书打开时右侧抽屉隐藏，关闭后由 openRecipeBook 的快照恢复原标签。
+  // 书是今日方案与 3D 菜谱步骤的唯一维护界面；展开项同步给场景底部餐卡。
   expandedMealKeys.value = new Set([mealDetailKey(current, mealIndex)])
   void nextTick(() => scrollPlanMealIntoView(mealIndex))
-}
-
-function clearRecipeBookReturn() {
-  recipeBookReturnTab.value = null
-  recipeBookReturnDrawer.value = false
 }
 
 /** 书里选了会打开右侧抽屉/灶台的明确动作：不恢复旧标签，避免把 AI 答案或灶台挡住。 */
 function dismissRecipeBook() {
   recipeBookOpen.value = false
-  clearRecipeBookReturn()
 }
 
-function openRecipeBook(page = recipeBookPage.value) {
-  // 没有方案也允许翻开：书里默认进入菜谱库，不再把用户挡在“点击生成今日食谱”提示上。
+function openRecipeBook(page = recipeBookPage.value, tab: BookTab = 'today') {
+  // 菜谱书是今日方案、食谱规划、收藏与菜谱库的统一入口；没有方案也允许翻开。
   const target = clampRecipeBookPage(page)
-  if (!recipeBookOpen.value) {
-    recipeBookReturnTab.value = activeTab.value
-    recipeBookReturnDrawer.value = drawerOpen.value
-  }
+  recipeBookTab.value = tab
   recipeBookPage.value = target
   recipeBookOpen.value = true
-  // 模态书、抽屉、食材详情互斥：书打开时收起其余浮层，关闭后再按快照恢复。
+  // 模态书、右侧抽屉、采购弹窗、离线备忘录、食材详情互斥：同一时刻只留一层。
   kitchenSelectedId.value = null
   drawerOpen.value = false
-  if (plan.value?.meals?.length) syncRecipeBookPlanPanel(target)
+  shoppingOpen.value = false
+  offlineMemoOpen.value = false
+  rescueOpen.value = false
+  if (tab === 'today' && plan.value?.meals?.length) syncRecipeBookPlanPanel(target)
+  syncPantryTabQuery(tab)
+}
+
+function openBookTab(tab: BookTab) {
+  openRecipeBook(tab === 'today' ? recipeBookPage.value : 0, tab)
+}
+
+function handleRecipeBookTab(tab: BookTab) {
+  recipeBookTab.value = tab
+  if (tab === 'today' && plan.value?.meals?.length) {
+    syncRecipeBookPlanPanel(recipeBookPage.value)
+  }
+  syncPantryTabQuery(tab)
 }
 
 function closeRecipeBook() {
   if (!recipeBookOpen.value) return
   recipeBookOpen.value = false
-  const returnTab = recipeBookReturnTab.value || activeTab.value
-  const returnDrawer = recipeBookReturnDrawer.value
-  clearRecipeBookReturn()
-  // activeTab watcher 会同步 URL 并尝试重新打开抽屉；恢复期间先让它安静。
-  restoringRecipeBookView.value = true
-  if (activeTab.value !== returnTab) activeTab.value = returnTab
-  void nextTick(() => {
-    drawerOpen.value = returnDrawer
-    restoringRecipeBookView.value = false
-  })
+  // 合书后回到纯 3D 厨房，不恢复上一个右侧面板，避免多层浮层叠加。
+  drawerOpen.value = false
+  syncPantryTabQuery('ai')
 }
 
 function handleRecipeBookVisibility(open: boolean) {
@@ -1939,7 +2028,7 @@ function handleRecipeBookVisibility(open: boolean) {
 
 function toggleRecipeBookFromScene() {
   if (recipeBookOpen.value) closeRecipeBook()
-  else openRecipeBook(recipeBookPage.value)
+  else openRecipeBook(0, 'today')
 }
 
 function handleRecipeBookPage(page: number) {
@@ -2097,15 +2186,79 @@ async function handleRecipeBookAddToPlan(payload: { recipe: RecipeSeed; meal: Re
   }
 }
 
-async function generatePlan() {
-  return requestPlan(false)
+async function generatePlan(options?: Partial<typeof planOptions>) {
+  return requestPlan(false, options)
+}
+
+function handleBookGenerate(options?: Partial<typeof planOptions>) {
+  if (options) Object.assign(planOptions, options)
+  void generatePlan(options)
+}
+
+/** 只有用户明确点“应用为今日方案”时，预览才覆盖当前餐卡、热量与采购。 */
+function applyPlanPreview() {
+  const preview = normalizePlanForDisplay(planPreview.value)
+  if (!preview?.meals?.length || planApplying.value) return
+  planApplying.value = true
+  plan.value = preview
+  planPreview.value = null
+  planWeatherAdcode.value = String(
+    (preview.weather as Record<string, unknown> | null | undefined)?.adcode || weather.value.adcode || '',
+  )
+  completedMeals.value = new Set()
+  expandedMealKeys.value = new Set()
+  recipeBookPlanTick.value += 1
+  recipeBookTab.value = 'today'
+  recipeBookPage.value = 0
+  restoreCompletedMeals(preview)
+  void loadHistory()
+  kitchenCelebrateTick.value += 1
+  ElMessage.success(`已应用 ${preview.meals.length} 餐为今日方案`)
+  void nextTick(() => {
+    planApplying.value = false
+  })
+}
+
+function handleBookFavoriteScheduled(payload: { plan: RecipePlan }) {
+  const nextPlan = normalizePlanForDisplay(payload?.plan)
+  if (!nextPlan?.meals?.length) return
+  plan.value = nextPlan
+  payload = { ...payload, plan: nextPlan }
+  completedMeals.value = new Set()
+  expandedMealKeys.value = new Set()
+  recipeBookPlanTick.value += 1
+  restoreCompletedMeals(payload.plan)
+  void loadHistory()
+  void loadFavorites()
+}
+
+function handleFavoritesChanged() {
+  void loadFavorites()
+}
+
+async function handleAssistantRecipeAdded() {
+  try {
+    const data = await pantryApi.history(5)
+    history.value = data.items
+    const latest = latestUsablePlan()
+    if (!latest) return
+    plan.value = latest
+    completedMeals.value = new Set()
+    expandedMealKeys.value = new Set()
+    recipeBookPlanTick.value += 1
+    restoreCompletedMeals(latest)
+    await loadFavorites()
+    ElMessage.success('AI 菜谱已同步到今日方案与食谱规划')
+  } catch {
+    /* 同步失败不影响 AI 侧已成功的保存 */
+  }
 }
 
 /**
  * 统一的配餐入口。
  * auto=true 表示用户切换了城市，静默按新天气重算，不弹画像确认、不自动翻书/庆祝。
  */
-async function requestPlan(auto: boolean) {
+async function requestPlan(auto: boolean, options?: Partial<typeof planOptions>) {
   if (auto && planning.value) {
     planWeatherRefreshPending.value = true
     return
@@ -2123,10 +2276,12 @@ async function requestPlan(auto: boolean) {
       // 用户选择仍然生成
     }
   }
+  if (options) Object.assign(planOptions, options)
   completedMeals.value = new Set()
   expandedMealKeys.value = new Set()
   planning.value = true
   planError.value = ''
+  if (!auto) planPreview.value = null
   try {
     const generated = await pantryApi.plan({
       meals: planOptions.meals,
@@ -2144,36 +2299,26 @@ async function requestPlan(auto: boolean) {
     })
 
     await loadHistory()
-    applyBestPlan(generated)
-    planWeatherAdcode.value = weather.value.adcode
-    if (!auto) {
-      // 生成方案只翻开书确认，不触发灶台烹饪；厨师只有在用户点“开始烹饪”时才转身开火。
-      openRecipeBook(0)
-      await nextTick()
-      kitchenCelebrateTick.value += 1
-    } else {
+    if (auto) {
+      applyBestPlan(generated)
+      planPreview.value = null
+      planWeatherAdcode.value = weather.value.adcode
       recipeBookPlanTick.value += 1
       ElMessage.success(`已按${weather.value.city}天气重新生成食谱`)
+    } else {
+      // 手动生成只进入书内预览，不直接覆盖当前今日方案；用户点“应用”后才更新餐卡。
+      planPreview.value = generated
+      openRecipeBook(0, 'plan')
+      ElMessage.success(`已生成 ${generated.meals?.length || 0} 餐预览，确认后再应用到今日方案`)
     }
   } catch (error) {
     if (auto) {
       planWeatherAdcode.value = weather.value.adcode
       ElMessage.warning('天气已切换，但食谱同步失败，已保留当前方案并更新天气摘要')
     } else {
-      const fallback = latestUsablePlan()
-      if (fallback) {
-        plan.value = fallback
-        planWeatherAdcode.value = String(
-          (fallback.weather as Record<string, unknown> | null | undefined)?.adcode || '',
-        )
-        openRecipeBook(0)
-        await nextTick()
-        kitchenCelebrateTick.value += 1
-        ElMessage.warning('实时配餐失败，已载入最近一次可用食谱')
-      } else {
-        planError.value = (error as ApiError).message || '生成失败，请稍后重试'
-        ElMessage.error(planError.value)
-      }
+      planError.value = (error as ApiError).message || '生成失败，请稍后重试'
+      openRecipeBook(0, 'plan')
+      ElMessage.error(planError.value)
     }
   } finally {
     planning.value = false
@@ -2205,14 +2350,15 @@ async function loadHistory() {
 }
 
 function openHistory(item: RecipeHistoryItem) {
+  const nextPlan = normalizePlanForDisplay(item.result)
+  if (!nextPlan) return
   completedMeals.value = new Set()
-  plan.value = item.result
+  plan.value = nextPlan
   planWeatherAdcode.value = String(
-    (item.result.weather as Record<string, unknown> | null | undefined)?.adcode ||
+    (nextPlan.weather as Record<string, unknown> | null | undefined)?.adcode ||
       weather.value.adcode,
   )
-  activeTab.value = 'plan'
-  drawerOpen.value = true
+  openRecipeBook(0, 'today')
 }
 
 function conditionLabel(key: string) {
@@ -2256,10 +2402,9 @@ async function rescueItem(item: PantryItem) {
 function useRescuePlan() {
   if (rescuePlan.value) {
     completedMeals.value = new Set()
-    plan.value = rescuePlan.value
+    plan.value = normalizePlanForDisplay(rescuePlan.value)
     rescueOpen.value = false
-    activeTab.value = 'plan'
-    drawerOpen.value = true
+    openRecipeBook(0, 'today')
   }
 }
 
@@ -2268,6 +2413,8 @@ const selectedStaples = computed(() => shoppingStaples.value.filter((item) => it
 const cartStaples = computed(() => (staplesInCart.value ? selectedStaples.value : []))
 const selectedShoppingCount = computed(() => selectedFresh.value.length)
 const selectedStaplesCount = computed(() => selectedStaples.value.length)
+/** 规格弹窗中当前勾选的食材 + 调料数量，用于面板回显“已选 N 项规格”。 */
+const selectedSpecCount = computed(() => selectedShoppingCount.value + selectedStaplesCount.value)
 
 function currentSpec(row: { specs: ProductSpec[]; specId: string }): ProductSpec {
   return row.specs.find((spec) => spec.id === row.specId) || row.specs[0]
@@ -2309,6 +2456,14 @@ function isStapleName(name: string): boolean {
   return STAPLE_WORDS.some((word) => text.includes(word))
 }
 
+/** 主食/杂粮单独成组，避免“杂粮饭 1小碗”被归入生鲜或常备调料。 */
+const GRAIN_WORDS = ['杂粮', '糙米', '小米', '藜麦', '燕麦', '大米', '米饭', '紫米', '黑米', '八宝粥']
+function isGrainName(name: string): boolean {
+  const text = name || ''
+  if (text.includes('小米辣') || text.includes('小米椒')) return false
+  return GRAIN_WORDS.some((word) => text.includes(word))
+}
+
 function isWaterName(name: string): boolean {
   return ['清水', '水', '冰块', '冰'].includes(name)
 }
@@ -2345,6 +2500,7 @@ async function loadFavorites() {
   try {
     const result = await favoriteApi.list()
     favoriteIds.value = new Map(result.items.map((item) => [item.recipe_name, item.id]))
+    favoriteCount.value = result.items.length
   } catch {
     // 收藏状态失败不影响食材管理
   }
@@ -2361,12 +2517,14 @@ async function toggleFavorite(meal: RecipeMeal) {
       const next = new Map(favoriteIds.value)
       next.delete(name)
       favoriteIds.value = next
+      favoriteCount.value = Math.max(0, favoriteCount.value - 1)
       ElMessage.success('已取消收藏')
     } else {
       const result = await favoriteApi.add(name, meal as unknown as Record<string, unknown>)
       const next = new Map(favoriteIds.value)
       next.set(name, result.favorite.id)
       favoriteIds.value = next
+      if (result.created) favoriteCount.value += 1
       ElMessage.success('已加入我的收藏')
     }
   } catch (error) {
@@ -2395,6 +2553,12 @@ function fillShoppingRows(
   source: { id: number; name: string } | null = null,
   openDialog = true,
 ) {
+  if (!source && favoriteShoppingLabels.value.length) {
+    shoppingExtras.value = shoppingExtras.value.filter(
+      (label) => !favoriteShoppingLabels.value.includes(label),
+    )
+    favoriteShoppingLabels.value = []
+  }
   const seen = new Set<string>()
   shoppingFreshRows.value = []
   shoppingStaples.value = []
@@ -2437,14 +2601,18 @@ function collectShoppingLabels(): string[] {
       labels.push(`${item.name} ${item.amount}（${meal.name}）`)
     }
   }
-  return labels
+  // 已被用户标记“家中已有”的常备调料不再进入选规格清单；取消勾选后自动恢复。
+  return labels.filter((label) => {
+    const row = parseShoppingRow(label)
+    return !isStapleName(row.name) || !isStapleSkipped(row.name)
+  })
 }
 
-/** 底部「一键生成购物清单」：有方案/收藏缺料时汇总全部缺料，否则提示先配餐。 */
+/** 底部「打开购物清单」：有方案/收藏缺料时汇总全部缺料并打开右侧面板，否则提示先配餐。 */
 function oneClickShopping() {
   if (!plan.value?.meals?.length && !shoppingExtras.value.length) {
-    ElMessage.info('先生成今日食谱，再一键汇总购物清单')
-    openDrawer('plan')
+    ElMessage.info('先生成今日食谱，再打开购物清单')
+    openBookTab('plan')
     return
   }
   // 主操作先落到右侧「购物清单」抽屉，保持顶部 HUD 与 3D 厨房可见；
@@ -2453,18 +2621,73 @@ function oneClickShopping() {
 }
 
 function openShoppingList() {
-  fillShoppingRows(collectShoppingLabels(), null, true)
+  const labels = collectShoppingLabels()
+  if (!labels.length) {
+    ElMessage.info('暂无可选规格：当前需补购项已全部标记为家中已有，可先取消勾选恢复')
+    return
+  }
+  fillShoppingRows(labels, null, true)
 }
 
-async function openFavoriteShopping(favoriteId: number, fallbackName = '') {
+async function openFavoriteShopping(favoriteId: number, fallbackName = '', openDialog = true) {
   try {
     const favorite = await favoriteApi.missing(favoriteId)
     const labels = (favorite.missing || []).map((item) => `${item.name} ${item.amount}`.trim())
-    fillShoppingRows(labels, { id: favoriteId, name: favorite.recipe_name || fallbackName || '收藏菜谱' })
+    if (!openDialog && labels.length) {
+      // 收藏缺料进入抽屉清单：去重后与今日方案并列展示，并高亮来源。
+      const retained = shoppingExtras.value.filter((label) => !favoriteShoppingLabels.value.includes(label))
+      shoppingExtras.value = [...retained, ...labels.filter((label) => !retained.includes(label))]
+      favoriteShoppingLabels.value = labels
+    }
+    fillShoppingRows(
+      labels,
+      { id: favoriteId, name: favorite.recipe_name || fallbackName || '收藏菜谱' },
+      openDialog,
+    )
     if (!labels.length) ElMessage.success('这道菜的主料在家庭库存中已经齐全')
+    else if (!openDialog) ElMessage.success(`已把「${favorite.recipe_name || fallbackName || '收藏菜谱'}」缺料补充到购物清单`)
   } catch (error) {
     ElMessage.error((error as ApiError).message || '读取收藏缺料失败')
   }
+}
+
+/** 书内收藏「去采购」：先合书，再打开购物清单并从收藏补料；不扣库存、不自动下单。 */
+async function openFavoritePurchaseFromBook(payload: { id: number; name: string }) {
+  dismissRecipeBook()
+  activeTab.value = 'shopping'
+  drawerOpen.value = true
+  syncPantryTabQuery('shopping')
+  await openFavoriteShopping(payload.id, payload.name, false)
+}
+
+/** AI 菜谱「去补购」：打开购物清单并高亮对应缺料，不扣库存、不自动下单。 */
+function openAssistantShopping(payload: { names: string[]; source?: string }) {
+  const labels = (payload.names || []).map((item) => String(item || '').trim()).filter(Boolean)
+  dismissRecipeBook()
+  openDrawer('shopping')
+  const names = new Set<string>()
+  const existing = new Set(
+    [...(plan.value?.shopping_list || []), ...shoppingExtras.value].map((label) =>
+      baseShoppingName(parseShoppingRow(label).name),
+    ),
+  )
+  const additions: string[] = []
+  for (const label of labels) {
+    const name = baseShoppingName(parseShoppingRow(label).name) || parseShoppingRow(label).name
+    names.add(name)
+    if (!existing.has(name)) {
+      existing.add(name)
+      additions.push(label)
+    }
+  }
+  if (additions.length) shoppingExtras.value = [...shoppingExtras.value, ...additions]
+  favoriteShoppingLabels.value = []
+  shoppingSource.value = null
+  assistantShoppingNames.value = names
+  syncPantryTabQuery('shopping')
+  ElMessage.success(
+    `已打开购物清单，高亮「${payload.source || 'AI 菜谱'}」的 ${names.size} 项缺料；不会扣库存或自动下单`,
+  )
 }
 
 function addStaplesToCart() {
@@ -2499,7 +2722,8 @@ function shoppingShareText(): string {
 
 /** 抽屉里的家庭采购清单纯文本：不依赖采购弹窗的选中状态，随时可复制/导出/打印。 */
 function shoppingListPlainText(): string {
-  const groups = planShoppingGroups.value
+  const groups = activeShoppingGroups.value
+  const skipped = skippedStapleItems.value
   const lines = [
     '【智膳AI · 家庭采购清单】',
     `生成时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
@@ -2513,13 +2737,24 @@ function shoppingListPlainText(): string {
   } else {
     lines.push('✅ 生鲜已备齐')
   }
-  lines.push('', `二、常备调料（${groups.staples.length} 项）`)
+  lines.push('', `二、主食 / 杂粮（${groups.grains.length} 项）`)
+  if (groups.grains.length) {
+    groups.grains.forEach((item, index) => {
+      lines.push(`${index + 1}. ${item.name}${item.amount ? `  ${item.amount}` : ''}${item.note ? `（${item.note}）` : ''}`)
+    })
+  } else {
+    lines.push('暂无主食缺口')
+  }
+  lines.push('', `三、常备调料（${groups.staples.length} 项）`)
   if (groups.staples.length) {
     groups.staples.forEach((item, index) => lines.push(`${index + 1}. ${item}`))
   } else {
-    lines.push('暂无调料缺口')
+    lines.push('暂无需采购的调料')
   }
-  lines.push('', '说明：清单来自当前食谱的缺料汇总，采购后可在「选规格采购」里勾选结算。')
+  if (skipped.length) {
+    lines.push('', `已跳过（家中已有，可恢复）：${skipped.join('、')}`)
+  }
+  lines.push('', '说明：清单来自当前食谱的缺料汇总；可先在「选规格采购」中勾选规格完成采购，或复制/导出/打印交给家人。')
   return lines.join('\n')
 }
 
@@ -2538,14 +2773,22 @@ function escapeShoppingHtml(value: string): string {
 }
 
 async function generateShoppingList() {
-  const groups = planShoppingGroups.value
-  if (!groups.fresh.length && !groups.staples.length) {
-    ElMessage.info('当前没有需要补购的食材，生鲜已备齐')
+  const groups = activeShoppingGroups.value
+  if (!groups.fresh.length && !groups.grains.length && !groups.staples.length) {
+    ElMessage.info(
+      skippedStapleItems.value.length
+        ? '当前需补购项已全部标记为家中已有，可取消勾选后再生成'
+        : '当前没有需要补购的食材，生鲜已备齐',
+    )
     return
   }
   // 生成规格明细，后续「选规格采购」可直接复用，不会丢失当前方案。
   fillShoppingRows(collectShoppingLabels(), null, false)
-  ElMessage.success(`采购清单已生成：生鲜 ${groups.fresh.length} 项 · 调料 ${groups.staples.length} 项`)
+  const parts = []
+  if (groups.fresh.length) parts.push(`生鲜 ${groups.fresh.length} 项`)
+  if (groups.grains.length) parts.push(`主食 ${groups.grains.length} 项`)
+  if (groups.staples.length) parts.push(`调料 ${groups.staples.length} 项`)
+  ElMessage.success(`采购清单已生成：${parts.join(' · ')}`)
 }
 
 async function copyShoppingList() {
@@ -2559,7 +2802,7 @@ async function copyShoppingList() {
 
 function exportShoppingList() {
   const groups = planShoppingGroups.value
-  if (!groups.fresh.length && !groups.staples.length) {
+  if (!groups.fresh.length && !groups.grains.length && !groups.staples.length) {
     ElMessage.info('当前没有需要补购的食材')
     return
   }
@@ -2576,17 +2819,25 @@ function exportShoppingList() {
 }
 
 function printShoppingList() {
-  const groups = planShoppingGroups.value
-  if (!groups.fresh.length && !groups.staples.length) {
+  const allGroups = planShoppingGroups.value
+  const groups = activeShoppingGroups.value
+  const skipped = skippedStapleItems.value
+  if (!allGroups.fresh.length && !allGroups.grains.length && !allGroups.staples.length) {
     ElMessage.info('当前没有需要补购的食材')
     return
   }
   const freshRows = groups.fresh.length
     ? groups.fresh.map((item) => `<li><span>${escapeShoppingHtml(item.name)}</span><b>${escapeShoppingHtml(item.amount || '')}</b></li>`).join('')
     : '<li class="ready">✅ 生鲜已备齐</li>'
+  const grainRows = groups.grains.length
+    ? groups.grains.map((item) => `<li><span>${escapeShoppingHtml(item.name)}</span><b>${escapeShoppingHtml(item.amount || '')}</b></li>`).join('')
+    : '<li class="ready">暂无主食缺口</li>'
   const stapleRows = groups.staples.length
     ? groups.staples.map((item) => `<li><span>${escapeShoppingHtml(item)}</span><b>常备</b></li>`).join('')
-    : '<li class="ready">暂无调料缺口</li>'
+    : '<li class="ready">暂无需采购的调料</li>'
+  const skippedNote = skipped.length
+    ? `<p class="skipped">已跳过（家中已有，可恢复）：${escapeShoppingHtml(skipped.join('、'))}</p>`
+    : ''
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />
   <title>智膳家庭采购清单</title>
   <style>
@@ -2602,12 +2853,15 @@ function printShoppingList() {
     b { color: #8a6a3d; font-weight: 600; }
     li.ready { justify-content: flex-start; color: #2d8460; font-weight: 700; }
     .tip { margin-top: 18px; color: #9a8b74; font-size: 11px; line-height: 1.7; }
+    .skipped { margin: 12px 0 0; color: #8a7460; font-size: 11px; }
   </style></head><body>
   <h1>智膳AI · 家庭采购清单</h1>
   <p class="meta">${escapeShoppingHtml(new Date().toLocaleString('zh-CN', { hour12: false }))}</p>
   <section><h2>生鲜补购（${groups.fresh.length} 项）</h2><ul>${freshRows}</ul></section>
+  <section><h2>主食 / 杂粮（${groups.grains.length} 项）</h2><ul>${grainRows}</ul></section>
   <section><h2>常备调料（${groups.staples.length} 项）</h2><ul>${stapleRows}</ul></section>
-  <p class="tip">清单来自当前食谱的缺料汇总。采购完成后可在 3D 厨房「选规格采购」中勾选结算。</p>
+  ${skippedNote}
+  <p class="tip">清单来自当前食谱的缺料汇总。可先在 3D 厨房「选规格采购」中勾选规格完成采购，或打印本单交给家人。</p>
   </body></html>`
   const win = window.open('', '_blank', 'width=820,height=900')
   if (!win) {
@@ -2652,15 +2906,22 @@ async function shareShoppingList() {
 
 function openOfflineMemo() {
   const items = [
-    ...shoppingFreshRows.value.map((item) => ({
-      id: `fresh-${item.name}`,
-      name: item.name,
-      detail: `${item.sku} · 菜谱用量 ${item.recipeAmount}`,
-    })),
+    ...shoppingFreshRows.value.map((item) => {
+      const grain = isGrainName(item.name)
+      return {
+        id: `${grain ? 'grain' : 'fresh'}-${item.name}`,
+        name: item.name,
+        detail: grain
+          ? currentSpec(item).label
+          : `${item.sku} · 菜谱用量 ${item.recipeAmount}`,
+        category: (grain ? 'grain' : 'fresh') as 'fresh' | 'grain',
+      }
+    }),
     ...shoppingStaples.value.map((item) => ({
       id: `staple-${item.name}`,
       name: item.name,
       detail: currentSpec(item).label,
+      category: 'staple' as const,
     })),
   ]
   if (!items.length) {
@@ -2668,6 +2929,14 @@ function openOfflineMemo() {
     return
   }
   offlineMemoItems.value = items
+  // 先关闭选规格弹窗，等关闭动画结束再打开备忘录，避免两个遮罩层叠加。
+  pendingOfflineMemo.value = true
+  shoppingOpen.value = false
+}
+
+function handleShoppingDialogClosed() {
+  if (!pendingOfflineMemo.value) return
+  pendingOfflineMemo.value = false
   offlineMemoOpen.value = true
 }
 
@@ -2796,19 +3065,26 @@ async function generateItemRecipe(item: PantryItem) {
 }
 
 function goPlanTab() {
-  openDrawer('plan')
+  openBookTab('plan')
 }
 
 function openDrawer(tab: KitchenTab = 'ai') {
+  if (tab !== 'ai' && tab !== 'inventory' && tab !== 'shopping') {
+    openBookTab(tab === 'favorites' ? 'favorites' : 'plan')
+    return
+  }
+  recipeBookOpen.value = false
   activeTab.value = tab
   drawerOpen.value = true
+  // 每次普通切换先清空上一轮高亮；AI「去补购」会在打开后重新设置。
+  assistantShoppingNames.value = new Set()
   // 抽屉和食材详情互斥，避免两个浮层同时压在 3D 场景上。
   kitchenSelectedId.value = null
   syncPantryTabQuery(tab)
 }
 
 function handleOpenPlanFromAi() {
-  openDrawer('plan')
+  openBookTab('plan')
 }
 
 function itemEmoji(item: PantryItem) {
@@ -3048,6 +3324,26 @@ function normalizeStapleName(name: string): string {
   return name
 }
 
+function stapleSkipKey(value: string): string {
+  return normalizeStapleName(parseShoppingRow(value).name)
+}
+
+function isStapleSkipped(value: string): boolean {
+  return skippedStaples.value.includes(stapleSkipKey(value))
+}
+
+function toggleStapleSkipped(value: string): void {
+  const key = stapleSkipKey(value)
+  if (!key) return
+  if (skippedStaples.value.includes(key)) {
+    skippedStaples.value = skippedStaples.value.filter((item) => item !== key)
+    ElMessage.success(`已恢复「${key}」，重新计入需补购`)
+  } else {
+    skippedStaples.value = [...skippedStaples.value, key]
+    ElMessage.success(`「${key}」已标记家中已有，不计入本次采购`)
+  }
+}
+
 function stapleShoppingText(name: string): string {
   const normalized = normalizeStapleName(name)
   if (normalized === '食盐') return '食盐 1袋（约200g）'
@@ -3219,13 +3515,25 @@ const planFocusAdjusted = computed(() => Boolean(planFocusName.value && planFocu
 
 const planShoppingGroups = computed(() => {
   const fresh: Array<{ name: string; amount: string }> = []
+  const grains: Array<{ name: string; amount: string; note: string }> = []
   const staples: string[] = []
   const seenFresh = new Set<string>()
+  const seenGrains = new Set<string>()
   const seenStaples = new Set<string>()
   for (const label of [...(plan.value?.shopping_list || []), ...shoppingExtras.value]) {
     const row = parseShoppingRow(label)
     if (isWaterName(row.name)) continue
-    if (isStapleName(row.name)) {
+    if (isGrainName(row.name)) {
+      if (!seenGrains.has(row.name)) {
+        seenGrains.add(row.name)
+        const isCookedRice = row.name.includes('饭') || row.name.includes('粥')
+        grains.push({
+          name: row.name,
+          amount: isCookedRice ? '约1人份' : row.amount,
+          note: isCookedRice ? `食谱份量 ${row.amount} · 按人份换算` : '按食谱份量展示',
+        })
+      }
+    } else if (isStapleName(row.name)) {
       const stapleText = stapleShoppingText(row.name)
       if (!seenStaples.has(stapleText)) {
         seenStaples.add(stapleText)
@@ -3236,8 +3544,51 @@ const planShoppingGroups = computed(() => {
       fresh.push({ name: row.name, amount: row.amount })
     }
   }
-  return { fresh, staples }
+  return { fresh, grains, staples }
 })
+
+const favoriteShoppingNames = computed(
+  () => new Set(shoppingSource.value ? shoppingFreshRows.value.map((row) => row.name) : []),
+)
+const shoppingHighlightNames = computed(
+  () => new Set([...favoriteShoppingNames.value, ...assistantShoppingNames.value]),
+)
+function isShoppingHighlighted(name: string): boolean {
+  return shoppingHighlightNames.value.has(baseShoppingName(name)) || shoppingHighlightNames.value.has(name)
+}
+function shoppingHighlightLabel(name: string): string {
+  if (favoriteShoppingNames.value.has(baseShoppingName(name)) || favoriteShoppingNames.value.has(name)) {
+    return '收藏缺料'
+  }
+  if (assistantShoppingNames.value.has(baseShoppingName(name)) || assistantShoppingNames.value.has(name)) {
+    return 'AI 菜谱缺料'
+  }
+  return ''
+}
+
+const activeShoppingGroups = computed(() => ({
+  fresh: planShoppingGroups.value.fresh,
+  grains: planShoppingGroups.value.grains,
+  staples: planShoppingGroups.value.staples.filter((item) => !isStapleSkipped(item)),
+}))
+const skippedStapleItems = computed(() => planShoppingGroups.value.staples.filter((item) => isStapleSkipped(item)))
+const activeShoppingCount = computed(
+  () =>
+    activeShoppingGroups.value.fresh.length +
+    activeShoppingGroups.value.grains.length +
+    activeShoppingGroups.value.staples.length,
+)
+const hasShoppingGap = computed(() => activeShoppingCount.value > 0)
+const shoppingActionReason = computed(() => {
+  if (!plan.value && !shoppingExtras.value.length) return '暂无可选规格：先生成食谱方案'
+  if (skippedStapleItems.value.length) return '暂无可选规格：需补购项已全部标记家中已有，可取消勾选恢复'
+  return '暂无可选规格：当前没有需补购的食材'
+})
+const shoppingReadyCopy = computed(() =>
+  skippedStapleItems.value.length
+    ? '需补购项已全部跳过，可在下方取消勾选恢复；也可生成清单核对常备调料。'
+    : '当前食谱食材已齐全，可生成清单核对常备调料。',
+)
 
 async function completeMeal(planData: RecipePlan, index: number) {
   const key = mealDoneKey(planData, index)
@@ -3400,49 +3751,47 @@ onMounted(async () => {
     router.replace({ name: 'health-profile' })
     return
   }
-  const initialTab = String(route.query.tab || '')
-  if (
-    (initialTab && initialTab !== 'ai' && initialTab !== 'assistant') ||
-    route.query.purchase ||
-    Number(route.query.favorite_id || route.query.recipe_id || 0)
-  ) {
-    drawerOpen.value = true
-  }
   await Promise.all([load(), loadProfile(), loadFavorites(), loadFamily()])
   inviteCode.value = ''
   await loadHistory()
   // 3D 厨房与菜谱书属于当前方案，不依赖右侧当前停在哪一页。
-  // 即使直接打开 ?tab=ai，只要历史里有可用方案，也先载入，避免厨房和菜谱书变成空状态。
   if (!plan.value && history.value.length) {
-    plan.value = latestUsablePlan() || history.value[0].result
+    plan.value = normalizePlanForDisplay(latestUsablePlan() || history.value[0].result)
   }
   const requestedTab = String(route.query.tab || '')
   const wantedTab = requestedTab === 'assistant' ? 'ai' : requestedTab
-  if (wantedTab === 'plan' && history.value.length) {
-    plan.value = latestUsablePlan() || history.value[0].result
-    activeTab.value = 'plan'
-  } else if (['ai', 'inventory', 'plan', 'shopping', 'favorites'].includes(wantedTab)) {
-    activeTab.value = wantedTab as KitchenTab
-  } else {
-    activeTab.value = 'ai'
-  }
-  if (requestedTab === 'assistant' || requestedTab === 'ai') {
-    void nextTick(() => consumePendingHealthAiPrompt())
-  }
+  const bookTab = bookTabFromQuery(wantedTab)
   const purchaseName = String(route.query.purchase || '').trim()
   const favoriteId = Number(route.query.favorite_id || route.query.recipe_id || 0)
-  drawerOpen.value =
-    Boolean(purchaseName || favoriteId) ||
-    (Boolean(requestedTab) && requestedTab !== 'ai' && requestedTab !== 'assistant')
+
   if (favoriteId) {
     activeTab.value = 'shopping'
+    drawerOpen.value = true
+    recipeBookOpen.value = false
     await openFavoriteShopping(favoriteId, purchaseName)
   } else if (purchaseName && plan.value) {
     activeTab.value = 'shopping'
+    drawerOpen.value = true
     openShoppingList()
+  } else if (bookTab) {
+    // 深链进入同一本家庭菜谱，不再打开右侧旧规划/收藏面板。
+    activeTab.value = 'ai'
+    recipeBookTab.value = bookTab
+    recipeBookOpen.value = true
+    drawerOpen.value = false
+  } else {
+    activeTab.value = (kitchenTabFromQuery(wantedTab) || 'ai') as KitchenTab
+    drawerOpen.value = Boolean(
+      requestedTab && requestedTab !== 'ai' && requestedTab !== 'assistant',
+    )
+    recipeBookOpen.value = false
   }
-  // 统一地址栏：无 tab 时默认 ai；assistant 等别名也归一成 AI 厨师。
-  syncPantryTabQuery(activeTab.value)
+
+  if (requestedTab === 'assistant' || requestedTab === 'ai') {
+    void nextTick(() => consumePendingHealthAiPrompt())
+  }
+  // 书打开时 URL 跟随书内页签；否则跟随右侧抽屉。
+  syncPantryTabQuery(recipeBookOpen.value ? recipeBookTab.value : activeTab.value)
   window.addEventListener('pantry:reminder', onPantryReminder)
 })
 
@@ -3457,21 +3806,28 @@ watch(
 )
 
 watch(activeTab, (tab) => {
+  if (recipeBookOpen.value) return
   localStorage.setItem('fsai_pantry_tab', tab)
   syncPantryTabQuery(tab)
-  // 翻书/恢复书前标签时不要顺手把抽屉弹出来；正常点击右侧标签才自动展开。
-  if (!restoringRecipeBookView.value && !isHealthProfilePage.value && !recipeBookOpen.value) {
+  // 正常点击右侧标签才自动展开；书打开时不抢浮层。
+  if (!restoringRecipeBookView.value && !isHealthProfilePage.value) {
     drawerOpen.value = true
     kitchenSelectedId.value = null
-  }
-  if (tab === 'plan' && !plan.value && history.value.length) {
-    plan.value = latestUsablePlan() || history.value[0].result
   }
 })
 
 watch(
   () => route.query.tab,
   (tab) => {
+    const bookTab = bookTabFromQuery(tab)
+    if (bookTab) {
+      if (pendingTabQuery === bookTab) {
+        pendingTabQuery = null
+        return
+      }
+      openRecipeBook(bookTab === 'today' ? recipeBookPage.value : 0, bookTab)
+      return
+    }
     const next = kitchenTabFromQuery(tab)
     if (!next) return
     // 自己 router.replace 写回的 tab 不要反过来把刚恢复的抽屉再次打开。
@@ -3479,11 +3835,10 @@ watch(
       pendingTabQuery = null
       return
     }
+    recipeBookOpen.value = false
     if (activeTab.value !== next) activeTab.value = next
-    if (!recipeBookOpen.value) {
-      drawerOpen.value = true
-      kitchenSelectedId.value = null
-    }
+    drawerOpen.value = true
+    kitchenSelectedId.value = null
     if (next === 'ai') {
       void nextTick(() => consumePendingHealthAiPrompt())
     }
@@ -3848,12 +4203,41 @@ onUnmounted(() => {
           </div>
 
           <div class="hud-right">
-            <button type="button" class="hud-action" title="拍照 / 小票录入" @click="smartImport?.open('receipt')">📷 <span>拍照 / 小票</span></button>
-            <button type="button" class="hud-action" title="语音录入" @click="smartImport?.open('voice')">🎙 <span>语音录入</span></button>
+            <button type="button" class="hud-action extra" title="拍照 / 小票录入" @click="smartImport?.open('receipt')">📷 <span>拍照 / 小票</span></button>
+            <button type="button" class="hud-action extra" title="语音录入" @click="smartImport?.open('voice')">🎙 <span>语音录入</span></button>
             <button type="button" class="hud-action ai" title="打开 AI 厨师助手" @click="openDrawer('ai')">👨‍🍳 <span>问 AI 厨师</span></button>
             <button type="button" class="hud-action primary" title="添加食材" @click="openCreate">＋ <span>添加食材</span></button>
-            <button type="button" class="hud-action icon" aria-label="刷新库存" title="刷新库存" :disabled="loading" @click="load">↻</button>
+            <button type="button" class="hud-action icon extra" aria-label="刷新库存" title="刷新库存" :disabled="loading" @click="load">↻</button>
+            <el-dropdown class="hud-more-wrap" trigger="click" placement="bottom-end" popper-class="hud-more-popper">
+              <button type="button" class="hud-action icon hud-more-btn" aria-label="更多厨房操作" title="更多厨房操作">⋯</button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item @click="smartImport?.open('receipt')">📷 拍照 / 小票录入</el-dropdown-item>
+                  <el-dropdown-item @click="smartImport?.open('voice')">🎙 语音录入</el-dropdown-item>
+                  <el-dropdown-item :disabled="loading" @click="load">↻ 刷新库存</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
+        </div>
+
+        <div class="hud-mobile-strip" aria-label="家庭、邀请码与天气">
+          <button type="button" class="hud-mobile-family" @click="familyDialogOpen = true">
+            <span class="hud-mobile-family-avatar" aria-hidden="true">{{ familyInitial }}</span>
+            <strong>{{ familyDisplayName }}</strong>
+          </button>
+          <button
+            v-if="family"
+            type="button"
+            class="hud-mobile-invite"
+            title="复制家庭邀请码"
+            @click="copyFamilyInviteCode"
+          >
+            <span>邀请码</span>
+            <b>{{ family.family.invite_code }}</b>
+            <em>复制</em>
+          </button>
+          <WeatherWidget class="hud-mobile-weather" @loading="weatherLoading = $event" />
         </div>
 
         <div class="hud-sub">
@@ -3937,6 +4321,7 @@ onUnmounted(() => {
             :hud-height="kitchenImmersive ? 0 : kitchenHudHeight"
             :footer-height="kitchenImmersive ? 0 : kitchenFooterHeight"
             :drawer-open="drawerOpen && !kitchenImmersive"
+            :prefer2-d="kitchenForce2D"
             :book-open="recipeBookOpen"
             :book-page="recipeBookPage"
             :book-page-count="recipeBookPageCount"
@@ -3956,19 +4341,30 @@ onUnmounted(() => {
 
           <div class="stage-badge">
             <i></i>
-            {{ isMobile() || kitchenSceneError ? '2D 卡通厨房' : (kitchenSceneReady ? '3D 智膳厨房' : '3D 厨房加载中') }}
+            {{ kitchenModeLabel }}
             <span>·</span>
-            {{ plan?.meals?.length ? `已规划 ${plan.meals.length} 餐` : '等待开火' }}
+            {{ planMealCount ? `已规划 ${planMealCount} 餐` : '等待开火' }}
           </div>
 
           <div v-show="!kitchenImmersive" class="stage-tools">
-            <button type="button" @click="kitchenCabinetOpen = !kitchenCabinetOpen">
-              {{ kitchenCabinetOpen ? '关闭柜门' : '打开柜门' }}
+            <button type="button" :title="kitchenCabinetOpen ? '关闭柜门' : '打开柜门'" @click="kitchenCabinetOpen = !kitchenCabinetOpen">
+              <span class="tool-icon" aria-hidden="true">🚪</span>
+              <span class="tool-text">{{ kitchenCabinetOpen ? '关闭柜门' : '打开柜门' }}</span>
             </button>
-            <button type="button" @click="toggleKitchenTheme">
-              {{ kitchenTheme === 'clay' ? '🎨 科技舱' : '🎨 粘土风' }}
+            <button type="button" :title="kitchenTheme === 'clay' ? '切换科技舱风格' : '切换粘土风'" @click="toggleKitchenTheme">
+              <span class="tool-icon" aria-hidden="true">🎨</span>
+              <span class="tool-text">{{ kitchenTheme === 'clay' ? '科技舱' : '粘土风' }}</span>
             </button>
-            <button type="button" @click="resetKitchenView">↺ 重置视角</button>
+            <button type="button" title="重置厨房视角" @click="resetKitchenView">
+              <span class="tool-icon" aria-hidden="true">↺</span>
+              <span class="tool-text">重置视角</span>
+            </button>
+            <button type="button" :title="kitchenModeToggleLabel" @click="toggleKitchen3D">
+              <span class="tool-icon tool-mode-icon" aria-hidden="true">
+                {{ kitchenForce2D || kitchenSceneError ? '3D' : '2D' }}
+              </span>
+              <span class="tool-text">{{ kitchenModeToggleLabel }}</span>
+            </button>
             <button type="button" class="immersive-btn" @click="enterImmersive">⛶ 全屏沉浸</button>
           </div>
 
@@ -4055,30 +4451,27 @@ onUnmounted(() => {
           </div>
 
           <footer v-show="!kitchenImmersive" ref="kitchenFooterRef" class="kitchen-stage-footer">
-            <div v-if="plan?.meals?.length" class="stage-meal-strip" aria-label="今日三餐卡片">
+            <div v-if="planMealCount" class="stage-meal-strip" aria-label="今日三餐卡片">
               <button
-                v-for="(meal, index) in plan.meals.slice(0, 3)"
-                :key="`${plan.plan_id}-${index}-${meal.name}`"
+                v-for="(meal, index) in plan?.meals || []"
+                :key="`${plan?.plan_id}-${index}-${meal.name}`"
                 type="button"
                 class="stage-meal-card"
                 :title="meal.name"
                 @click="openRecipeBook(index + 1)"
               >
                 <small>
-                  <span>{{ meal.meal_type || ['早餐', '午餐', '晚餐'][index] }}</span>
-                  <span v-if="Number(meal.nutrition?.energy_kcal || 0) > 0">
-                    🔥 {{ Math.round(Number(meal.nutrition?.energy_kcal || 0)) }} kcal
-                  </span>
+                  <span>{{ mealTypeLabel(meal, index) }}</span>
+                  <span v-if="mealCalories(meal) > 0">🔥 {{ mealCalories(meal) }} kcal</span>
                 </small>
                 <strong>{{ meal.name }}</strong>
               </button>
-              <span v-if="plan.meals.length > 3" class="stage-meal-more">+{{ plan.meals.length - 3 }} 餐</span>
             </div>
             <div class="stage-footer-info">
-              <span class="stage-plan-chip" :class="{ ready: Boolean(plan?.meals?.length), planning }">
+              <span class="stage-plan-chip" :class="{ ready: Boolean(planMealCount), planning }">
                 {{
-                  plan?.meals?.length
-                    ? `今日方案 · ${plan.meals.length} 餐`
+                  planMealCount
+                    ? `今日方案 · ${planMealCount} 餐`
                     : planning
                       ? 'AI 正在配餐…'
                       : planError
@@ -4089,13 +4482,17 @@ onUnmounted(() => {
               <span class="stage-summary" :title="kitchenSummaryLine">{{ kitchenSummaryLine }}</span>
             </div>
             <div class="stage-footer-actions">
-              <button type="button" class="stage-book-btn" @click="openRecipeBook()">📖 3D菜谱</button>
-              <button type="button" class="stage-plan-btn" @click="openDrawer('plan')">📋 食谱规划</button>
-              <button type="button" :disabled="planning" @click="generatePlan">
-                {{ planning ? '✨ 配餐中…' : '✨ 生成食谱' }}
-              </button>
-              <button type="button" class="primary" :disabled="!plan?.meals?.length" @click="startKitchenCooking">🍳 开始烹饪</button>
-              <button type="button" class="stage-shopping-btn" @click="oneClickShopping">🛒 一键生成购物清单</button>
+              <div class="stage-actions-secondary">
+                <button type="button" class="stage-book-btn" @click="openRecipeBook()">📖 3D菜谱</button>
+                <button type="button" class="stage-plan-btn" @click="openBookTab('plan')">📋 食谱规划</button>
+                <button type="button" :disabled="planning" @click="generatePlan()">
+                  {{ planning ? '✨ 配餐中…' : '✨ 生成食谱' }}
+                </button>
+              </div>
+              <div class="stage-actions-primary">
+                <button type="button" class="primary" :disabled="!planMealCount" @click="startKitchenCooking">🍳 开始烹饪</button>
+                <button type="button" class="stage-shopping-btn" @click="oneClickShopping">🛒 打开购物清单</button>
+              </div>
             </div>
           </footer>
 
@@ -4120,9 +4517,21 @@ onUnmounted(() => {
         :plan-added="recipeBookPlanTick"
         :shopping="planShoppingGroups"
         :weather="weather"
+        :tab="recipeBookTab"
+        :plan-options="planOptions"
+        :preview-plan="planPreview"
+        :plan-applying="planApplying"
+        :has-health-profile="hasHealthProfile"
+        :plan-error="planError"
+        :favorite-count="favoriteCount"
         @update:open="handleRecipeBookVisibility"
         @update:page="handleRecipeBookPage"
-        @generate="generatePlan"
+        @update:tab="handleRecipeBookTab"
+        @generate="handleBookGenerate"
+        @apply-plan="applyPlanPreview"
+        @scheduled="handleBookFavoriteScheduled"
+        @purchase-favorite="openFavoritePurchaseFromBook"
+        @favorites-changed="handleFavoritesChanged"
         @start-cook="handleRecipeBookStartCook"
         @ask-chef="handleRecipeBookAsk"
         @locate-ingredient="handleRecipeBookLocate"
@@ -4148,8 +4557,20 @@ onUnmounted(() => {
           <button type="button" class="drawer-collapse" title="收起面板" aria-label="收起面板" @click="drawerOpen = false">›</button>
         </header>
 
+        <div class="drawer-book-links" aria-label="打开智膳家庭菜谱">
+          <span class="drawer-book-links-label">📖 智膳家庭菜谱</span>
+          <button type="button" @click="openBookTab('plan')">
+            🍲 食谱规划
+            <small>{{ planMealCount ? `${planMealCount} 餐` : '未生成' }}</small>
+          </button>
+          <button type="button" @click="openBookTab('favorites')">
+            ⭐ 我的收藏
+            <small>{{ favoriteCount }} 道</small>
+          </button>
+        </div>
+
         <div class="kitchen-drawer-body" :class="`is-${activeTab}`">
-          <div v-if="activeTab === 'ai'" class="drawer-pane pane-ai">
+          <div v-show="activeTab === 'ai'" class="drawer-pane pane-ai">
             <Suspense>
               <AiChefChat
                 ref="aiChefRef"
@@ -4158,6 +4579,9 @@ onUnmounted(() => {
                 @open-inventory="openDrawer('inventory')"
                 @open-plan="handleOpenPlanFromAi"
                 @generate-plan="generatePlan"
+                @open-shopping="openAssistantShopping"
+                @recipe-added="handleAssistantRecipeAdded"
+                @favorites-changed="handleFavoritesChanged"
               />
               <template #fallback>
                 <div class="pane-loading">正在点亮 AI 厨师…</div>
@@ -4165,7 +4589,7 @@ onUnmounted(() => {
             </Suspense>
           </div>
 
-          <div v-else-if="activeTab === 'inventory'" class="drawer-pane">
+          <div v-show="activeTab === 'inventory'" class="drawer-pane">
             <div class="pane-heading">
               <div>
                 <strong>家庭库存表</strong>
@@ -4308,440 +4732,85 @@ onUnmounted(() => {
         </div>
           </div>
 
-          <div v-else-if="activeTab === 'plan'" class="drawer-pane pane-plan">
-            <div class="pane-heading">
-              <div>
-                <strong>AI 食谱规划</strong>
-                <span>优先消耗临期食材，缺少的食材自动补购</span>
-              </div>
-            </div>
-        <div class="card plan-controls">
-          <div class="plan-form">
-            <div class="plan-field">
-              <span>规划餐数</span>
-              <el-select v-model="planOptions.meals" style="width: 110px">
-                <el-option
-                  v-for="count in [2, 3, 4, 5, 6]"
-                  :key="count"
-                  :value="count"
-                  :label="`${count} 餐`"
-                />
-              </el-select>
-            </div>
-            <div class="plan-field">
-              <span>份量</span>
-              <el-select v-model="planOptions.servings" style="width: 110px">
-                <el-option :value="1" label="1 人份" />
-                <el-option :value="2" label="2 人份" />
-                <el-option :value="3" label="3 人份" />
-                <el-option :value="4" label="4 人份" />
-                <el-option :value="5" label="5 人份" />
-                <el-option :value="6" label="6 人份" />
-              </el-select>
-            </div>
-            <div class="plan-field">
-              <span>单餐时间</span>
-              <el-select v-model="planOptions.max_minutes" style="width: 120px">
-                <el-option :value="15" label="15 分钟" />
-                <el-option :value="30" label="30 分钟" />
-                <el-option :value="45" label="45 分钟" />
-              </el-select>
-            </div>
-            <div class="plan-field">
-              <span>单餐预算</span>
-              <el-select v-model="planOptions.budget" style="width: 120px">
-                <el-option :value="20" label="20 元内" />
-                <el-option :value="30" label="30 元内" />
-                <el-option :value="50" label="50 元内" />
-                <el-option :value="0" label="不限预算" />
-              </el-select>
-            </div>
-            <p class="plan-weather-hint">天气可在顶部 HUD 切换，当前城市会同步到食谱规划。</p>
-            <div class="plan-field plan-preference">
-              <span>想吃什么 / 要求</span>
-              <el-input
-                v-model="planOptions.preference"
-                maxlength="200"
-                clearable
-                placeholder="例如：今晚想吃红烧肉，少辣，30分钟内搞定"
-              />
-            </div>
-            <el-button
-              type="primary"
-              class="plan-generate-btn"
-              :loading="planning"
-              :disabled="planning"
-              @click="generatePlan"
-            >
-              <el-icon><MagicStick /></el-icon>
-              生成食谱方案
-            </el-button>
-          </div>
-          <p class="plan-hint">
-            {{ planOptions.servings }} 人份 · {{ planOptions.meals }} 餐 · 每餐约 {{ planOptions.max_minutes }} 分钟 · {{ planBudgetText }} · 按你的口味生成，优先消耗临期食材，缺料自动加入补购。
-          </p>
-          <div v-if="!hasHealthProfile" class="plan-profile-hint">
-            <span>💡 还没有完善健康画像，生成本方案前建议先补充。</span>
-            <button type="button" @click="goHealthProfile">去完善健康画像 →</button>
-          </div>
-          <el-alert v-if="planError" :title="planError" type="error" show-icon :closable="false" />
-        </div>
-
-        <template v-if="plan">
-          <div class="card plan-summary">
-            <div class="plan-summary-head">
-              <div>
-                <h3>{{ planSummaryText }}</h3>
-                <el-alert
-                  v-if="planMealShortfall"
-                  type="warning"
-                  :closable="false"
-                  show-icon
-                  class="plan-shortfall"
-                  :title="`💡 提示：当前库存仅够生成 ${planMealShortfall.actual} 餐，建议您去采购后再规划。`"
-                />
-                <p class="plan-meta">
-                  <el-tag size="small" :type="plan.mode === 'ai' ? 'success' : 'info'" effect="plain">{{ plan.mode_label }}</el-tag>
-                  <span v-if="plan.model">模型：{{ plan.model }}</span>
-                  <span>{{ plan.servings || 2 }} 人份</span>
-                  <span v-if="plan.budget">单餐预算 ¥{{ plan.budget }} 内</span>
-                  <span>库存 {{ plan.pantry_count }} 项</span>
-                  <span>方案 #{{ plan.plan_id }}</span>
-                </p>
-              </div>
-              <el-button text @click="plan = null">清除</el-button>
-            </div>
-            <div class="nutrition-totals">
-              <span>总能量 {{ plan.nutrition_totals.energy_kcal }} kcal</span>
-              <span>蛋白质 {{ plan.nutrition_totals.protein_g }} g</span>
-              <span>钠 {{ plan.nutrition_totals.sodium_mg }} mg</span>
-              <span>糖 {{ plan.nutrition_totals.sugar_g }} g</span>
-            </div>
-            <section v-if="planWarnings.length || weatherGuardianTip" class="ai-guardian-card">
-              <div class="ai-guardian-head">
-                <span class="ai-guardian-icon" aria-hidden="true">🛡️</span>
-                <div class="ai-guardian-title">
-                  <strong>AI 专属健康护航</strong>
-                  <span>AI 营养师对您说：</span>
-                </div>
-              </div>
-
-              <div class="ai-guardian-keywords">
-                <span
-                  v-for="keyword in planGuardrailTags"
-                  :key="keyword"
-                  class="ai-guardian-keyword"
-                  style="color: #10B981; font-weight: bold;"
-                >
-                  {{ keyword }}
-                </span>
-              </div>
-
-              <ul class="ai-guardian-list">
-                <li v-if="weatherGuardianTip" class="ai-guardian-weather">
-                  <span class="ai-guardian-dot" aria-hidden="true"></span>
-                  <p v-html="highlightNutrition(weatherGuardianTip)"></p>
-                </li>
-                <li v-if="planOptimizationTip" class="ai-guardian-weather">
-                  <span class="ai-guardian-dot" aria-hidden="true"></span>
-                  <p v-html="highlightNutrition(planOptimizationTip)"></p>
-                </li>
-                <li v-for="(warning, index) in planWarnings" :key="index">
-                  <span class="ai-guardian-dot" aria-hidden="true"></span>
-                  <p v-html="highlightNutrition(warning)"></p>
-                </li>
-              </ul>
-            </section>
-
-            <div class="agent-trace">
-              <div class="trace-head">
-                <div class="trace-title">🤖 AI 营养师的思考过程</div>
-                <button
-                  v-if="planAgentTrace.length > 2"
-                  type="button"
-                  class="trace-toggle"
-                  :aria-expanded="traceExpanded"
-                  @click="traceExpanded = !traceExpanded"
-                >
-                  {{ traceExpanded ? '收起推演过程' : '展开查看完整推演过程' }}
-                  <span class="trace-toggle-arrow" :class="{ 'is-expanded': traceExpanded }">⌄</span>
-                </button>
-              </div>
-              <ol class="agent-timeline" :class="{ 'is-collapsed': !traceExpanded }">
-                <li
-                  v-for="(line, index) in visibleAgentTrace"
-                  :key="index"
-                  class="agent-step"
-                  :class="`tone-${traceTone(line)}`"
-                >
-                  <span class="agent-step-dot">{{ index + 1 }}</span>
-                  <div class="agent-step-content">
-                    <span class="agent-step-label">STEP {{ index + 1 }}</span>
-                    <p>{{ line }}</p>
-                  </div>
-                </li>
-              </ol>
-              <p
-                v-if="!traceExpanded && planAgentTrace.length > 2"
-                class="trace-more-hint"
-              >
-                还有 {{ planAgentTrace.length - visibleAgentTrace.length }} 个推演步骤，展开后可查看完整过程
-              </p>
-            </div>
-            <el-alert
-              v-if="planFocusMissing"
-              type="warning"
-              show-icon
-              :closable="false"
-              class="plan-warning"
-              :title="`💡 AI 已优先考虑临期食材，但最终方案未安排「${planFocusName}」，请手动调整。`"
-            >
-              <ul v-if="plan.rule_vetoes?.length" class="veto-list">
-                <li v-for="(item, index) in plan.rule_vetoes" :key="index">{{ item }}</li>
-              </ul>
-            </el-alert>
-            <el-alert
-              v-else-if="planFocusAdjusted"
-              type="success"
-              show-icon
-              :closable="false"
-              class="plan-warning"
-              :title="`💡 AI 已优先为您安排消耗临期食材「${planFocusName}」。`"
-            />
-          </div>
-
-          <div class="meal-grid">
-            <article v-if="planMissingBreakfast" class="card meal-card is-recorded breakfast-recorded">
-              <div class="meal-cover tone-0">
-                <span class="meal-cover-thumb" aria-hidden="true">🥣</span>
-                <span class="meal-cover-type">早餐</span>
-                <span class="meal-cover-calorie">✅ 已记录</span>
-              </div>
-              <div class="meal-content flex flex-col h-full">
-                <div class="meal-main flex-grow">
-                  <div class="meal-head">
-                    <strong>早餐已记录</strong>
-                    <span class="meal-expand-hint">本方案未单独生成早餐菜谱</span>
-                  </div>
-                  <p class="breakfast-recorded-text">
-                    早餐已按「已完成 / 已记录」处理，不会从今日列表中悄悄消失。若需要单独的早餐食谱，可重新生成三餐方案。
-                  </p>
-                </div>
-              </div>
-            </article>
-            <article
-              v-for="(meal, mealIndex) in plan.meals"
-              :key="meal.meal_type + meal.name"
-              :data-recipe-meal-index="mealIndex"
-              class="card meal-card flex flex-col h-full"
-              :class="{
-                expanded: isMealExpanded(plan, mealIndex),
-                'is-done': isMealDone(plan, mealIndex),
-                'is-book-active': recipeBookOpen && recipeBookPage === mealIndex + 1,
-              }"
-              @click="toggleMealDetails(plan, mealIndex)"
-            >
-              <div class="meal-cover" :class="`tone-${mealIndex % 4}`">
-                <span class="meal-cover-thumb" aria-hidden="true">{{ mealEmoji(meal.name) }}</span>
-                <span class="meal-cover-type">{{ meal.meal_type }}</span>
-                <span class="meal-cover-calorie">🔥 {{ meal.nutrition.energy_kcal || 0 }} kcal</span>
-                <span v-if="isMealDone(plan, mealIndex)" class="meal-done-badge">✅ 已完成 · 已记录</span>
-              </div>
-
-              <div class="meal-content flex flex-col h-full">
-              <div class="meal-main flex-grow">
-              <div class="meal-head">
-                <strong>{{ meal.name }}</strong>
-                <span v-if="meal.version && isMealExpanded(plan, mealIndex)" class="meal-version">{{ meal.version === 'chef' ? '大厨版' : '新手版' }}</span>
-                <button
-                  v-if="isMealExpanded(plan, mealIndex)"
-                  type="button"
-                  class="meal-favorite"
-                  :class="{ active: favoriteIds.has(meal.name) }"
-                  :disabled="favoritingName === meal.name"
-                  @click.stop="toggleFavorite(meal)"
-                >
-                  {{ favoriteIds.has(meal.name) ? '⭐ 已收藏' : '☆ 收藏' }}
-                </button>
-                <button
-                  type="button"
-                  class="meal-remove"
-                  title="从方案中移除这道菜"
-                  @click.stop="removeMeal(plan, mealIndex)"
-                >
-                  删除
-                </button>
-                <span class="meal-expand-hint">
-                  {{ isMealExpanded(plan, mealIndex) ? '收起详情' : '点击查看详情' }}
-                </span>
-              </div>
-              <div
-                v-show="isMealExpanded(plan, mealIndex)"
-                class="meal-ingredient-groups"
-              >
-                <div class="ingredient-group">
-                  <span class="ingredient-group-label">主食材</span>
-                  <div class="meal-ingredients">
-                    <span v-for="ingredient in mainIngredients(meal)" :key="ingredient.name" class="ingredient-chip">
-                      {{ ingredient.name }} {{ ingredient.amount }}
-                      <em v-if="ingredient.expiring">临期</em>
-                    </span>
-                    <span v-if="!mainIngredients(meal).length" class="muted">暂无主料</span>
-                  </div>
-                </div>
-                <template v-if="isMealExpanded(plan, mealIndex)">
-                  <div v-if="auxiliaryIngredients(meal).length" class="ingredient-group">
-                    <span class="ingredient-group-label">辅料</span>
-                    <div class="meal-ingredients">
-                      <span v-for="ingredient in auxiliaryIngredients(meal)" :key="ingredient.name" class="ingredient-chip auxiliary">
-                        {{ ingredient.name }} {{ ingredient.amount }}
-                      </span>
-                    </div>
-                  </div>
-                </template>
-              </div>
-
-              <button
-                v-if="mealMissing(meal).length"
-                type="button"
-                class="meal-shopping-tag"
-                @click.stop="openShoppingList"
-              >
-                ⚠️ {{ mealMissing(meal).length }} 种食材，去采购
-              </button>
-
-              <template v-if="isMealExpanded(plan, mealIndex)">
-              <div class="meal-nutrition">
-                <span>能量 {{ meal.nutrition.energy_kcal || 0 }} kcal</span>
-                <span>蛋白质 {{ meal.nutrition.protein_g || 0 }} g</span>
-                <span>钠 {{ meal.nutrition.sodium_mg || 0 }} mg</span>
-                <span>糖 {{ meal.nutrition.sugar_g || 0 }} g</span>
-              </div>
-              <div v-if="mealMissing(meal).length" class="meal-missing-block">
-                <div class="meal-missing-title">这道菜需要补购（{{ mealMissing(meal).length }}）</div>
-                <div class="meal-missing-chips">
-                  <span v-for="item in mealMissing(meal)" :key="item.name" class="meal-missing-chip">
-                    {{ item.name }} {{ item.amount }}
-                  </span>
-                </div>
-              </div>
-              <p v-else class="meal-ready">这道菜食材已齐，可以直接做</p>
-              </template>
-              </div>
-
-              <div class="meal-card-bottom mt-auto">
-                <div class="meal-card-foot">
-                  <el-button class="ask-assistant" plain round @click.stop="askAssistant(meal)">
-                    ❓ 问助手
-                  </el-button>
-                  <el-button
-                    class="start-cooking"
-                    type="primary"
-                    round
-                    :disabled="isMealDone(plan, mealIndex)"
-                    @click.stop="startCooking(plan, meal, mealIndex)"
-                  >
-                    {{ isMealDone(plan, mealIndex) ? '✅ 已完成' : '👨‍🍳 开始烹饪' }}
-                  </el-button>
-                </div>
-
-                <div v-if="mealExerciseTip(meal)" class="meal-exercise-tip">
-                  {{ mealExerciseTip(meal) }}
-                </div>
-              </div>
-              </div>
-            </article>
-          </div>
-
-          <div class="card plan-extra">
-            <div v-if="plan.shopping_list.length || plan.meals.some((meal) => (meal.missing || []).length)" class="shopping">
-              <div class="shopping-head">
-                <div class="shopping-heading">
-                  <div class="trace-title">全部需要补购（合计）</div>
-                  <p class="shopping-sub">按类别汇总，一眼看清还差什么。</p>
-                </div>
-                <div class="shopping-head-actions">
-                  <el-button type="success" size="small" @click="oneClickShopping">🛒 生成采购清单</el-button>
-                </div>
-              </div>
-              <el-collapse v-model="shoppingCollapse" class="shopping-collapse">
-                <el-collapse-item name="fresh">
-                  <template #title>
-                    <span class="shopping-section-title">🛒 生鲜食材（需购买）</span>
-                    <span class="shopping-count">{{ planShoppingGroups.fresh.length }} 项</span>
-                  </template>
-                  <div v-if="planShoppingGroups.fresh.length" class="shopping-rows">
-                    <div v-for="item in planShoppingGroups.fresh" :key="item.name" class="shopping-row">
-                      <strong>{{ item.name }}</strong>
-                      <span>{{ item.amount }}</span>
-                    </div>
-                  </div>
-                  <p v-else class="hint">暂无生鲜缺口</p>
-                </el-collapse-item>
-                <el-collapse-item name="staples">
-                  <template #title>
-                    <span class="shopping-section-title">🧂 常备调料（家里有的可跳过）</span>
-                    <span class="shopping-count">{{ planShoppingGroups.staples.length }} 项</span>
-                  </template>
-                  <div v-if="planShoppingGroups.staples.length" class="shopping-rows">
-                    <div v-for="item in planShoppingGroups.staples" :key="item" class="shopping-row">
-                      <strong>{{ item }}</strong>
-                      <span class="muted">常备物资</span>
-                    </div>
-                  </div>
-                  <p v-else class="hint">暂无调料缺口</p>
-                </el-collapse-item>
-              </el-collapse>
-            </div>
-            <p class="plan-disclaimer">{{ plan.disclaimer }}</p>
-          </div>
-        </template>
-
-        <div v-else class="card empty-plan">
-          <el-icon><Dish /></el-icon>
-          <p>点击「生成食谱方案」，告诉 Agent 想吃什么；没有库存的食材会自动加入补购清单。</p>
-        </div>
-
-        <div v-if="history.length" class="card history-card">
-          <div class="trace-title">最近方案</div>
-          <div class="history-list">
-            <button v-for="item in history" :key="item.id" type="button" class="history-item" @click="openHistory(item)">
-              <span>#{{ item.id }} · {{ item.mode === 'ai' ? 'AI 规划' : '智能规划' }}</span>
-              <span>{{ item.created_at?.replace('T', ' ').slice(0, 16) }}</span>
-            </button>
-          </div>
-        </div>
-          </div>
-
-          <div v-else-if="activeTab === 'shopping'" class="drawer-pane pane-shopping">
+          <div v-show="activeTab === 'shopping'" class="drawer-pane pane-shopping">
             <div class="shop-pane-scroll">
               <div class="pane-heading shop-pane-heading">
                 <div>
                   <strong>家庭采购清单</strong>
-                  <span>当前食谱缺料 · 生鲜与常备调料分开整理</span>
+                  <span>当前食谱缺料 · 生鲜、主食与常备调料分开整理</span>
+                  <small class="shop-heading-tip">可先选规格采购，或生成清单交给家人。</small>
+                  <small v-if="shoppingSource" class="shop-source-note">
+                    来自收藏「{{ shoppingSource.name }}」· 已补充缺失食材，不会直接扣库存或自动下单。
+                  </small>
                 </div>
-                <button
-                  type="button"
-                  class="pane-action"
-                  :disabled="!plan && !shoppingExtras.length"
-                  @click="openShoppingList"
-                >
-                  选规格采购
-                </button>
+              </div>
+
+              <div class="shop-summary" role="status" aria-live="polite">
+                <span class="shop-summary-pill needs">需补购 <b>{{ activeShoppingCount }}</b> 项</span>
+                <span class="shop-summary-pill staple">常备 <b>{{ planShoppingGroups.staples.length }}</b> 项</span>
+                <span class="shop-summary-pill skipped" :class="{ muted: !skippedStapleItems.length }">
+                  已跳过 <b>{{ skippedStapleItems.length }}</b> 项
+                </span>
+              </div>
+
+              <div class="shop-action-bar">
+                <p class="shop-action-lead">选规格：勾选食材与规格，确认后完成本次采购并更新清单；生成清单：汇总后复制 / 导出 / 打印。</p>
+                <div class="shop-action-buttons">
+                  <button
+                    type="button"
+                    class="shop-action-btn primary"
+                    :disabled="!hasShoppingGap"
+                    :title="hasShoppingGap ? '打开规格选择：按食材选择规格、数量，确认后完成本次采购并更新清单' : shoppingActionReason"
+                    @click="openShoppingList"
+                  >
+                    <span class="shop-action-icon" aria-hidden="true">🛒</span>
+                    <span class="shop-action-copy">
+                      <strong>选规格采购</strong>
+                      <small>{{ hasShoppingGap ? '按食材选 SKU · 数量' : '暂无可选规格' }}</small>
+                    </span>
+                    <em v-if="selectedSpecCount" class="shop-action-badge">已选 {{ selectedSpecCount }} 项规格</em>
+                  </button>
+                  <button
+                    type="button"
+                    class="shop-action-btn secondary"
+                    :disabled="!plan && !shoppingExtras.length"
+                    title="汇总当前需补购项，供复制 / 导出 / 打印"
+                    @click="generateShoppingList"
+                  >
+                    <span class="shop-action-icon" aria-hidden="true">📋</span>
+                    <span class="shop-action-copy">
+                      <strong>生成采购清单</strong>
+                      <small>复制 / 导出 / 打印</small>
+                    </span>
+                  </button>
+                </div>
+                <p v-if="!hasShoppingGap" class="shop-action-reason">{{ shoppingActionReason }}</p>
               </div>
 
               <template v-if="plan || shoppingExtras.length">
+                <div v-if="!activeShoppingCount" class="shop-ready-banner">
+                  <span aria-hidden="true">✅</span>
+                  <p>{{ shoppingReadyCopy }}</p>
+                </div>
+
                 <section class="shopping-tab-card shop-fresh-card">
                   <div class="shopping-tab-head">
                     <div>
                       <strong>🥬 生鲜补购</strong>
-                      <small>缺料清单 · 按电商售卖单位展示</small>
+                      <small>缺料清单 · 按可售规格采购</small>
                     </div>
                     <span class="shop-count">{{ planShoppingGroups.fresh.length }} 项</span>
                   </div>
                   <ul v-if="planShoppingGroups.fresh.length" class="shop-item-list">
-                    <li v-for="item in planShoppingGroups.fresh" :key="item.name">
-                      <span class="shop-item-name">{{ item.name }}</span>
+                    <li
+                      v-for="item in planShoppingGroups.fresh"
+                      :key="item.name"
+                      :class="{ 'is-favorite-gap': isShoppingHighlighted(item.name) }"
+                    >
+                      <span class="shop-item-name">
+                        {{ item.name }}
+                        <em v-if="shoppingHighlightLabel(item.name)" class="shop-favorite-badge">{{ shoppingHighlightLabel(item.name) }}</em>
+                      </span>
                       <span class="shop-item-amount">{{ item.amount || '适量' }}</span>
                     </li>
                   </ul>
@@ -4752,18 +4821,62 @@ onUnmounted(() => {
                   </div>
                 </section>
 
+                <section v-if="planShoppingGroups.grains.length" class="shopping-tab-card shop-grains-card">
+                  <div class="shopping-tab-head">
+                    <div>
+                      <strong>🍚 主食 / 杂粮</strong>
+                      <small>按食谱份量展示 · 规格按可售份量换算</small>
+                    </div>
+                    <span class="shop-count">{{ planShoppingGroups.grains.length }} 项</span>
+                  </div>
+                  <ul class="shop-item-list is-grains">
+                    <li
+                      v-for="item in planShoppingGroups.grains"
+                      :key="item.name"
+                      :class="{ 'is-favorite-gap': isShoppingHighlighted(item.name) }"
+                    >
+                      <span class="shop-item-main">
+                        <span class="shop-item-name">
+                          {{ item.name }}
+                          <em v-if="shoppingHighlightLabel(item.name)" class="shop-favorite-badge">{{ shoppingHighlightLabel(item.name) }}</em>
+                        </span>
+                        <small class="shop-item-note">{{ item.note }}</small>
+                      </span>
+                      <span class="shop-item-amount">{{ item.amount }}</span>
+                    </li>
+                  </ul>
+                </section>
+
                 <section class="shopping-tab-card shop-staples-card">
                   <div class="shopping-tab-head">
                     <div>
                       <strong>🧂 常备调料</strong>
-                      <small>家里有的可跳过，缺什么补什么</small>
+                      <small>家里已有的可勾选跳过，保留在清单中随时恢复</small>
                     </div>
                     <span class="shop-count">{{ planShoppingGroups.staples.length }} 项</span>
                   </div>
                   <ul v-if="planShoppingGroups.staples.length" class="shop-item-list is-staples">
-                    <li v-for="item in planShoppingGroups.staples" :key="item">
-                      <span class="shop-item-name">{{ item }}</span>
-                      <span class="shop-item-amount">常备</span>
+                    <li
+                      v-for="item in planShoppingGroups.staples"
+                      :key="item"
+                      :class="{ 'is-skipped': isStapleSkipped(item), 'is-favorite-gap': isShoppingHighlighted(item) }"
+                    >
+                      <span class="shop-item-main">
+                        <span class="shop-item-name">
+                          {{ item }}
+                          <em v-if="shoppingHighlightLabel(item)" class="shop-favorite-badge">{{ shoppingHighlightLabel(item) }}</em>
+                        </span>
+                        <small v-if="isStapleSkipped(item)" class="shop-item-note">已跳过采购 · 不计入需补购</small>
+                      </span>
+                      <label class="shop-skip-toggle" :class="{ checked: isStapleSkipped(item) }">
+                        <input
+                          type="checkbox"
+                          :checked="isStapleSkipped(item)"
+                          :aria-label="isStapleSkipped(item) ? `恢复 ${item} 采购` : `${item} 家中已有，跳过采购`"
+                          @change="toggleStapleSkipped(item)"
+                        />
+                        <span>{{ isStapleSkipped(item) ? '恢复采购' : '家中已有，跳过' }}</span>
+                      </label>
                     </li>
                   </ul>
                   <div v-else class="shop-empty-state">
@@ -4774,27 +4887,19 @@ onUnmounted(() => {
                 </section>
 
                 <p class="shop-hint">
-                  清单会随食谱替换实时更新；复制、导出或打印后可交给家人按单采购。
+                  清单会随食谱替换实时更新；跳过项仅为本次采购口径，不影响库存与食谱。
                 </p>
               </template>
 
               <div v-else class="pane-empty shop-empty-plan">
                 <span>🛒</span>
                 <p>还没有食谱方案，先去「食谱规划」生成一份，再回来查看自动汇总的采购清单。</p>
-                <button type="button" class="pane-action primary" @click="openDrawer('plan')">去生成食谱</button>
+                <button type="button" class="pane-action primary" @click="openBookTab('plan')">去生成食谱</button>
               </div>
             </div>
 
             <footer class="shop-pane-footer">
               <div class="shop-footer-main">
-                <button
-                  type="button"
-                  class="shop-footer-btn primary"
-                  :disabled="!plan && !shoppingExtras.length"
-                  @click="generateShoppingList"
-                >
-                  生成采购清单
-                </button>
                 <button
                   type="button"
                   class="shop-footer-btn"
@@ -4821,15 +4926,12 @@ onUnmounted(() => {
                 </button>
               </div>
               <div class="shop-footer-links">
-                <button type="button" class="shop-text-btn" @click="openDrawer('plan')">← 返回食谱规划</button>
+                <button type="button" class="shop-text-btn" @click="openBookTab('plan')">← 返回食谱规划</button>
                 <button type="button" class="shop-text-btn" @click="openRecipeBook()">📖 3D菜谱</button>
               </div>
             </footer>
           </div>
 
-          <div v-else-if="activeTab === 'favorites'" class="drawer-pane pane-favorites">
-            <FavoritesView />
-          </div>
         </div>
       </aside>
 
@@ -5029,17 +5131,18 @@ onUnmounted(() => {
 
     <PantrySmartImport ref="smartImport" @imported="load" />
 
-    <el-dialog v-model="shoppingOpen" class="shopping-dialog" width="min(96vw, 920px)">
+    <el-dialog v-model="shoppingOpen" class="shopping-dialog" width="min(96vw, 960px)" @closed="handleShoppingDialogClosed">
       <template #header>
         <div class="shopping-dialog-title">
-          购物清单
+          <span>选规格采购</span>
           <el-tag v-if="shoppingSource" size="small" type="info">
             来自：{{ shoppingSource.name }}
           </el-tag>
         </div>
+        <p class="shopping-dialog-sub">按食材勾选规格与数量；确认后完成本次采购并回填清单，食谱本身不会改动。</p>
       </template>
       <div class="shopping-toolbar">
-        <p class="hint">生鲜按电商实际售卖单位展示，括号内保留菜谱用量；调料请按家里实际情况勾选补货。</p>
+        <p class="hint">生鲜与主食按可售规格展示，括号内保留菜谱用量；常备调料不勾选默认视为家中已有、跳过采购。</p>
         <div class="shopping-toolbar-actions">
           <el-button text size="small" @click="copyShoppingList">复制清单</el-button>
           <el-button text size="small" @click="saveShoppingList">💾 保存清单</el-button>
@@ -5051,7 +5154,7 @@ onUnmounted(() => {
         <section class="shopping-column">
           <div class="shopping-column-head">
             <div>
-              <strong>生鲜缺料</strong>
+              <strong>生鲜 / 主食杂粮缺料</strong>
               <span>即时配送</span>
             </div>
             <el-checkbox v-model="allShoppingSelected" size="small">全选生鲜</el-checkbox>
@@ -5063,14 +5166,19 @@ onUnmounted(() => {
                 <strong>{{ row.sku }}</strong>
                 <span class="usage-tip">对应菜谱用量：{{ row.recipeAmount }}</span>
               </div>
-              <el-select v-model="row.specId" size="small" class="spec-select">
-                <el-option v-for="spec in row.specs" :key="spec.id" :label="specLabel(spec)" :value="spec.id" />
+              <el-select v-model="row.specId" size="small" class="spec-select" :title="currentSpec(row).label">
+                <el-option v-for="spec in row.specs" :key="spec.id" :label="spec.label" :value="spec.id">
+                  <span class="spec-option">
+                    <span>{{ spec.label }}</span>
+                    <b>{{ formatPrice(spec.price) }}</b>
+                  </span>
+                </el-option>
               </el-select>
               <span class="product-price">{{ formatPrice(rowPrice(row)) }}</span>
             </div>
           </div>
           <p v-else class="hint">✅ 生鲜已备齐，本次无需即时配送。</p>
-          <p class="hint">已选 {{ selectedShoppingCount }} / {{ shoppingFreshRows.length }} 项生鲜。</p>
+          <p class="hint">已选 {{ selectedShoppingCount }} / {{ shoppingFreshRows.length }} 项食材（含主食杂粮）。</p>
         </section>
 
         <section class="shopping-column shopping-staples">
@@ -5088,8 +5196,19 @@ onUnmounted(() => {
                 <strong>{{ item.name }}</strong>
                 <span>{{ item.sku }}</span>
               </div>
-              <el-select v-model="item.specId" size="small" class="spec-select" @change="resetStaplesCart">
-                <el-option v-for="spec in item.specs" :key="spec.id" :label="specLabel(spec)" :value="spec.id" />
+              <el-select
+                v-model="item.specId"
+                size="small"
+                class="spec-select"
+                :title="currentSpec(item).label"
+                @change="resetStaplesCart"
+              >
+                <el-option v-for="spec in item.specs" :key="spec.id" :label="spec.label" :value="spec.id">
+                  <span class="spec-option">
+                    <span>{{ spec.label }}</span>
+                    <b>{{ formatPrice(spec.price) }}</b>
+                  </span>
+                </el-option>
               </el-select>
               <span class="product-price">{{ formatPrice(rowPrice(item)) }}</span>
             </div>
@@ -5110,8 +5229,8 @@ onUnmounted(() => {
       </div>
 
       <template #footer>
-        <el-button text type="primary" class="offline-buy-button" @click="openOfflineMemo">
-          🏪 去附近超市买
+        <el-button type="success" plain class="offline-buy-button" @click="openOfflineMemo">
+          🏪 线下采购备忘录
         </el-button>
         <el-button type="primary" size="large" :loading="shoppingPurchasing" :disabled="!canCheckout" @click="checkoutShopping">
           {{ ctaLabel }}
@@ -5119,7 +5238,12 @@ onUnmounted(() => {
       </template>
     </el-dialog>
 
-    <OfflineShoppingMemo v-model="offlineMemoOpen" :items="offlineMemoItems" />
+    <OfflineShoppingMemo
+      v-model="offlineMemoOpen"
+      :items="offlineMemoItems"
+      :city="weather.city || '当前位置'"
+      :weather-summary="shoppingMapWeather"
+    />
 
     <el-dialog v-model="rescueOpen" title="临期拯救食谱" width="min(94vw, 620px)">
       <template v-if="rescuePlan">
@@ -8170,6 +8294,11 @@ onUnmounted(() => {
 }
 
 :global(.shopping-dialog) {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--kitchen-hud-bottom, 62px) - 20px);
+  margin-top: 8px !important;
+  overflow: hidden;
   border: 1px solid rgba(190, 162, 119, 0.28) !important;
   border-radius: 22px !important;
   background:
@@ -8179,18 +8308,22 @@ onUnmounted(() => {
 }
 
 :global(.shopping-dialog .el-dialog__header) {
+  flex: 0 0 auto;
   padding: 18px 20px 10px;
   margin: 0;
 }
 
 :global(.shopping-dialog .el-dialog__body) {
-  max-height: calc(100vh - 230px);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 8px 20px 14px;
 }
 
 :global(.shopping-dialog .el-dialog__footer) {
+  flex: 0 0 auto;
   padding: 10px 20px 16px;
   border-top: 1px solid rgba(190, 162, 119, 0.22);
   background: rgba(255, 251, 242, 0.78);
@@ -8316,6 +8449,14 @@ onUnmounted(() => {
   color: #173e32;
   font-size: 16px;
   font-weight: 700;
+}
+
+.shopping-dialog-sub {
+  margin: 5px 0 0;
+  color: #557065;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.55;
 }
 
 .shopping-dialog-head {
@@ -8875,9 +9016,41 @@ onUnmounted(() => {
     padding: 12px 16px;
   }
 }
-@media (max-width: 640px) {
+@media (max-width: 820px) {
+  :global(.shopping-dialog) {
+    margin-top: 8px !important;
+  }
+
   .shopping-columns {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  /* 手机端规格采购使用 HUD 下方全屏面板，避免底部安全区/浏览器栏遮住确认按钮。 */
+  :global(.shopping-dialog) {
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: calc(100vh - var(--kitchen-hud-bottom, 62px));
+    height: calc(100dvh - var(--kitchen-hud-bottom, 62px));
+    max-height: calc(100vh - var(--kitchen-hud-bottom, 62px));
+    max-height: calc(100dvh - var(--kitchen-hud-bottom, 62px));
+    margin: 0 !important;
+    border-right: 0 !important;
+    border-left: 0 !important;
+    border-radius: 0 !important;
+  }
+
+  :global(.shopping-dialog .el-dialog__header) {
+    padding: 14px 14px 8px;
+  }
+
+  :global(.shopping-dialog .el-dialog__body) {
+    padding: 6px 14px 12px;
+  }
+
+  :global(.shopping-dialog .el-dialog__footer) {
+    padding: 9px 14px calc(12px + env(safe-area-inset-bottom));
   }
 }
 
@@ -8907,7 +9080,7 @@ onUnmounted(() => {
 
 .product-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 168px 58px;
+  grid-template-columns: auto minmax(0, 1fr) 184px 62px;
   align-items: center;
   gap: 8px;
 }
@@ -8923,7 +9096,22 @@ onUnmounted(() => {
 }
 
 .spec-select {
-  width: 168px;
+  width: 184px;
+}
+
+.spec-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.spec-option > b {
+  flex: none;
+  color: #b96e12;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .product-price {
@@ -8947,17 +9135,33 @@ onUnmounted(() => {
 
 .staple-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 148px 58px;
+  grid-template-columns: auto minmax(0, 1fr) 62px;
+  grid-template-areas:
+    "check main price"
+    "check spec spec";
   align-items: center;
-  gap: 7px;
+  gap: 6px 8px;
   background: #fff;
   border: 1px solid #efdcc0;
   border-radius: 8px;
-  padding: 7px 8px;
+  padding: 8px;
+}
+
+.staple-row > .el-checkbox {
+  grid-area: check;
+}
+
+.staple-row .staple-main {
+  grid-area: main;
 }
 
 .staple-row .spec-select {
-  width: 148px;
+  grid-area: spec;
+  width: 100%;
+}
+
+.staple-row .product-price {
+  grid-area: price;
 }
 
 .staple-main {
@@ -9622,6 +9826,121 @@ onUnmounted(() => {
   justify-content: flex-end;
 }
 
+/* 手机专用：家庭名 + 邀请码 + 天气同一行横向滚动，桌面端不渲染。 */
+.hud-mobile-strip {
+  display: none;
+}
+
+.hud-mobile-family,
+.hud-mobile-invite {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: #f8f4e7;
+  background: rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+}
+
+.hud-mobile-family {
+  max-width: 180px;
+}
+
+.hud-mobile-family-avatar {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  border-radius: 50%;
+  color: #123a2e;
+  background: linear-gradient(145deg, #d8f7e6, #94dfbd);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.hud-mobile-family strong {
+  overflow: hidden;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-mobile-invite {
+  border-color: rgba(255, 209, 138, 0.28);
+  color: #ffe9c2;
+  background: rgba(255, 209, 138, 0.09);
+}
+
+.hud-mobile-invite span,
+.hud-mobile-invite em {
+  color: rgba(255, 233, 194, 0.62);
+  font-size: 9.5px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.hud-mobile-invite b {
+  flex: 0 0 auto;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.hud-mobile-weather {
+  flex: 0 0 auto;
+}
+
+.hud-mobile-weather :deep(.weather-widget) {
+  color: #f8f4e7;
+}
+
+.hud-mobile-weather :deep(.weather-trigger) {
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: #f8f4e7;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: none;
+}
+
+.hud-mobile-weather :deep(.weather-line strong),
+.hud-mobile-weather :deep(.weather-line span),
+.hud-mobile-weather :deep(.weather-chevron) {
+  color: #f8f4e7;
+  white-space: nowrap;
+}
+
+.hud-mobile-weather :deep(.weather-line strong) {
+  max-width: 76px;
+}
+
+.hud-mobile-weather :deep(.weather-menu) {
+  color: #244336;
+  background: #fffdf7;
+  border-color: rgba(134, 170, 151, 0.28);
+}
+
+.hud-more-wrap {
+  display: none;
+}
+
+.hud-more-btn {
+  font-size: 19px;
+  letter-spacing: 1px;
+}
+
+:global(.hud-more-popper .el-dropdown-menu__item) {
+  min-height: 38px;
+  color: #23483a;
+  font-size: 12px;
+}
+
 .hud-family {
   display: flex;
   align-items: center;
@@ -10113,6 +10432,24 @@ onUnmounted(() => {
   max-width: 300px;
 }
 
+.tool-icon {
+  display: inline-block;
+  margin-right: 5px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.tool-text {
+  white-space: nowrap;
+}
+
+.tool-mode-icon {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
 .stage-tools button,
 .immersive-toolbar button,
 .stage-footer-actions button {
@@ -10164,15 +10501,22 @@ onUnmounted(() => {
   background: linear-gradient(145deg, #fff0d4, #f6ce92);
 }
 
+/* 购物清单是厨房主行动的并列入口，必须像可点击主按钮，而不是禁用态。 */
 .stage-footer-actions button.stage-shopping-btn {
-  color: #ffe3b5;
-  border-color: rgba(255, 203, 125, 0.36);
-  background: rgba(255, 178, 78, 0.14);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.52);
+  background: #184a3c;
+  box-shadow: 0 6px 16px rgba(3, 20, 24, 0.24);
 }
 
 .stage-footer-actions button.stage-shopping-btn:hover {
-  border-color: rgba(255, 211, 147, 0.66);
-  background: rgba(255, 178, 78, 0.24);
+  border-color: #ffffff;
+  background: #1f5c4a;
+}
+
+.stage-actions-secondary,
+.stage-actions-primary {
+  display: contents;
 }
 
 .stage-footer-actions button:disabled {
@@ -10806,6 +11150,56 @@ onUnmounted(() => {
   background: linear-gradient(145deg, #fffdf5, #dff4e9);
 }
 
+.drawer-book-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 7px 12px;
+  overflow-x: auto;
+  border-bottom: 1px solid rgba(126, 162, 141, 0.12);
+  background: rgba(250, 253, 246, 0.72);
+  scrollbar-width: none;
+}
+
+.drawer-book-links::-webkit-scrollbar {
+  display: none;
+}
+
+.drawer-book-links-label {
+  flex: 0 0 auto;
+  color: #8a9b8b;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.drawer-book-links button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border: 1px solid rgba(133, 166, 140, 0.24);
+  border-radius: 999px;
+  color: #4f6c5a;
+  font: inherit;
+  font-size: 9.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(255, 253, 246, 0.9);
+}
+
+.drawer-book-links button:hover {
+  border-color: rgba(77, 134, 100, 0.4);
+  color: #2d6049;
+  background: #fffdf5;
+}
+
+.drawer-book-links button small {
+  color: #93a294;
+  font-size: 8.5px;
+}
+
 .kitchen-drawer-body {
   flex: 1;
   min-height: 0;
@@ -11275,13 +11669,306 @@ onUnmounted(() => {
 }
 
 .shop-pane-heading {
-  align-items: center;
+  align-items: flex-start;
+  margin-bottom: 9px;
 }
 
-.shop-pane-heading .pane-action {
-  border-color: rgba(176, 146, 98, 0.34);
-  background: rgba(255, 252, 244, 0.86);
-  color: #6e542f;
+.shop-heading-tip {
+  margin-top: 4px;
+  color: #5e7466 !important;
+  font-size: 11px !important;
+  font-weight: 550;
+  line-height: 1.55;
+}
+
+.shop-source-note {
+  display: block;
+  margin-top: 5px;
+  padding: 5px 7px;
+  border: 1px solid #f0dfba;
+  border-radius: 7px;
+  color: #8a652e !important;
+  font-size: 9.5px !important;
+  line-height: 1.55;
+  background: #fff9ec;
+}
+
+.shop-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 9px;
+}
+
+.shop-summary-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  min-height: 26px;
+  padding: 4px 9px;
+  border: 1px solid rgba(169, 139, 91, 0.3);
+  border-radius: 999px;
+  color: #5e4d34;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.2;
+  background: rgba(255, 252, 244, 0.9);
+}
+
+.shop-summary-pill b {
+  color: #224e3d;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.shop-summary-pill.needs {
+  border-color: rgba(44, 125, 95, 0.36);
+  color: #245b46;
+  background: rgba(231, 249, 239, 0.94);
+}
+
+.shop-summary-pill.needs b {
+  color: #15523c;
+}
+
+.shop-summary-pill.skipped {
+  border-color: rgba(155, 143, 121, 0.32);
+  color: #665c4c;
+  background: rgba(247, 243, 234, 0.92);
+}
+
+.shop-summary-pill.skipped.muted {
+  color: #767b72;
+  background: rgba(248, 247, 242, 0.86);
+}
+
+.shop-action-bar {
+  margin-bottom: 11px;
+  padding: 11px;
+  border: 1px solid rgba(89, 143, 116, 0.32);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(191, 235, 213, 0.52), transparent 52%),
+    linear-gradient(155deg, rgba(250, 255, 251, 0.98), rgba(237, 250, 243, 0.94));
+  box-shadow: 0 8px 20px rgba(31, 83, 62, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.shop-action-lead {
+  margin: 0 0 8px;
+  color: #496356;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.shop-action-buttons {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.shop-action-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 7px 10px;
+  border-radius: 13px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  transition:
+    background-color 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.shop-action-btn.primary {
+  color: #ffffff;
+  border: 1px solid #143f31;
+  background-color: #1f6650;
+  background-image: linear-gradient(145deg, #2b7d60, #15513e 72%);
+  box-shadow: 0 7px 16px rgba(21, 81, 62, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.shop-action-btn.primary:hover:not(:disabled) {
+  color: #ffffff;
+  border-color: #0f3529;
+  background-color: #175843;
+  background-image: linear-gradient(145deg, #237055, #104735 72%);
+  box-shadow: 0 9px 20px rgba(16, 71, 53, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transform: translateY(-1px);
+}
+
+.shop-action-btn.primary:active:not(:disabled) {
+  color: #ffffff;
+  background-color: #0f4937;
+  background-image: linear-gradient(145deg, #1c6149, #0b3b2c 72%);
+  box-shadow: inset 0 2px 4px rgba(5, 38, 28, 0.3);
+  transform: translateY(0);
+}
+
+.shop-action-btn.secondary {
+  color: #1f5844;
+  border: 1px solid #7cb89f;
+  background-color: #f5fcf8;
+  background-image: linear-gradient(155deg, #ffffff, #eaf8f0);
+  box-shadow: 0 5px 12px rgba(35, 99, 76, 0.08);
+}
+
+.shop-action-btn.secondary:hover:not(:disabled) {
+  color: #143f30;
+  border-color: #4f9b7b;
+  background-color: #e8f8ef;
+  background-image: linear-gradient(155deg, #ffffff, #ddf3e7);
+  box-shadow: 0 7px 16px rgba(35, 99, 76, 0.14);
+  transform: translateY(-1px);
+}
+
+.shop-action-btn.secondary:active:not(:disabled) {
+  color: #123a2c;
+  border-color: #3b866a;
+  background-color: #d5eee1;
+  background-image: none;
+  box-shadow: inset 0 1px 2px rgba(25, 82, 61, 0.14);
+  transform: translateY(0);
+}
+
+.shop-action-btn:focus-visible {
+  outline: 3px solid rgba(46, 143, 112, 0.42);
+  outline-offset: 2px;
+}
+
+.shop-action-btn:disabled {
+  opacity: 1;
+  border-color: #c2d3ca;
+  color: #4f6356;
+  background-color: #e7eee9;
+  background-image: none;
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.shop-action-btn.primary:disabled,
+.shop-action-btn.secondary:disabled {
+  opacity: 1;
+  border-color: #c2d3ca;
+  color: #4f6356;
+  background-color: #e7eee9;
+  background-image: none;
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.shop-action-btn:disabled .shop-action-copy small {
+  color: #52665a;
+}
+
+.shop-action-icon {
+  flex: 0 0 auto;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.shop-action-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shop-action-copy strong {
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.shop-action-copy small {
+  color: currentColor;
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 1.35;
+  opacity: 0.88;
+  white-space: nowrap;
+}
+
+.shop-action-btn.primary .shop-action-copy small {
+  color: #e6fff4;
+  opacity: 0.94;
+}
+
+.shop-action-badge {
+  flex: 0 0 auto;
+  padding: 3px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 999px;
+  color: #15513e;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 800;
+  white-space: nowrap;
+  background: #d9f7e7;
+}
+
+.shop-action-reason {
+  margin: 7px 1px 0;
+  color: #566b5e;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.shop-ready-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 10px;
+  padding: 9px 11px;
+  border: 1px solid rgba(91, 154, 119, 0.36);
+  border-radius: 13px;
+  color: #2c6147;
+  background: linear-gradient(155deg, rgba(246, 255, 249, 0.96), rgba(230, 248, 237, 0.9));
+}
+
+.shop-ready-banner span {
+  flex: 0 0 auto;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+.shop-ready-banner p {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+@media (max-width: 600px) {
+  .shop-action-buttons {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shop-action-btn {
+    min-height: 44px;
+  }
+
+  .shop-action-copy small {
+    white-space: normal;
+  }
+
+  .shop-skip-toggle {
+    white-space: normal;
+    text-align: left;
+  }
 }
 
 .shopping-tab-card {
@@ -11296,6 +11983,11 @@ onUnmounted(() => {
 .shopping-tab-card.shop-staples-card {
   background: linear-gradient(155deg, rgba(255, 252, 242, 0.95), rgba(246, 239, 220, 0.92));
   border-color: rgba(199, 166, 111, 0.3);
+}
+
+.shopping-tab-card.shop-grains-card {
+  border-color: rgba(122, 158, 109, 0.34);
+  background: linear-gradient(155deg, rgba(252, 255, 246, 0.96), rgba(239, 248, 228, 0.92));
 }
 
 .shopping-tab-head {
@@ -11357,7 +12049,19 @@ onUnmounted(() => {
 }
 
 .shop-item-list.is-staples li {
+  align-items: center;
   background: rgba(255, 251, 241, 0.82);
+}
+
+.shop-item-list.is-grains li {
+  background: rgba(251, 255, 244, 0.86);
+}
+
+.shop-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .shop-item-name {
@@ -11366,6 +12070,89 @@ onUnmounted(() => {
   color: #40543c;
   font-size: 12.5px;
   font-weight: 650;
+}
+
+.shop-item-note {
+  color: #758477;
+  font-size: 9.5px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.shop-item-list.is-staples .shop-item-name {
+  font-size: 12px;
+}
+
+.shop-item-list li.is-favorite-gap {
+  border-color: #edcf9d;
+  background: #fff9e9;
+  box-shadow: inset 3px 0 0 #dfae5e;
+}
+
+.shop-favorite-badge {
+  display: inline-flex;
+  margin-left: 4px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: #95601d;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 700;
+  vertical-align: middle;
+  background: #ffefd1;
+}
+
+.shop-item-list li.is-skipped {
+  border-color: rgba(148, 167, 153, 0.28);
+  background: rgba(241, 245, 240, 0.86);
+}
+
+.shop-item-list li.is-skipped .shop-item-name {
+  color: #6f7f73;
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+.shop-skip-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid rgba(137, 162, 143, 0.4);
+  border-radius: 999px;
+  color: #3d5d4b;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(255, 255, 251, 0.92);
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.shop-skip-toggle input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #2b7a5d;
+  cursor: pointer;
+}
+
+.shop-skip-toggle:hover {
+  border-color: #74a88e;
+  background: #f0fbf5;
+}
+
+.shop-skip-toggle.checked {
+  border-color: #8db8a1;
+  color: #365844;
+  background: #e5f4ea;
+}
+
+.shop-skip-toggle:focus-within {
+  outline: 2px solid rgba(46, 143, 112, 0.34);
+  outline-offset: 2px;
 }
 
 .shop-item-amount {
@@ -12101,7 +12888,7 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 767px) {
+@media (max-width: 768px) {
   .pantry-page.kitchen-page-shell {
     width: 100vw;
     max-width: 100vw;
@@ -12119,98 +12906,146 @@ onUnmounted(() => {
     padding: 8px 10px 10px;
   }
 
+  /* 第一行只放库存胶囊 + 3 个核心操作，家庭/邀请码/天气移到下方滚动条。 */
   .hud-main {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 5px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
   }
 
   .hud-left {
-    gap: 5px;
-  }
-
-  .hud-logo {
-    width: 32px;
-    height: 32px;
-    font-size: 18px;
-  }
-
-  .hud-family-copy strong {
-    max-width: 112px;
-    font-size: 12.5px;
-  }
-
-  .hud-family-copy small {
     display: none;
   }
 
-  .hud-invite {
-    display: none;
+  .hud-center {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    flex-wrap: nowrap;
+    scrollbar-width: none;
   }
 
-  .hud-invite em {
+  .hud-center::-webkit-scrollbar {
     display: none;
   }
 
   .hud-right {
-    gap: 5px;
+    flex: 0 0 auto;
+    gap: 4px;
   }
 
   .hud-action {
-    width: 32px;
-    height: 32px;
+    width: 40px;
+    height: 40px;
     padding: 0;
-    font-size: 15px;
+    border-radius: 12px;
+    font-size: 16px;
   }
 
   .hud-action.primary {
-    width: auto;
-    padding: 0 9px;
+    width: 40px;
+    padding: 0;
+  }
+
+  .hud-action.extra {
+    display: none;
   }
 
   .hud-action span {
     display: none;
   }
 
-  .hud-center {
-    gap: 5px;
+  .hud-more-wrap {
+    display: inline-flex;
+  }
+
+  .hud-mobile-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 1px 0 2px;
+    scrollbar-width: none;
+  }
+
+  .hud-mobile-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hud-mobile-family {
+    max-width: 172px;
   }
 
   .hud-stat {
-    padding: 4px 7px;
-    font-size: 10px;
+    flex: 0 0 auto;
+    gap: 4px;
+    padding: 4px 6px;
+    font-size: 9.5px;
   }
 
   .hud-stat b {
-    font-size: 12px;
+    font-size: 11.5px;
   }
 
   .hud-sub {
     flex-wrap: wrap;
+    align-items: center;
     gap: 4px;
+    min-width: 0;
   }
 
   .hud-sub .hud-profile {
+    width: 100%;
     max-width: 100%;
     padding: 4px 6px;
+    overflow: hidden;
+  }
+
+  .hud-profile-tags {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .hud-profile-tags::-webkit-scrollbar {
+    display: none;
   }
 
   .hud-reminder-inline {
-    flex-basis: 100%;
+    flex: 0 0 100%;
     justify-content: flex-start;
+    min-width: 0;
   }
 
   .hud-profile-tag {
-    max-width: 64px;
+    max-width: none;
     padding: 2px 5px;
     font-size: 9px;
   }
 
   .kitchen-reminder-strip {
+    flex-wrap: nowrap;
     justify-content: flex-start;
     padding: 4px 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .kitchen-reminder-strip::-webkit-scrollbar {
+    display: none;
   }
 
   .reminder-pill {
+    max-width: 150px;
     padding: 3px 7px;
     font-size: 10px;
   }
@@ -12220,16 +13055,40 @@ onUnmounted(() => {
     font-size: 10px;
   }
 
+  /* 场景工具条居中悬浮在底部操作条上方，只露图标，40px 可点，不压冰箱/厨师。 */
   .stage-tools {
-    left: 10px;
-    bottom: calc(var(--stage-footer-gap) + 42px + var(--stage-footer-height));
-    gap: 5px;
+    left: 50%;
+    right: auto;
+    bottom: calc(var(--stage-footer-gap) + var(--stage-footer-height) + 8px);
+    flex-wrap: nowrap;
+    gap: 6px;
     max-width: calc(100% - 20px);
+    transform: translateX(-50%);
   }
 
   .stage-tools button {
-    padding: 6px 9px;
-    font-size: 10.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    padding: 0;
+    border-radius: 12px;
+    font-size: 15px;
+  }
+
+  .stage-tools .tool-icon {
+    margin: 0;
+    font-size: 17px;
+  }
+
+  .stage-tools .tool-mode-icon {
+    font-size: 11px;
+  }
+
+  .stage-tools .tool-text {
+    display: none;
   }
 
   .stage-tools button.immersive-btn {
@@ -12237,18 +13096,25 @@ onUnmounted(() => {
   }
 
   .stage-badge {
+    top: calc(var(--kitchen-hud-height, 150px) + 6px);
+    bottom: auto;
     left: 10px;
-    bottom: calc(var(--stage-footer-gap) + 8px + var(--stage-footer-height));
-    font-size: 10px;
+    max-width: calc(100% - 20px);
+    overflow: hidden;
+    font-size: 9.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .kitchen-stage-footer {
     left: 10px;
     right: 10px;
     bottom: 10px;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 9px 10px;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px;
     border-radius: 15px;
   }
 
@@ -12257,17 +13123,40 @@ onUnmounted(() => {
   }
 
   .stage-meal-card {
-    min-width: 0;
+    flex: 0 0 112px;
+    min-width: 112px;
+    min-height: 46px;
     padding: 6px 8px;
     border-radius: 11px;
   }
 
+  .stage-meal-card small {
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow: hidden;
+  }
+
   .stage-meal-card strong {
+    min-height: 1.35em;
+    overflow: hidden;
     font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .stage-footer-info {
+    width: 100%;
+    flex: 0 0 auto;
     gap: 6px;
+  }
+
+  .stage-summary {
+    display: none;
+  }
+
+  .stage-plan-chip {
+    padding: 4px 7px;
+    font-size: 10px;
   }
 
   .kitchen-page.drawer-open .kitchen-stage-footer {
@@ -12276,13 +13165,44 @@ onUnmounted(() => {
 
   .stage-footer-actions {
     width: 100%;
-    flex-wrap: wrap;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
     overflow: visible;
+  }
+
+  .stage-actions-primary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    order: 1;
+    gap: 6px;
+  }
+
+  .stage-actions-secondary {
+    display: flex;
+    order: 2;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 1px;
+    scrollbar-width: none;
+  }
+
+  .stage-actions-secondary::-webkit-scrollbar {
+    display: none;
   }
 
   .stage-footer-actions button {
     flex: 1 1 auto;
-    padding: 7px 10px;
+    min-height: 40px;
+    padding: 8px 10px;
+    font-size: 11px;
+  }
+
+  .stage-actions-secondary button {
+    flex: 0 0 auto;
+    min-height: 40px;
     font-size: 10.5px;
   }
 

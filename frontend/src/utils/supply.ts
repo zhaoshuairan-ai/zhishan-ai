@@ -33,6 +33,15 @@ export const SUPPLY_STATUS_TONES: Record<SupplyRequestStatus, string> = {
 
 export type SupplyStatusCounts = Record<SupplyRequestStatus, number>
 
+/** 门店端与指挥台共用“未完成”口径：仅已签收算完成，其余四种进行中状态都算未完成。 */
+export function isOpenSupplyStatus(status: SupplyRequestStatus): boolean {
+  return status === 'pending' || status === 'accepted' || status === 'allocating' || status === 'shipped'
+}
+
+export function isOpenSupplyRequest(item: Pick<SupplyRequest, 'status'>): boolean {
+  return isOpenSupplyStatus(item.status)
+}
+
 export function emptyStatusCounts(): SupplyStatusCounts {
   return { pending: 0, accepted: 0, allocating: 0, shipped: 0, received: 0 }
 }

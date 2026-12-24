@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { SupplyDashboard } from '@/api/types'
+import type { SupplyDashboard, SupplyRequestStatus } from '@/api/types'
 import type { SupplyPortalView } from '@/stores/supplyPortal'
 import {
   countSupplyStatuses,
+  isOpenSupplyRequest,
   SUPPLY_STATUS_LABELS,
   SUPPLY_STATUS_ORDER,
-  SUPPLY_STATUS_TONES,
 } from '@/utils/supply'
 import SupplyStoreBindingCard from './SupplyStoreBindingCard.vue'
 
@@ -18,7 +18,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   refresh: []
-  navigate: [view: SupplyPortalView]
+  navigate: [view: SupplyPortalView, status?: SupplyRequestStatus]
 }>()
 
 const store = computed(() => props.dashboard?.stores?.[0] || null)
@@ -33,15 +33,6 @@ const recent = computed(() => requests.value.slice(0, 5))
 // 所有门店端数字都从同一份 dashboard.requests 计算，杜绝 KPI / 步骤条 / 列表三套口径。
 const counts = computed(() => countSupplyStatuses(requests.value))
 const totalRequests = computed(() => requests.value.length)
-const statusBreakdown = computed(() =>
-  SUPPLY_STATUS_ORDER.map((key) => ({
-    key,
-    label: SUPPLY_STATUS_LABELS[key],
-    value: counts.value[key],
-    tone: SUPPLY_STATUS_TONES[key],
-  })),
-)
-
 const flowSteps = computed(() =>
   SUPPLY_STATUS_ORDER.map((key) => ({
     key,
@@ -64,9 +55,40 @@ const fulfillment = computed(() =>
   totalRequests.value ? Math.round((counts.value.received / totalRequests.value) * 1000) / 10 : 0,
 )
 const pendingReceipts = computed(() => counts.value.shipped)
-const openRequests = computed(() =>
-  counts.value.pending + counts.value.accepted + counts.value.allocating + counts.value.shipped,
+const openRequestRows = computed(() => requests.value.filter(isOpenSupplyRequest))
+const openRequests = computed(() => openRequestRows.value.length)
+
+function localDateKey(value?: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/** 未完成需求中跨日未处理的部分，必须在卡片上明确标注，避免与总部“当日口径”误读。 */
+const historicalOpen = computed(() => {
+  const today = localDateKey(new Date().toISOString())
+  return openRequestRows.value.filter((item) => {
+    const created = localDateKey(item.created_at)
+    return Boolean(created && today && created < today)
+  }).length
+})
+
+const openScopeNote = computed(() =>
+  historicalOpen.value
+    ? `含历史跨日 ${historicalOpen.value} 单 · 总计 ${openRequests.value} 单`
+    : '全部为今日/进行中 · 不含已签收',
 )
+
+function navigateForStatus(status: string): void {
+  // 已发货进入签收页；其余状态进入本店要货列表并预设状态筛选，不改变原有订单流转。
+  if (status === 'received' || status === 'shipped') {
+    emit('navigate', 'receipt')
+    return
+  }
+  emit('navigate', 'store', status as SupplyRequestStatus)
+}
 
 const statusTone: Record<string, string> = {
   pending: 'amber',
@@ -116,22 +138,22 @@ function shortDate(value: string | null): string {
       />
 
       <section class="overview-kpis" aria-label="本店核心指标">
-        <article class="overview-kpi hero">
-          <div class="hero-main">
-            <span class="kpi-label">今日新需求</span>
-            <strong>{{ metrics?.today_requests ?? 0 }} <em>单</em></strong>
-            <small>累计需求 {{ totalRequests }} 单</small>
-          </div>
-          <div class="hero-side">
-            <span v-for="item in statusBreakdown" :key="item.key" class="hero-chip" :class="`tone-${item.tone}`">
-              {{ item.label }} <strong>{{ item.value }}</strong>
-            </span>
-          </div>
-          <p class="hero-formula">
-            累计 {{ totalRequests }} 单 = 待接单 {{ counts.pending }} + 已接单
-            {{ counts.accepted }} + 配货中 {{ counts.allocating }} + 已发货
-            {{ counts.shipped }} + 已签收 {{ counts.received }}
-          </p>
+        <article class="overview-kpi">
+          <span class="kpi-label">今日已签收</span>
+          <strong>{{ metrics?.today_received ?? 0 }}<em>单</em></strong>
+          <small>今日新需求 {{ metrics?.today_requests ?? 0 }} 单 · 累计 {{ totalRequests }} 单</small>
+        </article>
+
+        <article class="overview-kpi">
+          <span class="kpi-label">未完成需求</span>
+          <strong>{{ openRequests }}<em>单</em></strong>
+          <small :title="`${openScopeNote}；口径：待接单/已接单/配货中/已发货`">{{ openScopeNote }}</small>
+        </article>
+
+        <article class="overview-kpi">
+          <span class="kpi-label">待签收</span>
+          <strong>{{ pendingReceipts }}<em>单</em></strong>
+          <small>已发货在途 · 等待本店验收</small>
         </article>
 
         <article class="overview-kpi">
@@ -139,18 +161,6 @@ function shortDate(value: string | null): string {
           <strong>{{ fulfillment }}<em>%</em></strong>
           <small>已签收 {{ counts.received }} / 累计 {{ totalRequests }}</small>
           <div class="mini-bar"><i :style="{ width: `${Math.min(fulfillment, 100)}%` }" /></div>
-        </article>
-
-        <article class="overview-kpi">
-          <span class="kpi-label">今日已签收</span>
-          <strong>{{ metrics?.today_received ?? 0 }}<em>单</em></strong>
-          <small>待签收 {{ pendingReceipts }} 单 · 在途处理中</small>
-        </article>
-
-        <article class="overview-kpi">
-          <span class="kpi-label">未完成需求</span>
-          <strong>{{ openRequests }}<em>单</em></strong>
-          <small>待接单/已接单/配货中/已发货，不含已签收</small>
         </article>
       </section>
 
@@ -171,6 +181,12 @@ function shortDate(value: string | null): string {
               :key="step.key"
               class="flow-step"
               :class="{ done: step.count > 0 }"
+              role="button"
+              tabindex="0"
+              :aria-label="`查看${step.label} ${step.count} 单`"
+              @click="navigateForStatus(step.key)"
+              @keydown.enter.prevent="navigateForStatus(step.key)"
+              @keydown.space.prevent="navigateForStatus(step.key)"
             >
               <span>{{ String(index + 1).padStart(2, '0') }}</span>
               <strong>{{ step.label }}</strong>
@@ -309,10 +325,16 @@ function shortDate(value: string | null): string {
   background: #fff;
 }
 
-.overview-kpi.hero {
+.overview-kpi:first-child {
   background:
     radial-gradient(circle at 100% 0%, rgba(124, 214, 168, 0.2), transparent 38%),
     linear-gradient(145deg, #ffffff, #f2fbf5);
+}
+
+@media (min-width: 1101px) {
+  .overview-kpi:first-child strong {
+    font-size: 34px;
+  }
 }
 
 .hero-main {
@@ -462,6 +484,14 @@ function shortDate(value: string | null): string {
   border: 1px solid #edf2ee;
   border-radius: 10px;
   background: #fbfdfb;
+  cursor: pointer;
+}
+
+.flow-step:hover,
+.flow-step:focus-visible {
+  border-color: #9fcdb5;
+  background: #f2fbf6;
+  outline: none;
 }
 
 .flow-step.done {
@@ -638,22 +668,154 @@ function shortDate(value: string | null): string {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px) {
   .panel-intro {
     align-items: flex-start;
     flex-direction: column;
+    gap: 6px;
   }
 
+  .panel-intro h2 {
+    margin: 3px 0;
+    font-size: 18px;
+  }
+
+  .panel-intro p {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 9px;
+    line-height: 1.45;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .head-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .scope-badge {
+    max-width: 68%;
+    overflow: hidden;
+    padding: 4px 7px;
+    font-size: 8.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sync-btn {
+    min-height: 32px;
+    white-space: nowrap;
+  }
+
+  /* 4 个 KPI 压缩成 2×2 网格，首屏保留配货进度入口。 */
+  /* 已绑定横幅不挡首屏：KPI 与配货进度优先，绑定详情保留在下方可滚动查看。 */
   .overview-kpis {
-    grid-template-columns: 1fr;
+    order: 1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .overview-grid {
+    order: 2;
+  }
+
+  :deep(.bound-banner) {
+    order: 3;
+  }
+
+  .store-overview {
+    gap: 10px;
+  }
+
+  .overview-kpi {
+    min-height: 78px;
+    padding: 9px 10px;
+    border-radius: 12px;
+  }
+
+  .overview-kpi strong {
+    font-size: 22px;
+  }
+
+  .overview-kpi strong em {
+    font-size: 8px;
+  }
+
+  .kpi-label {
+    font-size: 8.5px;
+  }
+
+  .overview-kpi small {
+    display: -webkit-box;
+    overflow: hidden;
+    margin-top: 2px;
+    font-size: 8px;
+    line-height: 1.35;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .mini-bar {
+    margin-top: 5px;
+  }
+
+  .overview-grid {
+    gap: 8px;
+  }
+
+  .progress-card,
+  .recent-card {
+    padding: 11px;
+    border-radius: 13px;
+  }
+
+  .progress-card header,
+  .recent-card header {
+    gap: 6px;
   }
 
   .flow-steps {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    margin-top: 8px;
   }
 
   .flow-step {
-    flex: 1 1 30%;
+    min-height: 64px;
+    padding: 7px;
+    border-radius: 9px;
+  }
+
+  .flow-step em {
+    position: static;
+    display: block;
+    margin-top: 2px;
+    font-size: 9px;
+  }
+
+  .flow-step small {
+    display: -webkit-box;
+    overflow: hidden;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .flow-total {
+    font-size: 8.5px;
+  }
+
+  .quick-actions {
+    gap: 5px;
+  }
+
+  .quick-actions button {
+    flex: 1 1 auto;
+    min-height: 36px;
+    justify-content: center;
+    white-space: nowrap;
   }
 }
 </style>
