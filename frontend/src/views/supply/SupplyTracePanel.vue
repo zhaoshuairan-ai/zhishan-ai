@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type {
   SupplyDashboard,
   SupplyKnowledgeRef,
@@ -9,17 +9,14 @@ import type {
 import { formatDate } from '@/utils/format'
 import {
   copyText,
-  countSupplyStatuses,
   downloadCsv,
   formatSupplyTime,
-  logisticsSummary,
   pad2,
   shippedEtaLabel,
   supplyStandardLabels,
   SUPPLY_STATUS_LABELS,
-  SUPPLY_STATUS_ORDER,
-  SUPPLY_STATUS_TONES,
 } from '@/utils/supply'
+import { batchExpiryLabel } from '@/utils/supplyBatches'
 import { supplyApi } from '@/api'
 import { useSupplyPortalStore } from '@/stores/supplyPortal'
 import SupplyLogisticsDialog from './SupplyLogisticsDialog.vue'
@@ -30,10 +27,13 @@ const portal = useSupplyPortalStore()
 const props = defineProps<{
   dashboard: SupplyDashboard | null
   loading: boolean
+  focusBatch?: string
+  focusStatus?: string
 }>()
 
 const emit = defineEmits<{
   refresh: []
+  navigate: [payload: { view: 'trace' | 'receipt'; batchNo?: string; batchStatus?: string }]
 }>()
 
 interface BatchStore {
@@ -171,7 +171,10 @@ function standardsFor(category: string): StandardMeta[] {
   return [STANDARD_LIBRARY.gb2762, STANDARD_LIBRARY.chinaFoodComposition]
 }
 
+type BatchStatusFilter = 'all' | 'allocating' | 'shipped' | 'received' | 'near' | 'expired'
+
 const batchQuery = ref('')
+const batchFilter = ref<BatchStatusFilter>('all')
 const ingredientFilter = ref('all')
 const storeFilter = ref<'all' | number>('all')
 const traceOpen = ref(false)
@@ -222,15 +225,11 @@ function mergeRefs(target: SupplyKnowledgeRef[], refs?: SupplyKnowledgeRef[]): v
   }
 }
 
-function statusLabelFor(status: SupplyRequestStatus | 'inventory'): string {
-  if (status === 'inventory') return '在库待发'
-  return SUPPLY_STATUS_LABELS[status]
-}
-
 function statusFor(batch: TraceBatch): SupplyRequestStatus | 'inventory' {
   const statuses = batch.stores.map((store) => store.status).filter((status) => status !== 'inventory')
   if (!statuses.length) return 'inventory'
   if (statuses.every((status) => status === 'received')) return 'received'
+  if (statuses.some((status) => status === 'received')) return 'shipped'
   return statuses.sort((a, b) => STATUS_RANK[a] - STATUS_RANK[b])[statuses.length - 1] as SupplyRequestStatus
 }
 
@@ -238,8 +237,25 @@ function batchStatusLabel(batch: TraceBatch): string {
   const statuses = batch.stores.map((store) => store.status).filter((status) => status !== 'inventory')
   if (!statuses.length) return '在库待发'
   if (statuses.every((status) => status === 'received')) return '已签收'
-  if (statuses.some((status) => status === 'received')) return '部分签收'
-  return statusLabelFor(statusFor(batch))
+  if (statuses.some((status) => status === 'received')) return '部分签收 · 待补签'
+  const status = statusFor(batch)
+  if (status === 'allocating') return '配货中 · 待供应商发货（暂无物流单）'
+  if (status === 'shipped') return '已发货 · 在途 / 待签收'
+  return SUPPLY_STATUS_LABELS[status as SupplyRequestStatus] || '待配货'
+}
+
+function receiptTemperature(batch: TraceBatch): string {
+  const row = batch.logistics.find((item) => item.receipt_temperature != null)
+  return row?.receipt_temperature == null ? '温度未记录' : `${row.receipt_temperature}℃`
+}
+
+function receiptDifference(batch: TraceBatch): string {
+  const row = batch.logistics.find((item) => Number(item.receipt_diff_quantity || 0) > 0)
+  return row ? `差异 ${row.receipt_diff_quantity}${row.unit}` : '差异无'
+}
+
+function receiptNote(batch: TraceBatch): string {
+  return batch.logistics.find((item) => item.receipt_note)?.receipt_note || ''
 }
 
 function standardLabelsFor(category: string): string[] {
@@ -269,38 +285,13 @@ function copyTracking(item: SupplyRequest) {
   void copyText(item.tracking_no, '物流单号已复制')
 }
 
-const statusCounts = computed(() => countSupplyStatuses(requests.value))
 const totalRequests = computed(() => requests.value.length)
-const supplierSummary = computed(
-  () =>
-    requests.value.find((item) => item.supplier_name)?.supplier_name ||
-    batches.value.find((batch) => batch.supplier_name)?.supplier_name ||
-    '待绑定供货商',
+const allocatingBatchCount = computed(
+  () => batches.value.filter((batch) => statusFor(batch) === 'allocating').length,
 )
-const inTransitCount = computed(
-  () => batches.value.filter((batch) => ['allocating', 'shipped'].includes(batch.status)).length,
+const shippedBatchCount = computed(
+  () => batches.value.filter((batch) => statusFor(batch) === 'shipped').length,
 )
-const primaryInTransitBatch = computed(
-  () =>
-    batches.value.find((batch) => batch.status === 'shipped') ||
-    batches.value.find((batch) => batch.status === 'allocating') ||
-    null,
-)
-const primaryInTransitLogistics = computed(() =>
-  inTransitCount.value && primaryInTransitBatch.value
-    ? logisticsFor(primaryInTransitBatch.value)
-    : null,
-)
-const latestReceivedBatch = computed(() => {
-  const rows = batches.value
-    .flatMap((batch) =>
-      batch.logistics
-        .filter((item) => item.received_at)
-        .map((item) => ({ batch, item })),
-    )
-    .sort((left, right) => String(right.item.received_at || '').localeCompare(String(left.item.received_at || '')))
-  return rows[0] || null
-})
 
 const batches = computed<TraceBatch[]>(() => {
   const map = new Map<string, TraceBatch>()
@@ -438,6 +429,18 @@ const filteredBatches = computed(() => {
     }
     if (ingredientFilter.value !== 'all' && batch.ingredient_name !== ingredientFilter.value) return false
     if (storeFilter.value !== 'all' && !batch.stores.some((store) => store.id === storeFilter.value)) return false
+    if (batchFilter.value === 'near') {
+      if (isExpired(batch) || !batch.near_expiry) return false
+    } else if (batchFilter.value === 'expired') {
+      if (!isExpired(batch)) return false
+    } else if (batchFilter.value !== 'all') {
+      const status = statusFor(batch)
+      if (batchFilter.value === 'received') {
+        if (status !== 'received') return false
+      } else if (status !== batchFilter.value) {
+        return false
+      }
+    }
     return true
   })
 })
@@ -447,9 +450,34 @@ const nearCount = computed(
 )
 const expiredCount = computed(() => batches.value.filter((batch) => isExpired(batch)).length)
 const receivedBatchCount = computed(
-  () => batches.value.filter((batch) => batch.stores.some((store) => store.status === 'received')).length,
+  () => batches.value.filter((batch) => statusFor(batch) === 'received').length,
 )
 const coveredStoreCount = computed(() => storeOptions.value.length)
+const batchFilters = computed<
+  Array<{ key: BatchStatusFilter; label: string; count: number; hint: string }>
+>(() => [
+  { key: 'all', label: '全部批次', count: batches.value.length, hint: '本店全部已生成批次' },
+  {
+    key: 'allocating',
+    label: '配货中',
+    count: allocatingBatchCount.value,
+    hint: '供货商已锁定批次、尚未发货，不能签收',
+  },
+  {
+    key: 'shipped',
+    label: '已发货待签收',
+    count: shippedBatchCount.value,
+    hint: '供货商已发货，等待门店到货验收',
+  },
+  {
+    key: 'received',
+    label: '已签收',
+    count: receivedBatchCount.value,
+    hint: '本店已完成验收的批次',
+  },
+  { key: 'near', label: '临期', count: nearCount.value, hint: '按剩余天数计算的临期批次' },
+  { key: 'expired', label: '过期', count: expiredCount.value, hint: '已超过到期日的批次' },
+])
 
 function exportBatches() {
   if (!filteredBatches.value.length) return
@@ -481,13 +509,48 @@ function exportBatches() {
 }
 
 const hasFilter = computed(
-  () => Boolean(batchQuery.value.trim()) || ingredientFilter.value !== 'all' || storeFilter.value !== 'all',
+  () =>
+    Boolean(batchQuery.value.trim()) ||
+    batchFilter.value !== 'all' ||
+    ingredientFilter.value !== 'all' ||
+    storeFilter.value !== 'all',
 )
 
 function clearFilters() {
   batchQuery.value = ''
+  batchFilter.value = 'all'
   ingredientFilter.value = 'all'
   storeFilter.value = 'all'
+}
+
+function focusBatchRow(batchNo: string) {
+  if (!batchNo) return
+  nextTick(() => {
+    window.setTimeout(() => {
+      const target = Array.from(document.querySelectorAll('.batch-card')).find(
+        (card) => card.querySelector('.batch-identity strong')?.textContent?.trim() === batchNo,
+      )
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 120)
+  })
+}
+
+watch(
+  () => [props.focusBatch, props.focusStatus],
+  ([batchNo, status]) => {
+    if (status && ['allocating', 'shipped', 'received', 'near', 'expired'].includes(status)) {
+      batchFilter.value = status as BatchStatusFilter
+    }
+    if (batchNo) {
+      batchQuery.value = batchNo
+      focusBatchRow(batchNo)
+    }
+  },
+  { immediate: true },
+)
+
+function goReceiptWorkspace() {
+  emit('navigate', { view: 'receipt' })
 }
 
 function statusTone(status: SupplyRequestStatus | 'inventory'): string {
@@ -495,12 +558,7 @@ function statusTone(status: SupplyRequestStatus | 'inventory'): string {
 }
 
 function expiryLabel(batch: TraceBatch): string {
-  const days = batch.days_to_expiry
-  if (days === null || days === undefined) return '效期未登记'
-  if (days < 0) return `已过期 ${Math.abs(days)} 天`
-  if (days === 0) return '今日到期'
-  if (days <= nearExpiryDays.value) return `临期 ${days} 天`
-  return `${days} 天后到期`
+  return batchExpiryLabel(batch, nearExpiryDays.value)
 }
 
 function productionLabel(batch: TraceBatch): string {
@@ -617,15 +675,15 @@ function consultContext(batch: TraceBatch | null): string {
         <p>
           {{
             isStoreScope
-              ? `只看 ${scopeStoreName} 已确认配货、在途与已签收的批次，其他门店和供货商在库批次不可见。`
+              ? `批次档案·只读：记录 ${scopeStoreName} 已配货、已发货与已签收批次的追溯信息；签收动作请到『配货签收』。`
               : '按批次追踪绑定门店从供货商/基地、中心仓到签收的完整链路；临期批次优先展示，标准引用可回溯。'
           }}
         </p>
         <div class="trace-hero-stats">
           <span><b>{{ batches.length }}</b> 个批次</span>
+          <span><b>{{ receivedBatchCount }}</b> 个已签收</span>
           <span><b>{{ nearCount }}</b> 个临期</span>
           <span><b>{{ expiredCount }}</b> 个过期</span>
-          <span><b>{{ receivedBatchCount }}</b> 个已签收</span>
           <span v-if="isStoreScope"><b>1</b> 家本店</span>
           <span v-else><b>{{ coveredStoreCount }}</b> 家绑定门店</span>
         </div>
@@ -633,72 +691,46 @@ function consultContext(batch: TraceBatch | null): string {
       <div class="trace-hero-side">
         <span class="readonly-badge">
           <el-icon><Lock /></el-icon>
-          {{ isStoreScope ? '本店 · 只读' : '绑定门店 · 只读' }}
+          {{ isStoreScope ? '批次档案 · 只读' : '绑定门店 · 只读' }}
         </span>
-        <p v-if="isStoreScope">只展示本店批次，不展示供货商库存或其他门店记录。需要补货请回到「本店要货」。</p>
+        <p v-if="isStoreScope">
+          只展示本店批次，不展示供货商库存或其他门店记录。签收/批量签收请到「配货签收」，本页不提供验收动作。
+        </p>
         <p v-else>
           展示 {{ scopeStoreNames.length ? scopeStoreNames.join(' / ') : '已绑定门店' }} 的批次；不展示未绑定门店。
           需要处理缺口请回到供货商配货。
         </p>
-        <button type="button" class="trace-refresh" :disabled="loading" @click="emit('refresh')">
-          <el-icon><Refresh /></el-icon>
-          刷新批次
-        </button>
+        <div class="trace-hero-actions">
+          <button type="button" class="trace-refresh" :disabled="loading" @click="emit('refresh')">
+            <el-icon><Refresh /></el-icon>
+            刷新批次
+          </button>
+          <button v-if="isStoreScope" type="button" class="trace-refresh strong" @click="goReceiptWorkspace">
+            <el-icon><Finished /></el-icon>
+            签收工作台
+          </button>
+        </div>
       </div>
     </header>
 
-    <div class="trace-status-strip" aria-label="本店需求状态合计">
-      <span>本店需求状态</span>
-      <span
-        v-for="key in SUPPLY_STATUS_ORDER"
-        :key="key"
-        class="trace-status-chip"
-        :class="`tone-${SUPPLY_STATUS_TONES[key]}`"
+    <div class="batch-stat-strip" aria-label="本店批次口径统计">
+      <button
+        v-for="item in batchFilters"
+        :key="item.key"
+        type="button"
+        class="batch-stat-chip"
+        :class="[`stat-${item.key}`, { active: batchFilter === item.key }]"
+        :title="item.hint"
+        @click="batchFilter = item.key"
       >
-        {{ SUPPLY_STATUS_LABELS[key] }} <b>{{ statusCounts[key] }}</b>
-      </span>
-      <em>合计 {{ totalRequests }} 单</em>
-    </div>
-
-    <div class="trace-quick-cards">
-      <article>
-        <span class="quick-icon"><el-icon><Connection /></el-icon></span>
-        <div>
-          <span>绑定供货商</span>
-          <strong>{{ supplierSummary }}</strong>
-          <small>{{ isStoreScope ? scopeStoreName : '绑定门店范围' }} · 仅本店数据可见</small>
-        </div>
-      </article>
-      <article>
-        <span class="quick-icon"><el-icon><Van /></el-icon></span>
-        <div>
-          <span>在途 / 待签收批次</span>
-          <strong>{{ inTransitCount }} 个</strong>
-          <small v-if="primaryInTransitLogistics">
-            {{ logisticsSummary(primaryInTransitLogistics) }}
-          </small>
-          <small v-else>{{ inTransitCount ? '在途批次待填写物流' : '暂无在途批次，签收后可查本店物流' }}</small>
-        </div>
-      </article>
-      <article>
-        <span class="quick-icon"><el-icon><CircleCheck /></el-icon></span>
-        <div>
-          <span>最近签收批次</span>
-          <strong>{{ latestReceivedBatch?.batch.batch_no || '暂无' }}</strong>
-          <small v-if="latestReceivedBatch">
-            {{ latestReceivedBatch.item.ingredient_name }} · {{ formatSupplyTime(latestReceivedBatch.item.received_at) }}
-          </small>
-          <small v-else>完成签收后自动记录</small>
-        </div>
-      </article>
-      <article>
-        <span class="quick-icon"><el-icon><Timer /></el-icon></span>
-        <div>
-          <span>效期提醒</span>
-          <strong>临期 {{ nearCount }}、过期 {{ expiredCount }}</strong>
-          <small>临期按 {{ nearExpiryDays }} 天内计算，过期单独标识</small>
-        </div>
-      </article>
+        <span>{{ item.label }}</span>
+        <b>{{ item.count }}</b>
+        <small>批</small>
+      </button>
+      <em title="一个需求单可拆成多个批次，批次也可合并多个需求单；单≠批">
+        需求 {{ totalRequests }} 单 · 批次 {{ batches.length }} 个
+        <i>单≠批</i>
+      </em>
     </div>
 
     <div class="trace-toolbar">
@@ -740,7 +772,7 @@ function consultContext(batch: TraceBatch | null): string {
       <span>
         {{
           isStoreScope
-            ? '本店暂无已配货/在途/已签收批次。供货商确认配货并生成批次后会同步到这里。'
+            ? '本店暂无已配货/已发货/已签收批次。供货商确认配货并生成批次后会同步到这里。'
             : '绑定门店暂无批次。供货商确认配货后会生成批次号，门店签收后即可在这里查到完整链路。'
         }}
       </span>
@@ -815,6 +847,16 @@ function consultContext(batch: TraceBatch | null): string {
           </div>
         </div>
 
+        <div v-if="receivedCount(batch)" class="batch-acceptance">
+          <span class="batch-section-label">验收记录</span>
+          <div class="acceptance-chips">
+            <span><el-icon><Odometer /></el-icon>{{ receiptTemperature(batch) }}</span>
+            <span><el-icon><ScaleToOriginal /></el-icon>{{ receiptDifference(batch) }}</span>
+            <span v-if="receiptNote(batch)" class="acceptance-note">备注：{{ receiptNote(batch) }}</span>
+            <span v-else class="acceptance-note">未填写差异备注</span>
+          </div>
+        </div>
+
         <div class="batch-stores">
           <span class="batch-section-label">发往门店</span>
           <div class="store-chips">
@@ -841,7 +883,7 @@ function consultContext(batch: TraceBatch | null): string {
             >
               <span class="logistics-carrier">
                 <el-icon><Van /></el-icon>
-                {{ item.carrier || '待填写物流' }}
+                {{ item.carrier || (item.status === 'allocating' ? '尚未发货，暂无物流单' : '待填写物流') }}
                 <b v-if="item.tracking_no">{{ item.tracking_no }}</b>
               </span>
               <small v-if="item.shipped_at">发货 {{ formatSupplyTime(item.shipped_at) }}</small>
@@ -849,7 +891,10 @@ function consultContext(batch: TraceBatch | null): string {
               <small v-else-if="item.received_at">签收 {{ formatSupplyTime(item.received_at) }}</small>
               <span class="logistics-actions">
                 <button v-if="item.tracking_no" type="button" @click="copyTracking(item)">复制单号</button>
-                <button type="button" @click="openLogistics(item)">查看物流</button>
+                <button v-if="item.tracking_no || item.carrier" type="button" @click="openLogistics(item)">
+                  查看物流
+                </button>
+                <small v-else class="logistics-pending">发货后生成物流单</small>
               </span>
             </div>
           </div>
@@ -1087,103 +1132,108 @@ function consultContext(batch: TraceBatch | null): string {
   cursor: not-allowed;
 }
 
-.trace-status-strip {
+.trace-hero-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 8px 12px;
+}
+
+.trace-refresh.strong {
+  border-color: rgba(148, 241, 195, 0.35);
+  background: rgba(120, 237, 180, 0.14);
+  color: #c8ffe1;
+  font-weight: 700;
+}
+
+.batch-stat-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 11px;
   border: 1px solid #e2ece6;
   border-radius: 12px;
   background: #fbfdfb;
 }
 
-.trace-status-strip > span:first-child {
-  color: #8b9f93;
+.batch-stat-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #f1f6f3;
+  color: #607a6a;
+  font: inherit;
   font-size: 9px;
-  font-weight: 700;
+  cursor: pointer;
 }
 
-.trace-status-strip > em {
+.batch-stat-chip b {
+  color: #285842;
+  font-size: 11px;
+}
+
+.batch-stat-chip small {
+  color: #94a69a;
+  font-size: 8px;
+}
+
+.batch-stat-chip:hover,
+.batch-stat-chip.active {
+  border-color: #9bcdb3;
+  background: #e9f7ef;
+  color: #1d7153;
+}
+
+.batch-stat-chip.active b {
+  color: #1d7153;
+}
+
+.batch-stat-chip.stat-allocating {
+  background: #f1f5fc;
+  color: #4a6b9a;
+}
+
+.batch-stat-chip.stat-shipped {
+  background: #eef2ff;
+  color: #53669c;
+}
+
+.batch-stat-chip.stat-received {
+  background: #edf8f1;
+  color: #2c765a;
+}
+
+.batch-stat-chip.stat-near {
+  background: #fff6e6;
+  color: #956a27;
+}
+
+.batch-stat-chip.stat-expired {
+  background: #fdf0ec;
+  color: #a55242;
+}
+
+.batch-stat-strip em {
   margin-left: auto;
-  color: #5f7d6d;
+  color: #607c6c;
   font-size: 9px;
   font-style: normal;
   font-weight: 700;
 }
 
-.trace-status-chip {
-  padding: 4px 8px;
-  border-radius: 999px;
-  font-size: 9px;
-}
-
-.trace-status-chip b {
+.batch-stat-strip em i {
   margin-left: 3px;
-  font-size: 10px;
-}
-
-.trace-status-chip.tone-amber { background: #fff5e3; color: #9a6b26; }
-.trace-status-chip.tone-teal { background: #e4f6ef; color: #23755c; }
-.trace-status-chip.tone-indigo { background: #eef0fb; color: #555fa8; }
-.trace-status-chip.tone-blue { background: #eaf3fb; color: #396f9d; }
-.trace-status-chip.tone-green { background: #e8f7ee; color: #2a7c59; }
-
-.trace-quick-cards {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 9px;
-}
-
-.trace-quick-cards article {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-  padding: 11px 12px;
-  border: 1px solid #e2ece6;
-  border-radius: 13px;
-  background: #fff;
-}
-
-.quick-icon {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  border-radius: 9px;
-  background: #eaf7f0;
-  color: #2a7d5c;
-}
-
-.trace-quick-cards article > div {
-  min-width: 0;
-}
-
-.trace-quick-cards article > div span {
-  color: #8b9f93;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #edf3ef;
+  color: #8a9e92;
   font-size: 8px;
-}
-
-.trace-quick-cards strong {
-  display: block;
-  overflow: hidden;
-  margin-top: 2px;
-  color: #2b5542;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.trace-quick-cards small {
-  display: block;
-  overflow: hidden;
-  margin-top: 2px;
-  color: #9aaca1;
-  font-size: 8px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-style: normal;
+  font-weight: 500;
 }
 
 .trace-toolbar {
@@ -1448,12 +1498,45 @@ function consultContext(batch: TraceBatch | null): string {
 
 .batch-stores,
 .batch-standards,
-.batch-logistics {
+.batch-logistics,
+.batch-acceptance {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 8px 0;
   border-top: 1px dashed #edf3ef;
+}
+
+.batch-acceptance {
+  align-items: center;
+}
+
+.acceptance-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.acceptance-chips span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #f2f8f4;
+  color: #537565;
+  font-size: 8px;
+}
+
+.acceptance-chips .acceptance-note {
+  max-width: 370px;
+  overflow: hidden;
+  background: #fbfdfb;
+  color: #879b8e;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .batch-logistics-list {
@@ -1497,7 +1580,13 @@ function consultContext(batch: TraceBatch | null): string {
 
 .logistics-actions {
   display: inline-flex;
+  align-items: center;
   gap: 7px;
+}
+
+.logistics-pending {
+  color: #9aaca0 !important;
+  font-size: 8px !important;
 }
 
 .logistics-actions button {
@@ -1785,9 +1874,6 @@ function consultContext(batch: TraceBatch | null): string {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .trace-quick-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 760px) {
@@ -1835,13 +1921,10 @@ function consultContext(batch: TraceBatch | null): string {
 
   .batch-stores,
   .batch-standards,
-  .batch-logistics {
+  .batch-logistics,
+  .batch-acceptance {
     flex-direction: column;
     gap: 5px;
-  }
-
-  .trace-quick-cards {
-    grid-template-columns: 1fr;
   }
 
   .batch-section-label {

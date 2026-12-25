@@ -144,14 +144,14 @@ const STORE_NAV: PortalNavItem[] = [
     label: '配货签收',
     short: '签收',
     icon: 'Finished',
-    description: '在途批次、到货验收与本店进度',
+    description: '到货验收与批量签收',
   },
   {
     key: 'trace',
     label: '本店溯源',
     short: '溯源',
     icon: 'Box',
-    description: '只看本店签收/在途批次',
+    description: '批次档案与临期查询（只读）',
   },
 ]
 

@@ -72,6 +72,9 @@ const storeFilter = computed<'all' | number>({
   set: (value) => portal.setStore(value),
 })
 
+const traceFocusBatch = computed(() => String(route.query.batch || ''))
+const traceFocusStatus = computed(() => String(route.query.batch_status || ''))
+
 const pantryPrefillItems = computed(() =>
   String(route.query.items || '')
     .split(',')
@@ -375,8 +378,40 @@ function openView(view: SupplyPortalView) {
   const nextQuery = { ...route.query } as Record<string, string | string[]>
   nextQuery.view = view
   delete nextQuery.store
+  delete nextQuery.batch
+  delete nextQuery.batch_status
   // 回顶交给 route.query.view watcher，避免在组件内再做 scrollIntoView 造成二次跳动。
   void router.replace({ name: 'supply', query: nextQuery })
+}
+
+function openTraceTarget(payload: { batchNo?: string; batchStatus?: string }) {
+  if (!canAccess('trace')) {
+    notifyPermissionOnce()
+    return
+  }
+  portal.setView('trace')
+  const nextQuery = { ...route.query } as Record<string, string | string[]>
+  nextQuery.view = 'trace'
+  delete nextQuery.store
+  if (payload.batchNo) nextQuery.batch = payload.batchNo
+  else delete nextQuery.batch
+  if (payload.batchStatus) nextQuery.batch_status = payload.batchStatus
+  else delete nextQuery.batch_status
+  void router.replace({ name: 'supply', query: nextQuery })
+}
+
+function handleReceiptNavigate(payload: {
+  view: 'trace' | 'receipt'
+  batchNo?: string
+  batchStatus?: string
+}) {
+  if (payload.view === 'trace') openTraceTarget(payload)
+  else openView('receipt')
+}
+
+function handleTraceNavigate(payload: { view: 'trace' | 'receipt' }) {
+  if (payload.view === 'receipt') openView('receipt')
+  else openView('trace')
 }
 
 function openStoreView(view: SupplyPortalView, status?: SupplyRequestStatus): void {
@@ -1032,6 +1067,7 @@ onUnmounted(() => {
       :loading="loading || refreshing"
       :store-id="portal.storeId === 'all' ? null : portal.storeId"
       @refresh="load({ silent: true })"
+      @navigate="handleReceiptNavigate"
     />
 
     <SupplySupplierOverviewPanel
@@ -1124,7 +1160,10 @@ onUnmounted(() => {
       v-else-if="activeView === 'trace' && (role === 'store' || role === 'supplier')"
       :dashboard="dashboard"
       :loading="loading || refreshing"
+      :focus-batch="traceFocusBatch"
+      :focus-status="traceFocusStatus"
       @refresh="load({ silent: true })"
+      @navigate="handleTraceNavigate"
     />
 
     <footer class="supply-footnote">

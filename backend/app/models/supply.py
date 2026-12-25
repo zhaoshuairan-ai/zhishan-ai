@@ -706,6 +706,11 @@ class SupplyRequest(db.Model):
     packed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     received_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 门店验收记录：只做签收留痕，不参与订单状态机与库存扣减规则。
+    receipt_temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
+    receipt_temperature_status: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    receipt_diff_quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    receipt_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
 
     store = relationship("Store", lazy="joined")
     inventory = relationship("SupplyInventory", lazy="joined")
@@ -779,4 +784,14 @@ class SupplyRequest(db.Model):
             "packed_at": _iso(self.packed_at),
             "shipped_at": _iso(self.shipped_at),
             "received_at": _iso(self.received_at),
+            "receipt_temperature": (
+                round(self.receipt_temperature, 1) if self.receipt_temperature is not None else None
+            ),
+            "receipt_temperature_status": self.receipt_temperature_status or "",
+            "receipt_temperature_status_label": {
+                "normal": "温控正常",
+                "abnormal": "温控异常",
+            }.get(self.receipt_temperature_status or "", "未记录温控"),
+            "receipt_diff_quantity": round(self.receipt_diff_quantity or 0, 2),
+            "receipt_note": self.receipt_note or "",
         }

@@ -3701,7 +3701,11 @@ def ship_request(
 
 
 def receive_request(
-    request_id: int, *, scope: SupplyScope | None = None, actor: dict | None = None
+    request_id: int,
+    payload: dict | None = None,
+    *,
+    scope: SupplyScope | None = None,
+    actor: dict | None = None,
 ) -> dict:
     _require_role(scope, "store")
     item = _request_or_404(request_id)
@@ -3709,6 +3713,31 @@ def receive_request(
     if item.status != "shipped":
         raise ConflictError("只有已发货的要货单可以签收")
     quantity = item.supplier_quantity if item.supplier_quantity is not None else item.quantity
+    acceptance = payload or {}
+    temperature_raw = acceptance.get("temperature")
+    temperature: float | None = None
+    if temperature_raw not in (None, ""):
+        try:
+            temperature = float(temperature_raw)
+        except (TypeError, ValueError):
+            raise ValidationError("验收温度必须是数字")
+        if not math.isfinite(temperature) or temperature < -60 or temperature > 80:
+            raise ValidationError("验收温度应在 -60℃ 到 80℃ 之间")
+        temperature = round(temperature, 1)
+    temperature_status = str(acceptance.get("temperature_status") or "").strip().lower()
+    if temperature_status and temperature_status not in ("normal", "abnormal"):
+        raise ValidationError("温控结果只能是正常或异常")
+    diff_raw = acceptance.get("difference_quantity", 0)
+    try:
+        diff_quantity = 0.0 if diff_raw in (None, "") else float(diff_raw)
+    except (TypeError, ValueError):
+        raise ValidationError("差异数量必须是数字")
+    if not math.isfinite(diff_quantity) or diff_quantity < 0:
+        raise ValidationError("差异数量不能为负数")
+    diff_quantity = round(diff_quantity, 2)
+    receipt_note = str(acceptance.get("receipt_note") or "").strip()[:300]
+    if diff_quantity > 0 and not receipt_note:
+        raise ValidationError("有差异数量时请填写差异说明")
     inventory = item.inventory
     if inventory is not None:
         inventory.reserved_quantity = round(max(0, inventory.reserved_quantity - quantity), 2)
@@ -3716,7 +3745,19 @@ def receive_request(
         inventory.updated_at = utcnow()
     item.status = "received"
     item.received_at = utcnow()
+    item.receipt_temperature = temperature
+    item.receipt_temperature_status = temperature_status
+    item.receipt_diff_quantity = round(diff_quantity, 2)
+    item.receipt_note = receipt_note
     item.updated_at = utcnow()
+    detail = f"签收「{item.ingredient_name}」{quantity:g}{item.unit}，批次 {item.batch_no or '待补'}"
+    if temperature is not None:
+        status_text = {"normal": "温控正常", "abnormal": "温控异常"}.get(temperature_status, "未标记温控")
+        detail += f"；验收温度 {temperature:g}℃（{status_text}）"
+    if diff_quantity:
+        detail += f"；差异 {diff_quantity:g}{item.unit}"
+    if receipt_note:
+        detail += f"；验收备注：{receipt_note}"
     record_audit(
         actor=actor,
         action="receive_request",
@@ -3725,7 +3766,7 @@ def receive_request(
         object_type="request",
         object_id=item.id,
         object_no=item.request_no,
-        detail=f"签收「{item.ingredient_name}」{quantity:g}{item.unit}，批次 {item.batch_no}",
+        detail=detail,
         commit=False,
     )
     db.session.commit()

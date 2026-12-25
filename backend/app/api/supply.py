@@ -618,7 +618,10 @@ def ship_supply_request(request_id: int):
 @login_required
 def receive_supply_request(request_id: int):
     item = supply_service.receive_request(
-        request_id, scope=_scope_arg(default_role="store"), actor=_actor()
+        request_id,
+        json_body(required=False),
+        scope=_scope_arg(default_role="store"),
+        actor=_actor(),
     )
     return ok({"request": item}, "门店已签收")
 
