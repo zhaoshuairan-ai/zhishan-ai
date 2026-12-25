@@ -52,6 +52,7 @@ import type {
   SupplyLoginPayload,
   SupplyLoginResult,
   SupplyOnboardingPayload,
+  SupplyReceiptAcceptancePayload,
   SupplyRegisterPayload,
   SupplyRequest,
   SupplyStoreApplication,
@@ -597,6 +598,15 @@ export const supplyApi = {
     api.post<{ request: SupplyRequest }>(
       `/supply/requests/${id}/receive${supplyScopeQuery(scope)}`,
       {},
+    ),
+  receiveWithAcceptance: (
+    id: number,
+    payload: SupplyReceiptAcceptancePayload,
+    scope?: SupplyScopeParams,
+  ) =>
+    api.post<{ request: SupplyRequest }>(
+      `/supply/requests/${id}/receive${supplyScopeQuery(scope)}`,
+      payload,
     ),
   recordView: (
     payload: { object_type: 'order' | 'store' | 'batch'; object_id?: number; object_no?: string },

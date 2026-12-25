@@ -1506,6 +1506,18 @@ export interface SupplyRequest {
   packed_at: string | null
   shipped_at: string | null
   received_at: string | null
+  receipt_temperature?: number | null
+  receipt_temperature_status?: 'normal' | 'abnormal' | ''
+  receipt_temperature_status_label?: string
+  receipt_diff_quantity?: number
+  receipt_note?: string
+}
+
+export interface SupplyReceiptAcceptancePayload {
+  temperature?: number | null
+  temperature_status?: 'normal' | 'abnormal' | ''
+  difference_quantity?: number
+  receipt_note?: string
 }
 
 export interface SupplyTrend {

@@ -1099,6 +1099,10 @@ def _ensure_supply_columns() -> None:
             ("ingredient_review_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
             ("ingredient_reviewed_by_user_id", "INTEGER"),
             ("ingredient_reviewed_at", "DATETIME"),
+            ("receipt_temperature", "FLOAT"),
+            ("receipt_temperature_status", "VARCHAR(20) NOT NULL DEFAULT ''"),
+            ("receipt_diff_quantity", "FLOAT NOT NULL DEFAULT 0"),
+            ("receipt_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
         ):
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE supply_requests ADD COLUMN {name} {ddl}"))

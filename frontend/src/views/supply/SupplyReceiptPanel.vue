@@ -1,23 +1,27 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { supplyApi } from '@/api'
-import type { SupplyDashboard, SupplyRequest, SupplyRequestStatus } from '@/api/types'
+import type {
+  SupplyDashboard,
+  SupplyReceiptAcceptancePayload,
+  SupplyRequest,
+} from '@/api/types'
 import {
   copyText,
-  countSupplyStatuses,
   downloadCsv,
   formatSupplyTime,
-  logisticsSummary,
   pad2,
   shippedEtaLabel,
-  supplyStandardLabels,
-  SUPPLY_STATUS_LABELS,
-  SUPPLY_STATUS_ORDER,
-  SUPPLY_STATUS_TONES,
 } from '@/utils/supply'
+import {
+  batchExpiryLabel,
+  batchNamesLabel,
+  buildStoreBatches,
+  isTodaySupplyTime,
+  type StoreBatch,
+} from '@/utils/supplyBatches'
 import SupplyLogisticsDialog from './SupplyLogisticsDialog.vue'
-import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -27,18 +31,33 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   refresh: []
+  navigate: [payload: { view: 'trace' | 'receipt'; batchNo?: string; batchStatus?: string }]
 }>()
 
-type ReceiptFilter = 'all' | SupplyRequestStatus
+type ReceiptTab = 'pending' | 'received' | 'all'
 
-const activeFilter = ref<ReceiptFilter>('shipped')
-const receivingId = ref<number | null>(null)
-const bulkReceiving = ref(false)
-const selectedIds = ref<number[]>([])
-const traceOpen = ref(false)
-const traceItem = ref<SupplyRequest | null>(null)
+const activeTab = ref<ReceiptTab>('pending')
+const selectedBatchKeys = ref<string[]>([])
+const receiving = ref(false)
+const lastSignedBatchNo = ref('')
+const lastSignedCount = ref(0)
 const logisticsOpen = ref(false)
 const logisticsItem = ref<SupplyRequest | null>(null)
+
+const acceptanceOpen = ref(false)
+const acceptanceMode = ref<'single' | 'bulk'>('single')
+const acceptanceBatch = ref<StoreBatch | null>(null)
+const acceptanceForm = reactive<{
+  temperature: number | null
+  temperature_status: 'normal' | 'abnormal' | ''
+  difference_quantity: number
+  receipt_note: string
+}>({
+  temperature: 4,
+  temperature_status: 'normal',
+  difference_quantity: 0,
+  receipt_note: '',
+})
 
 const store = computed(() => props.dashboard?.stores?.[0] || null)
 const collaboration = computed(() => props.dashboard?.collaboration?.store || null)
@@ -46,186 +65,382 @@ const supplier = computed(() => collaboration.value?.supplier || null)
 const scope = computed(() =>
   props.storeId ? { role: 'store' as const, store_id: props.storeId } : undefined,
 )
-const requests = computed(() => props.dashboard?.requests || [])
-const counts = computed(() => countSupplyStatuses(requests.value))
-const totalRequests = computed(() => requests.value.length)
-const shipped = computed(() => requests.value.filter((item) => item.status === 'shipped'))
-const received = computed(() => requests.value.filter((item) => item.status === 'received'))
-const metrics = computed(() => props.dashboard?.metrics || null)
 
-const filters = computed<Array<{ key: ReceiptFilter; label: string; count: number; hint: string }>>(() => [
-  { key: 'all', label: '全部记录', count: totalRequests.value, hint: '本店全部要货流转记录' },
-  ...SUPPLY_STATUS_ORDER.map((key) => ({
-    key,
-    label: SUPPLY_STATUS_LABELS[key],
-    count: counts.value[key],
-    hint:
-      key === 'pending'
-        ? '等待供货商接单，暂不能签收'
-        : key === 'accepted'
-          ? '供货商已接单，等待锁定批次'
-          : key === 'allocating'
-            ? '供货商已确认配货，等待装车'
-            : key === 'shipped'
-              ? '供货商已发货，等待门店验收'
-              : '本店已确认收货，可查看批次溯源',
-  })),
-])
-
-const filtered = computed(() => {
-  if (activeFilter.value === 'all') return requests.value
-  return requests.value.filter((item) => item.status === activeFilter.value)
+const allBatches = computed(() => buildStoreBatches(props.dashboard?.requests || []))
+const pendingBatches = computed(() =>
+  allBatches.value.filter((batch) => batch.pending_requests.length > 0),
+)
+const receivedBatches = computed(() =>
+  allBatches.value.filter(
+    (batch) => batch.pending_requests.length === 0 && batch.received_requests.length > 0,
+  ),
+)
+const allocatingBatches = computed(() =>
+  allBatches.value.filter((batch) => batch.stage === 'allocating'),
+)
+const pendingOrderCount = computed(() =>
+  pendingBatches.value.reduce((sum, batch) => sum + batch.pending_requests.length, 0),
+)
+const todayReceivedBatchCount = computed(
+  () =>
+    allBatches.value.filter((batch) =>
+      batch.received_requests.some((item) => isTodaySupplyTime(item.received_at)),
+    ).length,
+)
+const nearExpiryCount = computed(
+  () => allBatches.value.filter((batch) => batch.near_expiry).length,
+)
+const expiredCount = computed(
+  () => allBatches.value.filter((batch) => batch.expired).length,
+)
+const receivedOrderCount = computed(() =>
+  allBatches.value.reduce((sum, batch) => sum + batch.received_requests.length, 0),
+)
+const fulfillmentRate = computed(() => {
+  const metrics = props.dashboard?.metrics
+  if (!metrics || !metrics.requests) return 0
+  return Math.round(Number(metrics.fulfillment_rate || 0) * 10) / 10
 })
 
+const visibleBatches = computed(() => {
+  if (activeTab.value === 'pending') return pendingBatches.value
+  if (activeTab.value === 'received') return receivedBatches.value
+  return allBatches.value
+})
+
+const tabs = computed<Array<{ key: ReceiptTab; label: string; count: number; hint: string }>>(() => [
+  {
+    key: 'pending',
+    label: '待签收',
+    count: pendingBatches.value.length,
+    hint: '供货商已发货、等待本店验收的批次',
+  },
+  {
+    key: 'received',
+    label: '已签收',
+    count: receivedBatches.value.length,
+    hint: '本店已完成验收的批次档案',
+  },
+  {
+    key: 'all',
+    label: '全部签收记录',
+    count: allBatches.value.length,
+    hint: '本店已生成批次号的全部记录',
+  },
+])
+
 const activeHint = computed(
-  () => filters.value.find((item) => item.key === activeFilter.value)?.hint || '',
+  () => tabs.value.find((item) => item.key === activeTab.value)?.hint || '',
 )
 
-const traceStandards = computed(() =>
-  traceItem.value ? supplyStandardLabels(traceItem.value.category) : [],
+const allPendingSelected = computed(
+  () =>
+    pendingBatches.value.length > 0 &&
+    pendingBatches.value.every((batch) => selectedBatchKeys.value.includes(batch.key)),
+)
+const selectedPendingBatches = computed(() =>
+  pendingBatches.value.filter((batch) => selectedBatchKeys.value.includes(batch.key)),
+)
+const selectedOrderCount = computed(() =>
+  selectedPendingBatches.value.reduce((sum, batch) => sum + batch.pending_requests.length, 0),
+)
+
+const acceptanceTargets = computed<StoreBatch[]>(() => {
+  if (acceptanceMode.value === 'bulk') return selectedPendingBatches.value
+  return acceptanceBatch.value ? [acceptanceBatch.value] : []
+})
+const acceptanceOrderCount = computed(() =>
+  acceptanceTargets.value.reduce((sum, batch) => sum + batch.pending_requests.length, 0),
+)
+const acceptanceUnits = computed(() =>
+  Array.from(new Set(acceptanceTargets.value.map((batch) => batch.unit))).join(' / ') || 'kg',
 )
 
 const recentReceived = computed(() =>
-  [...received.value]
-    .sort((a, b) => String(b.received_at || '').localeCompare(String(a.received_at || '')))
-    .slice(0, 4),
+  allBatches.value
+    .filter((batch) => batch.received_requests.length > 0)
+    .sort((left, right) =>
+      String(right.received_at || '').localeCompare(String(left.received_at || '')),
+    )
+    .slice(0, 3),
 )
 
-const allShippedSelected = computed(
-  () => shipped.value.length > 0 && shipped.value.every((item) => selectedIds.value.includes(item.id)),
+const emptyCopy = computed(() => {
+  if (activeTab.value === 'pending') {
+    if (allocatingBatches.value.length) {
+      return {
+        title: '当前没有待签收批次',
+        body: `你有 ${allocatingBatches.value.length} 个批次配货中、尚未发货；可前往『本店溯源』查看配货中批次，供货商发货后再来签收。`,
+        primary: '查看配货中批次（去本店溯源）',
+        secondary: '刷新同步',
+      }
+    }
+    return {
+      title: '当前没有待签收批次',
+      body: allBatches.value.length
+        ? '本店批次都已签收，或供货商尚未发货。发货后会自动出现在这里。'
+        : '本店还没有生成批次。先到『本店要货』提交需求，供货商配货后批次会同步到这里。',
+      primary: '查看全部批次（去本店溯源）',
+      secondary: '刷新同步',
+    }
+  }
+  if (activeTab.value === 'received') {
+    return {
+      title: '还没有已签收批次',
+      body: '在「待签收」中完成到货验收后，签收批次与验收记录会归档到这里。',
+      primary: '返回待签收',
+      secondary: '刷新同步',
+    }
+  }
+  return {
+    title: '本店暂无批次记录',
+    body: '供货商确认配货并生成批次号后，这里会显示待签收与已签收记录。',
+    primary: '去本店溯源',
+    secondary: '刷新同步',
+  }
+})
+
+const preparingNote = computed(() => {
+  if (activeTab.value !== 'pending' || !allocatingBatches.value.length) return ''
+  return `另有 ${allocatingBatches.value.length} 个批次配货中（尚未发货），发货后会出现在待签收。`
+})
+
+watch(activeTab, () => {
+  selectedBatchKeys.value = []
+})
+
+watch(
+  pendingBatches,
+  (rows) => {
+    const keys = new Set(rows.map((batch) => batch.key))
+    selectedBatchKeys.value = selectedBatchKeys.value.filter((key) => keys.has(key))
+  },
+  { deep: false },
 )
-
-const nextSuggestion = computed(() => {
-  if (shipped.value.length) {
-    return `有 ${shipped.value.length} 单已发货待签收，建议先核对运单号、批次效期与到货温度，再批量签收。`
-  }
-  if (counts.value.allocating) {
-    return `有 ${counts.value.allocating} 单配货中，建议提前安排收货人与冷库库位，等待供货商发货。`
-  }
-  if (counts.value.pending || counts.value.accepted) {
-    return `有 ${counts.value.pending + counts.value.accepted} 单待接单/已接单，可在「本店要货」查看供方配货进度。`
-  }
-  return '本店暂无在途批次；可在「本店要货」提交新需求，供货商接单后会同步到这里。'
-})
-
-watch(activeFilter, () => {
-  selectedIds.value = []
-})
 
 function formatTime(value: string | null | undefined): string {
   return formatSupplyTime(value)
 }
 
-function toggleSelected(id: number) {
-  selectedIds.value = selectedIds.value.includes(id)
-    ? selectedIds.value.filter((item) => item !== id)
-    : [...selectedIds.value, id]
+function toggleSelected(key: string) {
+  selectedBatchKeys.value = selectedBatchKeys.value.includes(key)
+    ? selectedBatchKeys.value.filter((item) => item !== key)
+    : [...selectedBatchKeys.value, key]
 }
 
-function toggleAllShipped() {
-  selectedIds.value = allShippedSelected.value ? [] : shipped.value.map((item) => item.id)
+function toggleAllPending() {
+  selectedBatchKeys.value = allPendingSelected.value
+    ? []
+    : pendingBatches.value.map((batch) => batch.key)
 }
 
-async function confirmReceive(item: SupplyRequest) {
-  try {
-    await ElMessageBox.confirm(
-      `确认「${item.ingredient_name}」${item.supplier_quantity ?? item.quantity}${item.unit} 已到店并完成验收？批次 ${item.batch_no || '待补充'}。`,
-      '确认签收',
-      { confirmButtonText: '确认签收', cancelButtonText: '再核对一下', type: 'warning' },
-    )
-  } catch {
+function resetAcceptanceForm(batch?: StoreBatch | null) {
+  acceptanceForm.temperature = batch?.receipt_temperature ?? 4
+  acceptanceForm.temperature_status = batch?.receipt_temperature_status || 'normal'
+  acceptanceForm.difference_quantity = batch?.receipt_diff_quantity || 0
+  acceptanceForm.receipt_note = ''
+}
+
+function openAcceptance(batch: StoreBatch) {
+  acceptanceMode.value = 'single'
+  acceptanceBatch.value = batch
+  resetAcceptanceForm(batch)
+  acceptanceOpen.value = true
+}
+
+function openBulkAcceptance() {
+  if (!selectedPendingBatches.value.length) {
+    ElMessage.warning('请先勾选需要签收的批次')
     return
   }
-  receivingId.value = item.id
-  try {
-    await supplyApi.receive(item.id, scope.value)
-    ElMessage.success('已签收，本店 KPI、履约率、步骤条与批次溯源已同步')
-    selectedIds.value = selectedIds.value.filter((id) => id !== item.id)
-    emit('refresh')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '签收失败')
-  } finally {
-    receivingId.value = null
+  acceptanceMode.value = 'bulk'
+  acceptanceBatch.value = null
+  resetAcceptanceForm()
+  acceptanceOpen.value = true
+}
+
+function acceptancePayload(): SupplyReceiptAcceptancePayload {
+  return {
+    temperature: acceptanceForm.temperature,
+    temperature_status: acceptanceForm.temperature_status,
+    difference_quantity: Number(acceptanceForm.difference_quantity) || 0,
+    receipt_note: acceptanceForm.receipt_note.trim(),
   }
 }
 
-async function bulkReceive() {
-  const targets = shipped.value.filter((item) => selectedIds.value.includes(item.id))
+async function submitAcceptance() {
+  const targets = acceptanceTargets.value
   if (!targets.length) {
-    ElMessage.warning('请先勾选需要签收的已发货记录')
+    ElMessage.warning('没有可签收的批次，请刷新后重试')
     return
   }
-  try {
-    await ElMessageBox.confirm(
-      `确认批量签收 ${targets.length} 单？系统将逐单核对状态并同步供货商与批次溯源。`,
-      '批量签收',
-      { confirmButtonText: `签收 ${targets.length} 单`, cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
+  if (
+    acceptanceForm.temperature != null &&
+    (acceptanceForm.temperature < -60 || acceptanceForm.temperature > 80)
+  ) {
+    ElMessage.warning('验收温度应在 -60℃ 到 80℃ 之间')
     return
   }
-  bulkReceiving.value = true
-  let success = 0
+  if (Number(acceptanceForm.difference_quantity) > 0 && !acceptanceForm.receipt_note.trim()) {
+    ElMessage.warning('有差异数量时请填写差异说明，便于供货商与总部核对')
+    return
+  }
+  receiving.value = true
+  const payload = acceptancePayload()
+  let signedBatches = 0
+  let signedOrders = 0
   const failed: string[] = []
-  for (const item of targets) {
-    try {
-      await supplyApi.receive(item.id, scope.value)
-      success += 1
-      selectedIds.value = selectedIds.value.filter((id) => id !== item.id)
-    } catch (error) {
-      failed.push(`${item.request_no}：${error instanceof Error ? error.message : '签收失败'}`)
+  const signedBatchNo = targets[0]?.batch_no || ''
+  for (const batch of targets) {
+    let batchSuccess = 0
+    for (const item of batch.pending_requests) {
+      try {
+        await supplyApi.receiveWithAcceptance(item.id, payload, scope.value)
+        signedOrders += 1
+        batchSuccess += 1
+        selectedBatchKeys.value = selectedBatchKeys.value.filter((key) => key !== batch.key)
+      } catch (error) {
+        failed.push(
+          `${batch.batch_no}：${error instanceof Error ? error.message : '签收失败'}`,
+        )
+      }
     }
+    if (batchSuccess) signedBatches += 1
   }
-  bulkReceiving.value = false
-  if (success) {
-    ElMessage.success(`已批量签收 ${success} 单，KPI 与批次状态已同步`)
+  receiving.value = false
+  if (signedBatches) {
+    acceptanceOpen.value = false
+    lastSignedBatchNo.value = signedBatchNo
+    lastSignedCount.value = signedBatches
+    ElMessage.success(
+      `已签收 ${signedBatches} 个批次（${signedOrders} 单），KPI、履约率与批次溯源已同步`,
+    )
     emit('refresh')
   }
   if (failed.length) {
-    ElMessage.warning(`有 ${failed.length} 单未签收：${failed.slice(0, 2).join('；')}`)
+    ElMessage.warning(`有记录未签收：${failed.slice(0, 2).join('；')}`)
   }
 }
 
-function openTrace(item: SupplyRequest) {
-  traceItem.value = item
-  traceOpen.value = true
-}
-
-function openLogistics(item: SupplyRequest) {
+function openLogistics(batch: StoreBatch) {
+  const item =
+    batch.pending_requests[0] ||
+    batch.received_requests[0] ||
+    batch.requests[0] ||
+    null
   logisticsItem.value = item
   logisticsOpen.value = true
 }
 
-function copyTracking(item: SupplyRequest) {
-  void copyText(item.tracking_no, '物流单号已复制')
+function copyTracking(batch: StoreBatch) {
+  void copyText(batch.tracking_no, '物流单号已复制')
+}
+
+function copyTraceCode(batch: StoreBatch) {
+  void copyText(batch.trace_code, '追溯码已复制')
+}
+
+function viewTrace(batch: StoreBatch | string) {
+  const batchNo = typeof batch === 'string' ? batch : batch.batch_no
+  emit('navigate', { view: 'trace', batchNo })
+}
+
+function viewAllocatingTrace() {
+  emit('navigate', { view: 'trace', batchStatus: 'allocating' })
+}
+
+function viewAllTrace() {
+  emit('navigate', { view: 'trace' })
+}
+
+function arrivalLabel(batch: StoreBatch): string {
+  if (batch.received_at) return `已到货 ${formatTime(batch.received_at)}`
+  if (batch.stage === 'allocating') return '尚未发货'
+  if (batch.estimated_arrival_at) {
+    return batch.pending_requests[0]
+      ? `预计 ${shippedEtaLabel(batch.pending_requests[0])}`
+      : formatTime(batch.estimated_arrival_at)
+  }
+  return '待供货商填写'
+}
+
+function temperatureLabel(batch: StoreBatch): string {
+  if (batch.receipt_temperature == null) return '未记录温度'
+  return `${batch.receipt_temperature}℃ · ${batch.receipt_temperature_status_label}`
+}
+
+function differenceLabel(batch: StoreBatch): string {
+  if (!batch.receipt_diff_quantity) return '无差异'
+  return `差异 ${batch.receipt_diff_quantity}${batch.unit}`
+}
+
+function emptyPrimary() {
+  if (activeTab.value === 'pending') {
+    if (allocatingBatches.value.length) {
+      viewAllocatingTrace()
+      return
+    }
+    viewAllTrace()
+    return
+  }
+  if (activeTab.value === 'received') {
+    activeTab.value = 'pending'
+    return
+  }
+  viewAllTrace()
 }
 
 function exportReceipts() {
-  if (!filtered.value.length) {
-    ElMessage.warning('当前筛选下没有可导出的记录')
+  if (!visibleBatches.value.length) {
+    ElMessage.warning('当前筛选下没有可导出的批次')
     return
   }
   const now = new Date()
   const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`
   downloadCsv(
     `本店配货签收_${stamp}.csv`,
-    ['单号', '门店', '食材', '要货数量', '状态', '供货商', '物流公司', '运单号', '发货时间', '预计到货', '批次号', '批次到期'],
-    filtered.value.map((item) => [
-      item.request_no,
-      item.store_name,
-      item.ingredient_name,
-      `${item.quantity}${item.unit}`,
-      SUPPLY_STATUS_LABELS[item.status],
-      item.supplier_name,
-      item.carrier,
-      item.tracking_no,
-      item.shipped_at ? formatSupplyTime(item.shipped_at) : '',
-      item.status === 'shipped' ? shippedEtaLabel(item) : formatSupplyTime(item.estimated_arrival_at),
-      item.batch_no,
-      item.batch_expiry_at ? formatSupplyTime(item.batch_expiry_at) : '',
+    [
+      '批次号',
+      '追溯码',
+      '食材',
+      '批次数量',
+      '单位',
+      '需求单数',
+      '状态',
+      '供货商',
+      '物流公司',
+      '运单号',
+      '发货时间',
+      '预计到货',
+      '到期日',
+      '临期/过期',
+      '验收温度',
+      '温控结果',
+      '差异数量',
+      '验收备注',
+    ],
+    visibleBatches.value.map((batch) => [
+      batch.batch_no,
+      batch.trace_code,
+      batchNamesLabel(batch),
+      batch.quantity,
+      batch.unit,
+      batch.request_nos.length,
+      batch.status_label,
+      batch.supplier_name,
+      batch.carrier,
+      batch.tracking_no,
+      batch.shipped_at ? formatSupplyTime(batch.shipped_at) : '',
+      batch.estimated_arrival_at ? formatSupplyTime(batch.estimated_arrival_at) : '',
+      batch.expiry_at ? formatSupplyTime(batch.expiry_at) : '',
+      batchExpiryLabel(batch, props.dashboard?.meta?.near_expiry_days ?? 3),
+      batch.receipt_temperature == null ? '' : batch.receipt_temperature,
+      batch.receipt_temperature_status_label,
+      batch.receipt_diff_quantity || 0,
+      batch.receipt_note,
     ]),
   )
-  ElMessage.success(`已导出 ${filtered.value.length} 条签收记录`)
+  ElMessage.success(`已导出 ${visibleBatches.value.length} 个批次记录`)
 }
 </script>
 
@@ -235,7 +450,9 @@ function exportReceipts() {
       <div>
         <span class="section-kicker">RECEIPT WORKSPACE · 03</span>
         <h2>配货签收</h2>
-        <p>只显示本店在途、配货中与已签收记录；签收后同步更新 KPI、履约率、步骤条与批次溯源。</p>
+        <p>
+          到货确认动作工作台：只处理已发货待签收与已签收批次，支持逐批/批量签收、温控与差异留痕；配货中需求请在要货或溯源台账查看。
+        </p>
       </div>
       <div class="sync-line">
         <span class="scope-badge">本店签收 · {{ store?.name || '当前门店' }}</span>
@@ -256,58 +473,49 @@ function exportReceipts() {
     </div>
 
     <template v-else>
-      <section class="receipt-kpis" aria-label="本店签收指标">
+      <section class="receipt-kpis" aria-label="本店签收批次指标">
         <article class="receipt-kpi primary">
-          <span>待签收</span>
-          <strong>{{ counts.shipped }}</strong>
-          <small>供货商已发货，等待验收</small>
+          <span>待签收批次</span>
+          <strong>{{ pendingBatches.length }}</strong>
+          <small>{{ pendingOrderCount }} 单已发货，等待本店验收</small>
         </article>
         <article class="receipt-kpi">
-          <span>配货中</span>
-          <strong>{{ counts.allocating }}</strong>
-          <small>已锁定批次，等待装车</small>
+          <span>今日签收批次</span>
+          <strong>{{ todayReceivedBatchCount }}</strong>
+          <small>按到店验收日期统计，单位「批次」</small>
         </article>
         <article class="receipt-kpi">
-          <span>今日签收</span>
-          <strong>{{ metrics?.today_received ?? 0 }}</strong>
-          <small>本店今日已验收单数</small>
+          <span>累计签收批次</span>
+          <strong>{{ receivedBatches.length }}</strong>
+          <small>{{ receivedOrderCount }} 单已签收 · 订单履约 {{ fulfillmentRate }}%</small>
         </article>
-        <article class="receipt-kpi">
-          <span>累计签收</span>
-          <strong>{{ counts.received }}</strong>
-          <small>累计需求 {{ totalRequests }} 单 · 履约 {{ totalRequests ? Math.round((counts.received / totalRequests) * 1000) / 10 : 0 }}%</small>
+        <article class="receipt-kpi alert">
+          <span>临期 / 异常提醒</span>
+          <strong>{{ nearExpiryCount + expiredCount }}</strong>
+          <small>临期 {{ nearExpiryCount }} 批 · 过期 {{ expiredCount }} 批</small>
         </article>
       </section>
 
-      <div class="status-strip" aria-label="本店需求状态合计">
-        <span>状态合计</span>
-        <button
-          v-for="key in SUPPLY_STATUS_ORDER"
-          :key="key"
-          type="button"
-          class="status-chip"
-          :class="[`tone-${SUPPLY_STATUS_TONES[key]}`, { active: activeFilter === key }]"
-          @click="activeFilter = key"
-        >
-          {{ SUPPLY_STATUS_LABELS[key] }} <b>{{ counts[key] }}</b>
-        </button>
-        <em>合计 {{ totalRequests }} 单</em>
+      <div v-if="preparingNote" class="preparing-note">
+        <el-icon><InfoFilled /></el-icon>
+        <span>{{ preparingNote }}</span>
+        <button type="button" @click="viewAllocatingTrace">去本店溯源查看</button>
       </div>
 
       <section class="receipt-board">
         <header class="board-head">
-          <div class="filter-tabs" role="tablist" aria-label="签收状态筛选">
+          <div class="filter-tabs" role="tablist" aria-label="签收批次筛选">
             <button
-              v-for="item in filters"
+              v-for="item in tabs"
               :key="item.key"
               type="button"
               role="tab"
-              :aria-selected="activeFilter === item.key"
-              :class="{ active: activeFilter === item.key }"
-              @click="activeFilter = item.key"
+              :aria-selected="activeTab === item.key"
+              :class="{ active: activeTab === item.key }"
+              @click="activeTab = item.key"
             >
               {{ item.label }}
-              <span>{{ item.count }}</span>
+              <span>{{ item.count }} 批</span>
             </button>
           </div>
           <span class="board-note">{{ activeHint }}</span>
@@ -318,146 +526,241 @@ function exportReceipts() {
             <label class="select-all">
               <input
                 type="checkbox"
-                :checked="allShippedSelected"
-                :disabled="!shipped.length"
-                @change="toggleAllShipped"
+                :checked="allPendingSelected"
+                :disabled="!pendingBatches.length"
+                @change="toggleAllPending"
               />
-              全选待签收（{{ shipped.length }}）
+              全选待签收（{{ pendingBatches.length }} 批）
             </label>
             <button
               type="button"
               class="bulk-btn"
-              :disabled="!selectedIds.length || bulkReceiving"
-              @click="bulkReceive"
+              :disabled="!selectedPendingBatches.length || receiving"
+              @click="openBulkAcceptance"
             >
               <el-icon><Finished /></el-icon>
-              {{ bulkReceiving ? '批量签收中…' : `批量签收（${selectedIds.length}）` }}
+              {{ receiving ? '签收中…' : `批量签收（${selectedPendingBatches.length} 批 / ${selectedOrderCount} 单）` }}
             </button>
           </div>
           <div class="export-tools">
             <button type="button" class="ghost-btn" @click="exportReceipts">
               <el-icon><Download /></el-icon>
-              导出当前记录
+              导出当前批次
             </button>
           </div>
         </div>
 
-        <div v-if="filtered.length" class="receipt-list">
-          <article v-for="item in filtered" :key="item.id" class="receipt-row">
-            <div class="receipt-main">
-              <div class="receipt-title">
+        <div v-if="lastSignedBatchNo" class="signed-banner">
+          <span class="signed-icon"><el-icon><CircleCheck /></el-icon></span>
+          <div>
+            <strong>
+              已签收 {{ lastSignedCount }} 个批次<span v-if="lastSignedCount > 1">（最近批次 {{ lastSignedBatchNo }}）</span>
+            </strong>
+            <small>验收记录、KPI、履约率与批次溯源已同步；可继续核对或查看溯源档案。</small>
+          </div>
+          <button type="button" @click="viewTrace(lastSignedBatchNo)">
+            查看该批次溯源
+            <el-icon><ArrowRight /></el-icon>
+          </button>
+        </div>
+
+        <div v-if="visibleBatches.length" class="batch-receipt-list">
+          <article
+            v-for="batch in visibleBatches"
+            :key="batch.key"
+            class="batch-receipt-card"
+            :class="{
+              'is-near': batch.near_expiry,
+              'is-expired': batch.expired,
+              'is-received': batch.stage === 'received',
+              'is-pending': batch.pending_requests.length > 0,
+            }"
+          >
+            <header class="batch-receipt-head">
+              <label v-if="batch.pending_requests.length" class="batch-check">
                 <input
-                  v-if="item.status === 'shipped'"
                   type="checkbox"
-                  class="row-check"
-                  :checked="selectedIds.includes(item.id)"
-                  :aria-label="`选择 ${item.request_no}`"
-                  @change="toggleSelected(item.id)"
+                  :checked="selectedBatchKeys.includes(batch.key)"
+                  :aria-label="`选择批次 ${batch.batch_no}`"
+                  @change="toggleSelected(batch.key)"
                 />
-                <strong>{{ item.ingredient_name }}</strong>
-                <span class="status-pill" :class="`status-${item.status}`">{{ SUPPLY_STATUS_LABELS[item.status] }}</span>
-                <span v-if="item.urgency === 'urgent'" class="urgent-pill">加急</span>
-                <span v-if="item.near_expiry" class="near-pill">临期优先</span>
+              </label>
+              <div class="batch-identity">
+                <span class="batch-label">批次号</span>
+                <strong>{{ batch.batch_no }}</strong>
+                <button
+                  v-if="batch.trace_code"
+                  type="button"
+                  class="trace-code"
+                  title="复制追溯码"
+                  @click="copyTraceCode(batch)"
+                >
+                  {{ batch.trace_code }}
+                  <el-icon><CopyDocument /></el-icon>
+                </button>
+                <small v-else>追溯码待登记</small>
               </div>
-              <div class="receipt-meta">
-                <span>{{ item.request_no }}</span>
-                <span>要货 {{ item.quantity }}{{ item.unit }}</span>
-                <span v-if="item.supplier_quantity != null">配货 {{ item.supplier_quantity }}{{ item.unit }}</span>
-                <span>期望到货 {{ formatTime(item.expected_at) }}</span>
-              </div>
-              <div class="receipt-batch">
-                <span v-if="item.batch_no"><el-icon><Box /></el-icon> 批次 {{ item.batch_no }}</span>
-                <span v-if="item.trace_origin"><el-icon><Location /></el-icon> {{ item.trace_origin }}</span>
-                <span v-if="item.batch_expiry_at" :class="{ 'expiry-warn': item.near_expiry }">
-                  <el-icon><Timer /></el-icon> 到期 {{ formatTime(item.batch_expiry_at) }}
+              <div class="batch-badges">
+                <span v-if="batch.expired" class="batch-badge expired">
+                  <el-icon><Warning /></el-icon>
+                  {{ batchExpiryLabel(batch, props.dashboard?.meta?.near_expiry_days ?? 3) }}
+                </span>
+                <span v-else-if="batch.near_expiry" class="batch-badge near">
+                  <el-icon><AlarmClock /></el-icon>
+                  {{ batchExpiryLabel(batch, props.dashboard?.meta?.near_expiry_days ?? 3) }}
+                </span>
+                <span class="batch-badge" :class="`stage-${batch.stage}`">
+                  <i />
+                  {{ batch.status_label }}
                 </span>
               </div>
-              <div v-if="item.carrier || item.tracking_no" class="receipt-logistics">
-                <span><el-icon><Van /></el-icon> {{ logisticsSummary(item) }}</span>
-                <span v-if="item.shipped_at">发货 {{ formatTime(item.shipped_at) }}</span>
-                <span v-if="item.status === 'shipped'">预计到货 {{ shippedEtaLabel(item) }}</span>
-                <button type="button" class="link-btn" @click="openLogistics(item)">查看物流</button>
-                <button v-if="item.tracking_no" type="button" class="link-btn" @click="copyTracking(item)">
-                  复制单号
+            </header>
+
+            <div class="batch-receipt-body">
+              <div class="batch-receipt-main">
+                <div class="ingredient-line">
+                  <strong>{{ batchNamesLabel(batch) }}</strong>
+                  <b>{{ batch.quantity }}{{ batch.unit }}</b>
+                  <span v-if="batch.request_nos.length > 1">共 {{ batch.request_nos.length }} 单</span>
+                  <span v-if="batch.pending_requests.length > 1" class="pending-order-pill">
+                    待签 {{ batch.pending_requests.length }} 单
+                  </span>
+                </div>
+                <div class="batch-meta">
+                  <span><el-icon><OfficeBuilding /></el-icon> {{ batch.supplier_name }}</span>
+                  <span v-if="batch.trace_origin"><el-icon><Location /></el-icon> {{ batch.trace_origin }}</span>
+                  <span>{{ batch.category_label }}</span>
+                </div>
+
+                <div class="acceptance-grid">
+                  <div class="acceptance-field">
+                    <span>发货时间</span>
+                    <b>{{ formatTime(batch.shipped_at) }}</b>
+                  </div>
+                  <div class="acceptance-field">
+                    <span>到货 / 预计</span>
+                    <b>{{ arrivalLabel(batch) }}</b>
+                  </div>
+                  <div class="acceptance-field">
+                    <span>到期日 / 临期</span>
+                    <b :class="{ 'field-warn': batch.near_expiry, 'field-expired': batch.expired }">
+                      {{ formatTime(batch.expiry_at) }}
+                    </b>
+                    <small :class="{ 'field-warn': batch.near_expiry, 'field-expired': batch.expired }">
+                      {{ batchExpiryLabel(batch, props.dashboard?.meta?.near_expiry_days ?? 3) }}
+                    </small>
+                  </div>
+                  <div class="acceptance-field">
+                    <span>冷链物流单</span>
+                    <b v-if="batch.tracking_no" class="tracking-no">{{ batch.carrier || '物流' }} · {{ batch.tracking_no }}</b>
+                    <b v-else>{{ batch.stage === 'allocating' ? '尚未发货，暂无物流单' : '物流单待补充' }}</b>
+                    <div class="inline-links">
+                      <button type="button" @click="openLogistics(batch)">查看物流</button>
+                      <button v-if="batch.tracking_no" type="button" @click="copyTracking(batch)">复制单号</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="batch.received_requests.length" class="acceptance-record">
+                  <span class="record-label"><el-icon><CircleCheck /></el-icon> 验收记录</span>
+                  <span v-if="batch.received_at">签收 {{ formatTime(batch.received_at) }}</span>
+                  <span>{{ temperatureLabel(batch) }}</span>
+                  <span>{{ differenceLabel(batch) }}</span>
+                  <span v-if="batch.receipt_note" class="record-note">备注：{{ batch.receipt_note }}</span>
+                  <span v-else class="record-note">未填写差异备注</span>
+                </div>
+              </div>
+
+              <div class="batch-receipt-actions">
+                <span v-if="batch.stage === 'allocating'" class="waiting-note">
+                  <el-icon><Clock /></el-icon>
+                  {{ batch.status_hint }}
+                </span>
+                <button
+                  v-if="batch.pending_requests.length"
+                  type="button"
+                  class="ghost-btn record-btn"
+                  @click="openAcceptance(batch)"
+                >
+                  <el-icon><EditPen /></el-icon>
+                  温控 / 差异记录
+                </button>
+                <button
+                  v-if="batch.pending_requests.length"
+                  type="button"
+                  class="receive-btn"
+                  :disabled="receiving"
+                  @click="openAcceptance(batch)"
+                >
+                  <el-icon><CircleCheck /></el-icon>
+                  确认签收（{{ batch.pending_requests.length }} 单）
+                </button>
+                <button
+                  v-else-if="batch.stage === 'received'"
+                  type="button"
+                  class="ghost-btn"
+                  @click="viewTrace(batch)"
+                >
+                  查看该批次溯源
+                  <el-icon><ArrowRight /></el-icon>
+                </button>
+                <button v-else type="button" class="ghost-btn" @click="viewTrace(batch)">
+                  查看溯源档案
                 </button>
               </div>
-            </div>
-            <div class="receipt-actions">
-              <button type="button" class="ghost-btn" @click="openTrace(item)">
-                查看溯源
-              </button>
-              <button
-                v-if="item.status === 'shipped'"
-                type="button"
-                class="receive-btn"
-                :disabled="receivingId === item.id || bulkReceiving"
-                @click="confirmReceive(item)"
-              >
-                <el-icon><CircleCheck /></el-icon>
-                {{ receivingId === item.id ? '签收中…' : '确认签收' }}
-              </button>
-              <span v-else-if="item.status === 'received'" class="received-note">
-                <el-icon><CircleCheck /></el-icon>
-                {{ formatTime(item.received_at) }} 已签收
-              </span>
-              <span v-else class="waiting-note">
-                {{ item.status === 'pending' ? '等待供货商接单' : item.status === 'accepted' ? '等待锁定批次' : '等待供货商发货' }}
-              </span>
             </div>
           </article>
         </div>
 
         <div v-else class="empty-receipt">
           <span class="empty-icon"><el-icon><Finished /></el-icon></span>
-          <strong>
-            {{
-              activeFilter === 'shipped'
-                ? '暂无待签收批次'
-                : activeFilter === 'all'
-                  ? '本店还没有要货记录'
-                  : `暂无${filters.find((item) => item.key === activeFilter)?.label || ''}记录`
-            }}
-          </strong>
-          <p>{{ nextSuggestion }}</p>
-          <button type="button" class="empty-action" @click="emit('refresh')">刷新同步</button>
+          <strong>{{ emptyCopy.title }}</strong>
+          <p>{{ emptyCopy.body }}</p>
+          <div class="empty-actions">
+            <button type="button" class="empty-primary" @click="emptyPrimary">
+              {{ emptyCopy.primary }}
+            </button>
+            <button type="button" class="empty-action" @click="emit('refresh')">
+              {{ emptyCopy.secondary }}
+            </button>
+          </div>
         </div>
       </section>
 
-      <div class="receipt-bottom">
-        <section class="next-card">
-          <span class="next-icon"><el-icon><MagicStick /></el-icon></span>
+      <section class="recent-received">
+        <header>
           <div>
-            <strong>下一步建议</strong>
-            <p>{{ nextSuggestion }}</p>
+            <span class="section-kicker">RECENT RECEIPTS</span>
+            <h3>最近签收</h3>
+            <small>仅显示最近 {{ recentReceived.length || 3 }} 个批次摘要，完整批次档案请到「本店溯源」。</small>
           </div>
-        </section>
-
-        <section class="recent-received">
-          <header>
-            <div>
-              <span class="section-kicker">RECENT RECEIPTS</span>
-              <h3>最近签收</h3>
-            </div>
-            <button type="button" class="link-btn" @click="activeFilter = 'received'">查看全部</button>
-          </header>
-          <div v-if="recentReceived.length" class="recent-list">
-            <button
-              v-for="item in recentReceived"
-              :key="item.id"
-              type="button"
-              class="recent-row"
-              @click="openTrace(item)"
-            >
-              <span>
-                <strong>{{ item.ingredient_name }}</strong>
-                <small>{{ item.batch_no || '批次待补' }} · {{ formatTime(item.received_at) }}</small>
-              </span>
-              <span class="recent-qty">{{ item.supplier_quantity ?? item.quantity }}{{ item.unit }}</span>
-            </button>
+          <div class="recent-links">
+            <button type="button" @click="activeTab = 'received'">查看全部签收记录</button>
+            <button type="button" @click="viewAllTrace">去本店溯源</button>
           </div>
-          <p v-else class="recent-empty">还没有签收记录；完成第一笔签收后会自动出现在这里。</p>
-        </section>
-      </div>
+        </header>
+        <div v-if="recentReceived.length" class="recent-list">
+          <button
+            v-for="batch in recentReceived"
+            :key="batch.key"
+            type="button"
+            class="recent-row"
+            @click="viewTrace(batch)"
+          >
+            <span class="recent-batch">
+              <strong>{{ batch.batch_no }}</strong>
+              <small>{{ batchNamesLabel(batch) }} · {{ formatTime(batch.received_at) }}</small>
+            </span>
+            <span class="recent-qty">{{ batch.quantity }}{{ batch.unit }}</span>
+            <span class="recent-result">
+              {{ temperatureLabel(batch) }}
+              <small>{{ differenceLabel(batch) }}</small>
+            </span>
+            <el-icon><ArrowRight /></el-icon>
+          </button>
+        </div>
+        <p v-else class="recent-empty">还没有签收记录；完成第一笔批次验收后会自动出现在这里。</p>
+      </section>
     </template>
 
     <SupplyLogisticsDialog
@@ -466,20 +769,87 @@ function exportReceipts() {
       title="本店物流与批次"
     />
 
-    <SupplyTraceDrawer
-      v-model="traceOpen"
-      :title="traceItem ? `${traceItem.ingredient_name} · 本店批次溯源` : '本店批次溯源'"
-      :subtitle="traceItem ? `${traceItem.request_no} · ${traceItem.store_name}` : ''"
-      :refs="traceItem?.knowledge_refs || []"
-      :batch-no="traceItem?.batch_no || ''"
-      :batch-expiry="traceItem?.batch_expiry_at || null"
-      :trace-origin="traceItem?.trace_origin || ''"
-      :trace-code="traceItem?.trace_code || ''"
-      :supplier-name="traceItem?.supplier_name || ''"
-      :store-names="traceItem?.store_name || ''"
-      :status-label="traceItem?.status_label || ''"
-      :standards="traceStandards"
-    />
+    <el-dialog
+      v-model="acceptanceOpen"
+      width="min(590px, calc(100vw - 24px))"
+      class="receipt-acceptance-dialog"
+      destroy-on-close
+      :close-on-click-modal="false"
+    >
+      <template #header>
+        <div class="acceptance-head">
+          <span class="acceptance-icon"><el-icon><CircleCheck /></el-icon></span>
+          <div>
+            <span class="section-kicker">RECEIVING CHECK</span>
+            <h3>{{ acceptanceMode === 'bulk' ? '批量签收 · 验收记录' : '签收 · 验收记录' }}</h3>
+            <small>温控与差异只做验收留痕；签收后状态机、库存扣减与批次库存按原规则同步。</small>
+          </div>
+        </div>
+      </template>
+
+      <div class="acceptance-target">
+        <template v-if="acceptanceMode === 'bulk'">
+          <strong>将签收 {{ acceptanceTargets.length }} 个批次 / {{ acceptanceOrderCount }} 单</strong>
+          <span>{{ acceptanceTargets.map((batch) => batch.batch_no).join('、') }}</span>
+        </template>
+        <template v-else-if="acceptanceBatch">
+          <strong>{{ acceptanceBatch.batch_no }} · {{ batchNamesLabel(acceptanceBatch) }}</strong>
+          <span>{{ acceptanceBatch.quantity }}{{ acceptanceBatch.unit }} · {{ acceptanceBatch.supplier_name }}</span>
+        </template>
+      </div>
+
+      <el-form label-position="top" class="acceptance-form">
+        <div class="acceptance-form-grid">
+          <el-form-item label="验收温度（℃）">
+            <el-input-number
+              v-model="acceptanceForm.temperature"
+              :min="-60"
+              :max="80"
+              :step="0.5"
+              controls-position="right"
+              style="width: 100%"
+            />
+          </el-form-item>
+          <el-form-item label="温控结果">
+            <el-select v-model="acceptanceForm.temperature_status" style="width: 100%">
+              <el-option label="温控正常" value="normal" />
+              <el-option label="温控异常" value="abnormal" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="`差异数量（${acceptanceUnits}）`">
+            <el-input-number
+              v-model="acceptanceForm.difference_quantity"
+              :min="0"
+              :step="0.1"
+              controls-position="right"
+              style="width: 100%"
+            />
+          </el-form-item>
+        </div>
+        <el-form-item label="差异 / 温控备注">
+          <el-input
+            v-model="acceptanceForm.receipt_note"
+            type="textarea"
+            :rows="3"
+            maxlength="300"
+            show-word-limit
+            placeholder="例如：外箱轻微压痕、到货温度偏高 2℃；无差异可留空"
+          />
+        </el-form-item>
+      </el-form>
+
+      <div class="acceptance-footnote">
+        <el-icon><InfoFilled /></el-icon>
+        <span>有差异数量时必须填写说明；该记录会写入审计，并在批次溯源中只读展示。</span>
+      </div>
+
+      <template #footer>
+        <el-button @click="acceptanceOpen = false">取消</el-button>
+        <el-button type="primary" :loading="receiving" @click="submitAcceptance">
+          保存验收并签收{{ acceptanceMode === 'bulk' ? `（${acceptanceTargets.length} 批）` : '' }}
+        </el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
@@ -513,7 +883,7 @@ function exportReceipts() {
 }
 
 .panel-intro p {
-  max-width: 760px;
+  max-width: 780px;
   margin: 0;
   color: #7d9286;
   font-size: 10px;
@@ -607,13 +977,22 @@ function exportReceipts() {
 }
 
 .receipt-kpi.primary {
+  border-color: transparent;
   background: linear-gradient(145deg, #103f32, #176a54);
   color: #effbf5;
-  border-color: transparent;
 }
 
 .receipt-kpi.primary::before {
   background: #65d3a4;
+}
+
+.receipt-kpi.alert {
+  border-color: #f0e0c3;
+  background: #fffdf8;
+}
+
+.receipt-kpi.alert::before {
+  background: #d9ab5d;
 }
 
 .receipt-kpi span {
@@ -642,62 +1021,35 @@ function exportReceipts() {
 .receipt-kpi small {
   color: #94a89c;
   font-size: 9px;
+  line-height: 1.5;
 }
 
-.status-strip {
+.preparing-note {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 11px;
-  border: 1px solid #e2ece6;
-  border-radius: 12px;
-  background: #fbfdfb;
-}
-
-.status-strip > span {
-  margin-right: 3px;
-  color: #8b9f93;
-  font-size: 9px;
-  font-weight: 700;
-}
-
-.status-strip > em {
-  margin-left: auto;
-  color: #5f7d6d;
-  font-size: 9px;
-  font-style: normal;
-  font-weight: 700;
-}
-
-.status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: #f0f6f2;
-  color: #607a6a;
-  font: inherit;
-  font-size: 9px;
-  cursor: pointer;
-}
-
-.status-chip b {
+  gap: 7px;
+  padding: 9px 12px;
+  border: 1px solid #dce9e2;
+  border-radius: 10px;
+  background: #f7fbf9;
+  color: #6d8577;
   font-size: 10px;
 }
 
-.status-chip.active {
-  border-color: #8cc8ab;
-  box-shadow: 0 0 0 2px rgba(80, 168, 128, 0.1);
+.preparing-note .el-icon {
+  color: #b7893f;
 }
 
-.status-chip.tone-amber { background: #fff5e3; color: #9a6b26; }
-.status-chip.tone-teal { background: #e4f6ef; color: #23755c; }
-.status-chip.tone-indigo { background: #eef0fb; color: #555fa8; }
-.status-chip.tone-blue { background: #eaf3fb; color: #396f9d; }
-.status-chip.tone-green { background: #e8f7ee; color: #2a7c59; }
+.preparing-note button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #1d7c5c;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
 
 .receipt-board {
   overflow: hidden;
@@ -801,115 +1153,375 @@ function exportReceipts() {
   cursor: pointer;
 }
 
-.receipt-list {
-  max-height: min(52vh, 520px);
+.signed-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 16px 10px;
+  padding: 9px 11px;
+  border: 1px solid #c9e7d7;
+  border-radius: 10px;
+  background: #f0fbf5;
+}
+
+.signed-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 9px;
+  background: #dff5e9;
+  color: #24805d;
+}
+
+.signed-banner div {
+  min-width: 0;
+}
+
+.signed-banner strong {
+  display: block;
+  color: #2b6249;
+  font-size: 10px;
+}
+
+.signed-banner small {
+  display: block;
+  margin-top: 1px;
+  color: #7d9487;
+  font-size: 9px;
+}
+
+.signed-banner button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding: 5px 8px;
+  border: 1px solid #b9ddca;
+  border-radius: 7px;
+  background: #fff;
+  color: #1d7757;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.batch-receipt-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(58vh, 620px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.receipt-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
+.batch-receipt-card {
   padding: 13px 16px;
-  border-bottom: 1px solid #f0f5f2;
+  border-bottom: 1px solid #eef4f0;
+  background: #fff;
 }
 
-.receipt-row:last-child {
+.batch-receipt-card:last-child {
   border-bottom: 0;
 }
 
-.receipt-main {
-  min-width: 0;
+.batch-receipt-card.is-near {
+  background: linear-gradient(180deg, #fffdf8, #fff 42%);
 }
 
-.receipt-title {
+.batch-receipt-card.is-expired {
+  background: linear-gradient(180deg, #fff8f6, #fff 42%);
+}
+
+.batch-receipt-head {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 9px;
 }
 
-.row-check {
-  width: 13px;
-  height: 13px;
+.batch-check {
+  padding-top: 11px;
+}
+
+.batch-check input {
+  width: 14px;
+  height: 14px;
   margin: 0;
   accent-color: #238764;
 }
 
-.receipt-title strong {
-  color: #234b39;
-  font-size: 13px;
+.batch-identity {
+  min-width: 0;
+  flex: 1;
 }
 
-.status-pill,
-.urgent-pill,
-.near-pill {
-  padding: 2px 6px;
+.batch-label {
+  display: block;
+  margin-bottom: 2px;
+  color: #9aada1;
+  font-size: 8px;
+  letter-spacing: 0.08em;
+}
+
+.batch-identity strong {
+  display: block;
+  overflow: hidden;
+  color: #173f2f;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #7e9588;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 8px;
+  cursor: pointer;
+}
+
+.batch-identity small {
+  display: block;
+  margin-top: 2px;
+  color: #9aada1;
+  font-size: 8px;
+}
+
+.batch-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.batch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
   border-radius: 999px;
   font-size: 8px;
   font-weight: 700;
 }
 
-.status-pill.status-pending { background: #fff5e3; color: #9a6b26; }
-.status-pill.status-accepted { background: #e4f6ef; color: #23755c; }
-.status-pill.status-allocating { background: #edf5ff; color: #2f6ca8; }
-.status-pill.status-shipped { background: #eef1ff; color: #4b5caf; }
-.status-pill.status-received { background: #e8f7ee; color: #2a7c59; }
-.urgent-pill { background: #fdecea; color: #b54b36; }
-.near-pill { background: #fff4e2; color: #9a6824; }
+.batch-badge i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
 
-.receipt-meta,
-.receipt-batch,
-.receipt-logistics {
+.batch-badge.near {
+  background: #fff2dc;
+  color: #9b6a1e;
+}
+
+.batch-badge.expired {
+  background: #fdebe7;
+  color: #ad4f3e;
+}
+
+.batch-badge.stage-allocating {
+  background: #edf4ff;
+  color: #4a70ad;
+}
+
+.batch-badge.stage-shipped {
+  background: #eaf0ff;
+  color: #536eb1;
+}
+
+.batch-badge.stage-received {
+  background: #e8f8ef;
+  color: #26815f;
+}
+
+.batch-receipt-body {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 8px;
+}
+
+.batch-receipt-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.ingredient-line {
+  display: flex;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: 5px 12px;
-  margin-top: 5px;
-  color: #91a397;
+  gap: 6px;
+}
+
+.ingredient-line strong {
+  color: #214b38;
+  font-size: 13px;
+}
+
+.ingredient-line b {
+  color: #1d6d50;
+  font-size: 12px;
+}
+
+.ingredient-line span {
+  color: #93a69a;
   font-size: 9px;
 }
 
-.receipt-batch span,
-.receipt-logistics span {
+.pending-order-pill {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #eef4ff;
+  color: #536eb1 !important;
+  font-weight: 700;
+}
+
+.batch-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 11px;
+  margin-top: 4px;
+  color: #899e91;
+  font-size: 9px;
+}
+
+.batch-meta span {
   display: inline-flex;
   align-items: center;
   gap: 3px;
 }
 
-.receipt-logistics {
-  color: #487764;
+.acceptance-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin-top: 9px;
+  padding: 9px 10px;
+  border: 1px solid #eef4f0;
+  border-radius: 10px;
+  background: #fbfdfb;
 }
 
-.receipt-batch .expiry-warn {
-  color: #a16b22;
-  font-weight: 700;
+.acceptance-field {
+  min-width: 0;
 }
 
-.link-btn {
+.acceptance-field span {
+  display: block;
+  color: #9aada1;
+  font-size: 8px;
+}
+
+.acceptance-field b {
+  display: block;
+  overflow: hidden;
+  margin-top: 2px;
+  color: #3f6553;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acceptance-field small {
+  display: block;
+  overflow: hidden;
+  margin-top: 1px;
+  color: #98aa9f;
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracking-no {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.inline-links {
+  display: flex;
+  gap: 7px;
+  margin-top: 3px;
+}
+
+.inline-links button {
   padding: 0;
   border: 0;
   background: transparent;
   color: #1d7c5c;
   font: inherit;
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 700;
   cursor: pointer;
 }
 
-.link-btn:hover {
-  text-decoration: underline;
+.field-warn {
+  color: #a16b22 !important;
 }
 
-.receipt-actions {
+.field-expired {
+  color: #ad4f3e !important;
+}
+
+.acceptance-record {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #f3faf6;
+  color: #527664;
+  font-size: 9px;
+}
+
+.record-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #2a7d59;
+  font-weight: 700;
+}
+
+.record-note {
+  color: #7f9588;
+}
+
+.batch-receipt-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 7px;
-  flex: 0 0 auto;
+  gap: 6px;
+  width: 214px;
+  flex: 0 0 214px;
+}
+
+.waiting-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  justify-content: flex-end;
+  color: #7c9185;
+  font-size: 9px;
+}
+
+.record-btn {
+  color: #3e7360;
 }
 
 .receive-btn {
@@ -932,98 +1544,65 @@ function exportReceipts() {
   opacity: 0.6;
 }
 
-.received-note,
-.waiting-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: #779084;
-  font-size: 9px;
-}
-
-.received-note {
-  color: #2a7d59;
-}
-
 .empty-receipt {
   display: flex;
   align-items: center;
   flex-direction: column;
-  gap: 5px;
-  padding: 30px 20px;
+  gap: 6px;
+  padding: 34px 20px;
   text-align: center;
 }
 
 .empty-icon {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   border-radius: 12px;
   background: #f0f7f3;
   color: #7ca18e;
-  font-size: 19px;
+  font-size: 20px;
 }
 
 .empty-receipt strong {
   color: #446452;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .empty-receipt p {
-  max-width: 480px;
+  max-width: 540px;
   margin: 0;
   color: #93a79a;
   font-size: 10px;
-  line-height: 1.65;
+  line-height: 1.7;
 }
 
-.empty-action {
+.empty-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
   margin-top: 3px;
 }
 
-.receipt-bottom {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 12px;
+.empty-primary {
+  padding: 6px 10px;
+  border: 1px solid #b9ddca;
+  border-radius: 8px;
+  background: #eef9f2;
+  color: #1d7757;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-.next-card,
 .recent-received {
   padding: 13px 15px;
   border: 1px solid #e2ece6;
   border-radius: 14px;
   background: #fff;
-}
-
-.next-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  background: #f9fdfb;
-}
-
-.next-icon {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
-  border-radius: 9px;
-  background: #e7f7ef;
-  color: #23835f;
-}
-
-.next-card strong {
-  color: #2b5943;
-  font-size: 11px;
-}
-
-.next-card p {
-  margin: 3px 0 0;
-  color: #789184;
-  font-size: 10px;
-  line-height: 1.65;
 }
 
 .recent-received header {
@@ -1039,6 +1618,31 @@ function exportReceipts() {
   font-size: 13px;
 }
 
+.recent-received header small {
+  display: block;
+  margin-top: 2px;
+  color: #94a79b;
+  font-size: 8px;
+}
+
+.recent-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.recent-links button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #1d7c5c;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .recent-list {
   display: flex;
   flex-direction: column;
@@ -1048,10 +1652,9 @@ function exportReceipts() {
 .recent-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  padding: 6px 0;
+  padding: 7px 0;
   border: 0;
   border-bottom: 1px solid #f1f5f2;
   background: transparent;
@@ -1063,13 +1666,19 @@ function exportReceipts() {
   border-bottom: 0;
 }
 
-.recent-row strong {
+.recent-batch {
+  min-width: 0;
+  flex: 1;
+}
+
+.recent-batch strong {
   display: block;
   color: #3c604c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10px;
 }
 
-.recent-row small {
+.recent-batch small {
   display: block;
   margin-top: 1px;
   color: #98aa9e;
@@ -1083,19 +1692,133 @@ function exportReceipts() {
   font-weight: 700;
 }
 
+.recent-result {
+  flex: 0 0 150px;
+  color: #4f7562;
+  font-size: 9px;
+  text-align: right;
+}
+
+.recent-result small {
+  display: block;
+  color: #96a89c;
+  font-size: 8px;
+}
+
+.recent-row > .el-icon {
+  color: #8db29e;
+}
+
 .recent-empty {
   margin: 9px 0 0;
   color: #9aaca1;
   font-size: 10px;
 }
 
+.acceptance-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.acceptance-icon {
+  display: grid;
+  place-items: center;
+  width: 35px;
+  height: 35px;
+  flex: 0 0 35px;
+  border-radius: 10px;
+  background: #e8f7ef;
+  color: #2b8968;
+}
+
+.acceptance-head h3 {
+  margin: 3px 0 2px;
+  color: #183f30;
+  font-size: 18px;
+}
+
+.acceptance-head small {
+  display: block;
+  color: #91a196;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.acceptance-target {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #f3f9f5;
+}
+
+.acceptance-target strong {
+  color: #2e6049;
+  font-size: 11px;
+}
+
+.acceptance-target span {
+  color: #7f9488;
+  font-size: 9px;
+}
+
+.acceptance-form {
+  margin-top: 12px;
+}
+
+.acceptance-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 10px;
+}
+
+.acceptance-footnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: #95a79c;
+  font-size: 9px;
+  line-height: 1.55;
+}
+
+.acceptance-footnote .el-icon {
+  margin-top: 2px;
+  color: #b7893f;
+}
+
+@media (max-width: 1180px) {
+  .acceptance-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .batch-receipt-actions {
+    width: 190px;
+    flex-basis: 190px;
+  }
+}
+
 @media (max-width: 1100px) {
   .receipt-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .receipt-bottom {
-    grid-template-columns: 1fr;
+@media (max-width: 860px) {
+  .batch-receipt-body {
+    flex-direction: column;
+  }
+
+  .batch-receipt-actions {
+    width: 100%;
+    flex-basis: auto;
+    justify-content: flex-start;
+  }
+
+  .waiting-note {
+    width: auto;
+    justify-content: flex-start;
   }
 }
 
@@ -1119,18 +1842,34 @@ function exportReceipts() {
     text-align: left;
   }
 
-  .receipt-row {
+  .signed-banner {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .signed-banner button {
+    margin-left: 37px;
+  }
+
+  .acceptance-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .recent-received header {
     flex-direction: column;
   }
 
-  .receipt-actions {
-    justify-content: flex-start;
+  .recent-result {
+    display: none;
   }
-
 }
 
 @media (max-width: 520px) {
   .receipt-kpis {
+    grid-template-columns: 1fr;
+  }
+
+  .acceptance-grid {
     grid-template-columns: 1fr;
   }
 }
