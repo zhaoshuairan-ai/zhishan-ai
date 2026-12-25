@@ -22,10 +22,10 @@ type MacroKey = 'energy' | 'protein' | 'fat' | 'carbs'
 const active = ref<MacroKey>('energy')
 
 const macros = computed(() => [
-  { key: 'energy' as MacroKey, label: '热量', value: `${Math.round(props.calories)}`, unit: 'kcal', color: '#f3a63a' },
-  { key: 'protein' as MacroKey, label: '蛋白质', value: `${Number(props.protein).toFixed(0)}`, unit: 'g', color: '#35b98b' },
-  { key: 'fat' as MacroKey, label: '脂肪', value: `${Number(props.fat).toFixed(0)}`, unit: 'g', color: '#ef8177' },
-  { key: 'carbs' as MacroKey, label: '碳水', value: `${Number(props.carbs).toFixed(0)}`, unit: 'g', color: '#e6c16c' },
+  { key: 'energy' as MacroKey, label: '热量', value: `${Math.round(props.calories)}`, unit: 'kcal', color: '#ff7a45' },
+  { key: 'protein' as MacroKey, label: '蛋白质', value: `${Number(props.protein).toFixed(0)}`, unit: 'g', color: '#6366f1' },
+  { key: 'fat' as MacroKey, label: '脂肪', value: `${Number(props.fat).toFixed(0)}`, unit: 'g', color: '#d9774a' },
+  { key: 'carbs' as MacroKey, label: '碳水', value: `${Number(props.carbs).toFixed(0)}`, unit: 'g', color: '#f6c46a' },
 ])
 
 const activeMacro = computed(() => macros.value.find((item) => item.key === active.value) || macros.value[0])
@@ -86,14 +86,14 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
   display: grid;
   place-items: center;
   background: conic-gradient(
-    #35b98b 0 30%,
-    #ef8177 30% 55%,
-    #e6c16c 55% 82%,
-    #f3a63a 82% 100%
+    #6366f1 0 30%,
+    #d9774a 30% 55%,
+    #f6c46a 55% 82%,
+    #ff7a45 82% 100%
   );
   transform: rotateX(14deg) rotateY(-9deg);
   box-shadow:
-    0 24px 34px rgba(12, 108, 78, 0.14),
+    0 24px 34px rgba(150, 70, 35, 0.14),
     inset 0 0 0 1px rgba(255, 255, 255, 0.5);
   transition: transform 0.4s ease;
 }
@@ -108,10 +108,10 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: radial-gradient(circle at 35% 22%, #ffffff, #f0fdf7 72%);
+  background: radial-gradient(circle at 35% 22%, #ffffff, #fff3e9 72%);
   box-shadow:
     0 0 0 7px rgba(255, 255, 255, 0.55),
-    0 9px 22px rgba(10, 108, 78, 0.12);
+    0 9px 22px rgba(150, 70, 35, 0.12);
 }
 
 .orbit-center {
@@ -121,7 +121,7 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
 }
 
 .orbit-center strong {
-  color: #123d2d;
+  color: #3e2a20;
   font-size: 38px;
   line-height: 1;
   font-weight: 850;
@@ -130,14 +130,14 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
 
 .orbit-center > span {
   margin-top: -1px;
-  color: #4d8d74;
+  color: #b8451f;
   font-size: 11px;
   font-weight: 750;
 }
 
 .orbit-center small {
   margin-top: 4px;
-  color: #8aa69a;
+  color: #9a8175;
   font-size: 9.5px;
 }
 
@@ -146,7 +146,7 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
   inset: -17px;
   z-index: -1;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(106, 235, 194, 0.28), transparent 67%);
+  background: radial-gradient(circle, rgba(255, 168, 114, 0.3), transparent 67%);
   filter: blur(9px);
 }
 
@@ -162,9 +162,9 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
   min-width: 0;
   padding: 8px 10px;
   border-radius: 12px;
-  border: 1px solid rgba(15, 169, 122, 0.12);
-  background: rgba(255, 255, 255, 0.72);
-  color: #557569;
+  border: 1px solid rgba(255, 138, 91, 0.16);
+  background: rgba(255, 255, 255, 0.75);
+  color: #7a5a49;
   text-align: left;
   cursor: pointer;
   transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
@@ -173,7 +173,7 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
 .orbit-macro:hover,
 .orbit-macro.active {
   transform: translateX(3px);
-  border-color: rgba(15, 169, 122, 0.36);
+  border-color: rgba(255, 122, 69, 0.38);
   background: #ffffff;
 }
 
@@ -191,14 +191,14 @@ const activeMacro = computed(() => macros.value.find((item) => item.key === acti
 
 .orbit-macro strong {
   margin-left: auto;
-  color: #214b3a;
+  color: #3e2a20;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 
 .orbit-macro small {
   margin-left: 2px;
-  color: #8aa69a;
+  color: #9a8175;
   font-size: 9px;
   font-weight: 500;
 }

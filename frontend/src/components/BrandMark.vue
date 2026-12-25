@@ -1,20 +1,26 @@
 <script setup lang="ts">
-import { useId } from 'vue'
+import { computed, useId } from 'vue'
 
-withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
+const props = withDefaults(defineProps<{ compact?: boolean; tone?: 'consumer' | 'brand' }>(), {
+  compact: false,
+  tone: 'brand',
+})
+
+const gradientStart = computed(() => (props.tone === 'consumer' ? '#FF9A62' : '#12a08b'))
+const gradientEnd = computed(() => (props.tone === 'consumer' ? '#F2542D' : '#0b6558'))
 
 // 页面里可能有多个 BrandMark；打印时重复的 gradient id 会让 Logo 变透明
 const gradientId = `zhishan-brand-grad-${useId().replace(/:/g, '')}`
 </script>
 
 <template>
-  <div class="brand" :class="{ compact }">
+  <div class="brand" :class="{ compact, 'is-consumer': tone === 'consumer' }">
     <div class="mark">
       <svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true">
         <defs>
           <linearGradient :id="gradientId" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#12a08b" />
-            <stop offset="100%" stop-color="#0b6558" />
+            <stop offset="0%" :stop-color="gradientStart" />
+            <stop offset="100%" :stop-color="gradientEnd" />
           </linearGradient>
         </defs>
         <rect
@@ -69,6 +75,23 @@ const gradientId = `zhishan-brand-grad-${useId().replace(/:/g, '')}`
   width: 34px;
   height: 34px;
   border-radius: 10px;
+}
+
+.brand.is-consumer .mark {
+  box-shadow: 0 6px 16px rgba(242, 84, 45, 0.22);
+}
+
+.brand.is-consumer .brand-name {
+  color: #2b1d16;
+}
+
+.brand.is-consumer .brand-name span {
+  color: #c2410c;
+  background: #ffeadf;
+}
+
+.brand.is-consumer .brand-sub {
+  color: #9a7e70;
 }
 
 .brand-text {

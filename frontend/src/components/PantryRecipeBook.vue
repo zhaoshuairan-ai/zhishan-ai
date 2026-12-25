@@ -5100,4 +5100,428 @@ onBeforeUnmount(() => {
     padding-bottom: 18px;
   }
 }
+
+/* =========================================================
+   C 端 3D 菜谱书 · 暖杏奶油纸张与靛蓝 AI 辅助
+   保留原有翻页 / 规划 / 应用逻辑，仅统一视觉
+   ========================================================= */
+.book-panel {
+  color: #3e2a20;
+  border-color: rgba(255, 138, 91, 0.24);
+  background:
+    radial-gradient(circle at 92% 3%, rgba(255, 201, 155, 0.3), transparent 36%),
+    radial-gradient(circle at 4% 92%, rgba(255, 226, 205, 0.35), transparent 42%),
+    linear-gradient(155deg, rgba(255, 252, 247, 0.98), rgba(255, 244, 234, 0.96) 58%, rgba(255, 235, 221, 0.97));
+  box-shadow: 0 32px 100px rgba(43, 24, 14, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.book-topbar {
+  border-bottom-color: rgba(255, 138, 91, 0.18);
+  background: linear-gradient(180deg, rgba(255, 252, 247, 0.9), rgba(255, 243, 233, 0.58));
+}
+
+.book-brand-icon {
+  background: linear-gradient(145deg, #ffe6d4, #ffe0c6);
+  box-shadow: inset 0 -3px 0 rgba(169, 54, 24, 0.08), 0 5px 14px rgba(150, 70, 35, 0.1);
+}
+
+.book-brand strong {
+  color: #2b1d16;
+}
+
+.book-brand small {
+  color: #9a8175;
+}
+
+.book-page-chip {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #8a6f61;
+  background: rgba(255, 255, 255, 0.68);
+}
+
+.book-close {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #8a6f61;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(255, 240, 230, 0.9));
+}
+
+.book-close:hover {
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.book-tabs {
+  border-bottom-color: rgba(255, 138, 91, 0.16);
+  background: linear-gradient(180deg, rgba(255, 252, 247, 0.72), rgba(255, 243, 233, 0.46));
+}
+
+.book-tab {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #7a5a49;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.book-tab:hover {
+  border-color: rgba(255, 122, 69, 0.4);
+  color: #a93618;
+  background: #fff7f1;
+}
+
+.book-tab.active {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 6px 16px rgba(242, 84, 45, 0.24);
+}
+
+.book-tab.active small {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.book-tab-icon {
+  background: linear-gradient(145deg, #fff0e4, #ffe0cc);
+}
+
+.book-tab.active .book-tab-icon {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.book-tab small {
+  color: #9a8175;
+}
+
+.book-plan-kicker {
+  color: #b8451f;
+}
+
+.book-plan-head h2 {
+  color: #2b1d16;
+}
+
+.book-plan-head p {
+  color: #8a7062;
+}
+
+.book-plan-weather {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #9a5a32;
+  background: #fff4ea;
+}
+
+.plan-condition-note {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #7a655b;
+  background: rgba(255, 250, 246, 0.82);
+}
+
+.plan-condition-note > span,
+.plan-condition-note em {
+  color: #a37a67;
+}
+
+.plan-condition-note strong {
+  color: #a93618;
+}
+
+.plan-condition-note i {
+  color: #d3b7a7;
+}
+
+.book-plan-form,
+.book-plan-preview {
+  border-color: rgba(255, 138, 91, 0.22);
+  background: linear-gradient(155deg, rgba(255, 253, 249, 0.96), rgba(255, 244, 234, 0.9));
+  box-shadow: 0 8px 20px rgba(150, 70, 35, 0.06);
+}
+
+.plan-form-row label,
+.plan-preference {
+  color: #7a5a49;
+}
+
+.plan-form-row select,
+.plan-preference textarea {
+  border-color: rgba(255, 138, 91, 0.3);
+  color: #3e2a20;
+  background: #fffdf9;
+}
+
+.plan-form-row select:focus,
+.plan-preference textarea:focus {
+  border-color: #f97316;
+  box-shadow: 0 0 0 3px rgba(255, 122, 69, 0.14);
+}
+
+.plan-preference > small {
+  color: #b09a8d;
+}
+
+.plan-weather-note {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #7a655b;
+  background: #fff7f1;
+}
+
+.plan-expiry-note {
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #8a6224;
+  background: #fff8e9;
+}
+
+.plan-expiry-note strong {
+  color: #a16207;
+}
+
+.plan-generate-btn,
+.plan-apply-btn {
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 7px 16px rgba(242, 84, 45, 0.24);
+}
+
+.plan-generate-btn:hover:not(:disabled),
+.plan-apply-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ff8b5b, #e84820);
+}
+
+.plan-generate-hint,
+.plan-apply-note {
+  color: #9a8175;
+}
+
+.plan-error-note {
+  color: #b91c1c;
+  background: #fff0ee;
+}
+
+.plan-guardian-card {
+  border-color: rgba(99, 102, 241, 0.2);
+  background: #f4f3ff;
+}
+
+.plan-guardian-title strong {
+  color: #4338ca;
+}
+
+.plan-guardian-title small {
+  color: #8a86a8;
+}
+
+.plan-guardian-tags span {
+  color: #4f46e5;
+  background: #e8e9ff;
+}
+
+.plan-guardian-card ul {
+  color: #6f6b8f;
+}
+
+.plan-preview-head h3 {
+  color: #2b1d16;
+}
+
+.plan-preview-head p {
+  color: #9a8175;
+}
+
+.plan-preview-badge {
+  color: #a16207;
+  background: #fff4dc;
+}
+
+.plan-preview-badge.is-current {
+  color: #15803d;
+  background: #eafaf0;
+}
+
+.plan-preview-hold,
+.plan-shortfall {
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #8a6224;
+  background: #fff8e9;
+}
+
+.plan-shortfall strong {
+  color: #a16207;
+}
+
+.plan-preview-checks span {
+  color: #15803d;
+  background: #eafaf0;
+}
+
+.plan-preview-totals div {
+  background: #fff7f1;
+}
+
+.plan-preview-totals span {
+  color: #9a8175;
+}
+
+.plan-preview-totals strong {
+  color: #a93618;
+}
+
+.plan-calorie-formula {
+  color: #a39186;
+}
+
+.plan-preview-meals article,
+.plan-current-meals article {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: rgba(255, 253, 249, 0.86);
+}
+
+.plan-meal-slot {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.plan-preview-meals strong,
+.plan-current-meals strong {
+  color: #3e2a20;
+}
+
+.plan-preview-meals small,
+.plan-current-meals small {
+  color: #9a8175;
+}
+
+.plan-preview-meals .plan-meal-missing {
+  color: #b45309;
+}
+
+.plan-preview-meals .plan-meal-stocked {
+  color: #15803d;
+}
+
+.plan-preview-empty h3 {
+  color: #3e2a20;
+}
+
+.plan-preview-empty p,
+.plan-current-note {
+  color: #9a8175;
+}
+
+.plan-current-reference {
+  border-color: rgba(255, 138, 91, 0.3);
+  background: rgba(255, 249, 244, 0.82);
+}
+
+.plan-current-reference-badge {
+  color: #15803d;
+}
+
+.plan-current-reference strong {
+  color: #5c4337;
+}
+
+.plan-current-reference p {
+  color: #9a8175;
+}
+
+/* 菜谱详情与收藏 */
+.recipe-detail-spread {
+  color: #3e2a20;
+  background: linear-gradient(155deg, rgba(255, 253, 249, 0.96), rgba(255, 243, 233, 0.92));
+}
+
+.recipe-detail-head h2 {
+  color: #2b1d16;
+}
+
+.recipe-health-tag {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #7a655b;
+  background: #fff7f1;
+}
+
+.recipe-health-tag.is-protein {
+  color: #4338ca;
+  background: #eef0ff;
+  border-color: rgba(99, 102, 241, 0.22);
+}
+
+.recipe-health-tag.is-ready {
+  color: #15803d;
+  background: #eafaf0;
+  border-color: rgba(34, 197, 94, 0.2);
+}
+
+.recipe-health-tag.is-shopping {
+  color: #b45309;
+  background: #fff7e6;
+  border-color: rgba(245, 158, 11, 0.22);
+}
+
+.recipe-warning {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: #fff7f1;
+}
+
+.recipe-warning.is-danger {
+  border-color: rgba(239, 68, 68, 0.2);
+  background: #fff0ee;
+}
+
+.recipe-warning.is-warning {
+  border-color: rgba(245, 158, 11, 0.22);
+  background: #fff7e6;
+}
+
+.recipe-warning.is-info {
+  border-color: rgba(99, 102, 241, 0.2);
+  background: #eef0ff;
+}
+
+.recipe-section-head h3,
+.recipe-alternatives-head strong,
+.recipe-ingredient-row strong {
+  color: #3e2a20;
+}
+
+.recipe-section-head span,
+.recipe-alternatives-head span,
+.recipe-ingredient-row small,
+.recipe-portion-note {
+  color: #9a8175;
+}
+
+.recipe-ingredient-row {
+  border-bottom-color: rgba(255, 138, 91, 0.12);
+}
+
+.recipe-ingredient-status.is-ready {
+  color: #15803d;
+  background: #eafaf0;
+}
+
+.recipe-ingredient-status.is-staple {
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.recipe-ingredient-row.needs-shopping .recipe-ingredient-status {
+  color: #b45309;
+  background: #fff0e6;
+}
+
+.recipe-slot-buttons button {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #7a5a49;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.recipe-slot-buttons button.active {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+}
+
+.recipe-disclaimer {
+  border-color: rgba(255, 138, 91, 0.16);
+  color: #9a8175;
+  background: rgba(255, 255, 255, 0.55);
+}
 </style>

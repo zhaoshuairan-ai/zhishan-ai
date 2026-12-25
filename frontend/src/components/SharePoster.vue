@@ -83,11 +83,11 @@ function wrapText(
 }
 
 function scoreColor(score: number | null): string {
-  if (score === null) return '#9aa9a2'
-  if (score >= 80) return '#2f9e6f'
-  if (score >= 60) return '#2f7f9e'
-  if (score >= 40) return '#d8952a'
-  return '#cf4237'
+  if (score === null) return '#b09a8d'
+  if (score >= 80) return '#22c55e'
+  if (score >= 60) return '#0ea5e9'
+  if (score >= 40) return '#f59e0b'
+  return '#ef4444'
 }
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
@@ -112,9 +112,9 @@ async function generate() {
     if (!ctx) return
 
     // 背景与顶部品牌区
-    ctx.fillStyle = '#f4fae7'
+    ctx.fillStyle = '#fff2e8'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = '#fffdf9'
     roundedRect(ctx, 38, 38, 824, 1164, 30)
     ctx.fill()
 
@@ -126,21 +126,21 @@ async function generate() {
       ctx.drawImage(logo, 72, 72, 64, 64)
       ctx.restore()
     } else {
-      ctx.fillStyle = '#0f7b6c'
+      ctx.fillStyle = '#f2542d'
       roundedRect(ctx, 72, 72, 64, 64, 16)
       ctx.fill()
       ctx.fillStyle = '#ffffff'
       ctx.font = 'bold 28px sans-serif'
       ctx.fillText('AI', 89, 113)
     }
-    ctx.fillStyle = '#173e32'
+    ctx.fillStyle = '#2b1d16'
     ctx.font = '700 25px "Microsoft YaHei", sans-serif'
     ctx.fillText('智膳 AI', 152, 104)
-    ctx.fillStyle = '#78928a'
+    ctx.fillStyle = '#9a8175'
     ctx.font = '16px "Microsoft YaHei", sans-serif'
     ctx.fillText('全场景健康膳食 · 家庭决策海报', 152, 130)
 
-    ctx.strokeStyle = '#e6eee9'
+    ctx.strokeStyle = '#f3dfd2'
     ctx.lineWidth = 1
     ctx.beginPath()
     ctx.moveTo(72, 168)
@@ -148,10 +148,10 @@ async function generate() {
     ctx.stroke()
 
     // 食品名称
-    ctx.fillStyle = '#7d938a'
+    ctx.fillStyle = '#9a8175'
     ctx.font = '600 18px "Microsoft YaHei", sans-serif'
     ctx.fillText('本次检测食品', 72, 218)
-    ctx.fillStyle = '#173e32'
+    ctx.fillStyle = '#2b1d16'
     ctx.font = '700 42px "Microsoft YaHei", sans-serif'
     wrapText(ctx, props.foodName || '未命名食品', 72, 274, 570, 52, 2)
 
@@ -159,7 +159,7 @@ async function generate() {
     const ringX = 735
     const ringY = 300
     const ringR = 76
-    ctx.strokeStyle = '#edf2ee'
+    ctx.strokeStyle = '#f7e7dc'
     ctx.lineWidth = 14
     ctx.beginPath()
     ctx.arc(ringX, ringY, ringR, -Math.PI / 2, Math.PI * 1.5)
@@ -177,17 +177,17 @@ async function generate() {
       )
       ctx.stroke()
     }
-    ctx.fillStyle = '#173e32'
+    ctx.fillStyle = '#2b1d16'
     ctx.textAlign = 'center'
     ctx.font = '700 44px "Microsoft YaHei", sans-serif'
     ctx.fillText(props.score === null ? '—' : String(props.score), ringX, ringY + 14)
-    ctx.fillStyle = '#7d938a'
+    ctx.fillStyle = '#9a8175'
     ctx.font = '15px "Microsoft YaHei", sans-serif'
     ctx.fillText('分', ringX, ringY + 39)
     ctx.fillStyle = scoreColor(props.score)
     ctx.font = '700 20px "Microsoft YaHei", sans-serif'
     ctx.fillText(`${props.grade} 级`, ringX, ringY + 112)
-    ctx.fillStyle = '#7d938a'
+    ctx.fillStyle = '#9a8175'
     ctx.font = '14px "Microsoft YaHei", sans-serif'
     ctx.fillText(props.gradeLabel, ringX, ringY + 135)
     ctx.textAlign = 'left'
@@ -210,10 +210,10 @@ async function generate() {
     }
 
     // AI 总结
-    ctx.fillStyle = '#7d938a'
+    ctx.fillStyle = '#9a8175'
     ctx.font = '600 18px "Microsoft YaHei", sans-serif'
     ctx.fillText('AI 健康总结', 72, cursorY + 6)
-    ctx.fillStyle = '#263f35'
+    ctx.fillStyle = '#3e2a20'
     ctx.font = '23px "Microsoft YaHei", sans-serif'
     cursorY = wrapText(ctx, props.summary || '暂无总结', 72, cursorY + 44, 756, 36, 4)
 
@@ -229,17 +229,17 @@ async function generate() {
         tagX = 72
         tagY += 42
       }
-      ctx.fillStyle = tag.status === 'high' ? '#fff0ec' : '#eef8f2'
+      ctx.fillStyle = tag.status === 'high' ? '#fff0ec' : '#fff1e6'
       roundedRect(ctx, tagX, tagY, width, 32, 16)
       ctx.fill()
-      ctx.fillStyle = tag.status === 'high' ? '#a74432' : '#2f6e54'
+      ctx.fillStyle = tag.status === 'high' ? '#a74432' : '#b8451f'
       ctx.fillText(label, tagX + 14, tagY + 21)
       tagX += width + 10
     }
 
     // 页脚二维码
     const footerY = 1000
-    ctx.strokeStyle = '#e6eee9'
+    ctx.strokeStyle = '#f3dfd2'
     ctx.beginPath()
     ctx.moveTo(72, footerY)
     ctx.lineTo(828, footerY)
@@ -251,13 +251,13 @@ async function generate() {
       ctx.fill()
       ctx.drawImage(qr, 78, footerY + 34, 152, 152)
     }
-    ctx.fillStyle = '#173e32'
+    ctx.fillStyle = '#2b1d16'
     ctx.font = '700 24px "Microsoft YaHei", sans-serif'
     ctx.fillText('微信扫码体验', 268, footerY + 78)
-    ctx.fillStyle = '#7d938a'
+    ctx.fillStyle = '#9a8175'
     ctx.font = '16px "Microsoft YaHei", sans-serif'
     ctx.fillText('拍一张标签，读懂配料与营养', 268, footerY + 110)
-    ctx.fillStyle = '#93a69d'
+    ctx.fillStyle = '#b09a8d'
     ctx.font = '13px "Microsoft YaHei", sans-serif'
     wrapText(ctx, '本海报基于标签识别与 AI 解读生成，仅作健康参考，不构成医学诊断或官方检测结论。', 268, footerY + 145, 540, 21, 2)
 
@@ -317,7 +317,7 @@ watch(
 .poster-dialog-title {
   font-size: 16px;
   font-weight: 700;
-  color: #173e32;
+  color: #2b1d16;
 }
 
 .poster-preview {
@@ -326,7 +326,7 @@ watch(
   align-items: center;
   justify-content: center;
   border-radius: 12px;
-  background: #f5f9f6;
+  background: #fff7f1;
   overflow: hidden;
 }
 
@@ -338,14 +338,14 @@ watch(
 }
 
 .poster-placeholder {
-  color: #8a9e93;
+  color: #9a8175;
   font-size: 13px;
 }
 
 .poster-hint {
   margin: 10px 0 0;
   text-align: center;
-  color: #6d8278;
+  color: #7a655b;
   font-size: 12px;
 }
 

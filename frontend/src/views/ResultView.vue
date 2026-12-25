@@ -1428,4 +1428,260 @@ onMounted(load)
   }
 }
 
+/* =========================================================
+   C 端分析结果 · 暖杏结论卡 + 奶油数据层
+   ========================================================= */
+.result-sub {
+  color: #9a8175;
+}
+
+.verdict-card {
+  border-color: rgba(255, 138, 91, 0.22);
+  background:
+    radial-gradient(circle at 96% 3%, rgba(255, 178, 132, 0.16), transparent 32%),
+    linear-gradient(135deg, #ffffff 0%, #fff8f2 100%);
+  box-shadow: 0 12px 30px rgba(150, 70, 35, 0.08);
+}
+
+.verdict-card.water {
+  border-color: rgba(34, 197, 94, 0.24);
+  background: linear-gradient(135deg, #f8fdf9 0%, #eefaf2 100%);
+}
+
+.verdict-thumb {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: #fff6ef;
+}
+
+.verdict-kicker {
+  color: #b8451f;
+}
+
+.verdict-title h1 {
+  color: #2b1d16;
+}
+
+.verdict-meta {
+  color: #9a8175;
+}
+
+.score-ring::after {
+  background: #fffaf4;
+}
+
+.score-inner strong {
+  color: #3e2a20;
+}
+
+.score-inner span,
+.score-caption span {
+  color: #9a8175;
+}
+
+.score-caption b {
+  color: #5c4337;
+}
+
+.score-wrap.red .score-caption b {
+  color: #b91c1c;
+}
+
+.score-wrap.amber .score-caption b {
+  color: #a16207;
+}
+
+.score-wrap.green .score-caption b {
+  color: #15803d;
+}
+
+.verdict-summary {
+  color: #3e2a20;
+}
+
+.verdict-summary.water {
+  color: #15803d;
+}
+
+.verdict-tag {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #7a5a49;
+  background: #fff8f2;
+}
+
+.verdict-tag small {
+  color: #a89a92;
+}
+
+.verdict-tag.high {
+  border-color: rgba(239, 68, 68, 0.24);
+  color: #b91c1c;
+  background: #fff0ee;
+}
+
+.verdict-tag.medium {
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.verdict-tag.good,
+.verdict-tag.low {
+  border-color: rgba(34, 197, 94, 0.22);
+  color: #15803d;
+  background: #f2fbf5;
+}
+
+.verdict-footer {
+  border-top-color: rgba(255, 138, 91, 0.16);
+}
+
+.verdict-note {
+  color: #a89a92;
+}
+
+.verdict-footer-actions :deep(.el-button--success) {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #818cf8, #4f46e5);
+  box-shadow: 0 7px 18px rgba(79, 70, 229, 0.22);
+}
+
+.verdict-footer-actions :deep(.el-button--success:hover) {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #6f7af5, #4338ca);
+}
+
+.verdict-footer-actions :deep(.el-button--success.is-plain) {
+  border-color: rgba(255, 122, 69, 0.38);
+  color: #b8451f;
+  background: #fff8f2;
+  box-shadow: none;
+}
+
+.verdict-footer-actions :deep(.el-button--success.is-plain:hover) {
+  border-color: #f97316;
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.verdict-footer-actions :deep(.el-button:not(.el-button--primary):not(.el-button--success)) {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.top-ingredient {
+  border-color: rgba(255, 138, 91, 0.16);
+  color: #5c4337;
+  background: #fffaf5;
+}
+
+.top-ingredient:hover {
+  border-color: rgba(255, 122, 69, 0.36);
+  background: #fff4ec;
+}
+
+.ingredient-order {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.top-ingredient .el-icon {
+  color: #c0a89b;
+}
+
+.ingredient-expand {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #b8451f;
+  background: #fff8f2;
+}
+
+.ingredient-expand:hover {
+  border-color: rgba(255, 122, 69, 0.44);
+  background: #fff0e6;
+}
+
+.ingredient-more {
+  color: #9a8175;
+}
+
+.professional-card :deep(.el-collapse) {
+  border-color: rgba(255, 138, 91, 0.16);
+}
+
+.professional-card :deep(.el-collapse-item__header) {
+  border-bottom-color: rgba(255, 138, 91, 0.14);
+  color: #5c4337;
+  background: #fffaf5;
+}
+
+.professional-title {
+  color: #5c4337;
+}
+
+.professional-section h4 {
+  color: #3e2a20;
+}
+
+.final-disclaimer {
+  color: #a89a92;
+}
+
+.projection-box {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: linear-gradient(145deg, #fffdf9, #fff4ec);
+}
+
+.projection-kicker {
+  color: #b09a8d;
+}
+
+.projection-head h4 {
+  color: #3e2a20;
+}
+
+.projection-badge {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.projection-summary {
+  color: #8a7062;
+}
+
+.projection-panel {
+  border-top-color: rgba(255, 138, 91, 0.18);
+}
+
+.projection-row {
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.projection-row-head strong {
+  color: #5c4337;
+}
+
+.projection-row-head span,
+.projection-values {
+  color: #8a7062;
+}
+
+.projection-values b {
+  color: #b8451f;
+}
+
+.projection-note {
+  color: #b09a8d;
+}
+
+.ingredient-caution {
+  border-color: rgba(245, 158, 11, 0.22);
+  color: #a16207;
+  background: #fff8e9;
+}
+
+.ingredient-source {
+  color: #a89a92;
+}
 </style>

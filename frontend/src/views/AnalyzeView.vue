@@ -211,16 +211,16 @@ type ThinkingStep = { title: string; tag?: string; desc: string; color: string }
 
 const THINKING_STEPS: Record<AnalysisType, ThinkingStep[]> = {
   package: [
-    { title: '视觉提取', tag: '配料', desc: '精准识别配料表与添加剂', color: '#1f7a5f' },
-    { title: '提取红线', tag: '国标', desc: '匹配 GB 2760 与您的健康画像', color: '#2f8d73' },
-    { title: '营养测算', desc: '计算热量与宏量营养素', color: '#4a8a6d' },
-    { title: '风险拦截', desc: '如：含阿斯巴甜，苯丙酮尿症患者禁忌', color: '#0b3d2e' },
+    { title: '视觉提取', tag: '配料', desc: '精准识别配料表与添加剂', color: '#ff7a45' },
+    { title: '提取红线', tag: '国标', desc: '匹配 GB 2760 与您的健康画像', color: '#f97316' },
+    { title: '营养测算', desc: '计算热量与宏量营养素', color: '#6366f1' },
+    { title: '风险拦截', desc: '如：含阿斯巴甜，苯丙酮尿症患者禁忌', color: '#b8451f' },
   ],
   dish: [
-    { title: '视觉提取', tag: '识别菜品与重量', desc: '识别主要菜名并估算可食用克数', color: '#1f7a5f' },
-    { title: '营养拆解', tag: '查库算三大营养素', desc: '检索菜品营养库，换算碳水、蛋白质、脂肪', color: '#2f8d73' },
-    { title: '画像匹配', tag: '结合健康目标', desc: '结合减脂、控糖、增肌等目标', color: '#4a8a6d' },
-    { title: '营养素预警', tag: '脂肪占比过高', desc: '如脂肪供能占比过高，提示下一餐平衡', color: '#0b3d2e' },
+    { title: '视觉提取', tag: '识别菜品与重量', desc: '识别主要菜名并估算可食用克数', color: '#ff7a45' },
+    { title: '营养拆解', tag: '查库算三大营养素', desc: '检索菜品营养库，换算碳水、蛋白质、脂肪', color: '#f97316' },
+    { title: '画像匹配', tag: '结合健康目标', desc: '结合减脂、控糖、增肌等目标', color: '#6366f1' },
+    { title: '营养素预警', tag: '脂肪占比过高', desc: '如脂肪供能占比过高，提示下一餐平衡', color: '#b8451f' },
   ],
 }
 
@@ -3753,4 +3753,299 @@ onBeforeUnmount(() => {
   margin: 0;
 }
 
+/* =========================================================
+   C 端食安分析 · 暖杏奶油 + 靛蓝 AI
+   ========================================================= */
+.analyze-page {
+  background: transparent;
+}
+
+.analyze-page :deep(.card) {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 12px 30px rgba(150, 70, 35, 0.08);
+}
+
+.analyze-page .page-title {
+  color: #2b1d16;
+}
+
+.analyze-page .page-sub {
+  color: #7a655b;
+}
+
+.analyze-eyebrow {
+  color: #b8451f;
+}
+
+.analyze-eyebrow::before {
+  background: #ff7a45;
+  box-shadow: 0 0 0 4px rgba(255, 122, 69, 0.12);
+}
+
+.history-button {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 5px 16px rgba(150, 70, 35, 0.05);
+}
+
+.history-button:hover {
+  border-color: rgba(255, 122, 69, 0.44);
+  color: #a93618;
+}
+
+.stepper {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: rgba(255, 252, 248, 0.82);
+  box-shadow: 0 8px 24px rgba(150, 70, 35, 0.05);
+}
+
+.step-item {
+  color: #b09a8d;
+}
+
+.step-item:not(:last-child)::after {
+  background: rgba(255, 138, 91, 0.18);
+}
+
+.step-dot {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #b09a8d;
+  background: #fff8f2;
+}
+
+.step-item.active {
+  color: #b8451f;
+}
+
+.step-item.active .step-dot {
+  border-color: #f2542d;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 0 0 4px rgba(255, 122, 69, 0.12);
+}
+
+.step-item.done .step-dot {
+  border-color: rgba(34, 197, 94, 0.24);
+  color: #15803d;
+  background: #f0fdf4;
+}
+
+.analysis-tabs {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: #fff6ef;
+}
+
+.analysis-tab {
+  color: #9a8175;
+}
+
+.analysis-tab.active {
+  color: #b8451f;
+  background: #ffffff;
+  box-shadow: 0 4px 12px rgba(150, 70, 35, 0.08);
+}
+
+.upload-aurora {
+  background: radial-gradient(closest-side, rgba(255, 168, 114, 0.22), rgba(255, 168, 114, 0.04) 58%, transparent 78%);
+}
+
+:deep(.uploader .el-upload-dragger:hover) {
+  background: rgba(255, 244, 236, 0.7);
+}
+
+:deep(.uploader .el-upload-dragger.is-dragover) {
+  background: rgba(255, 238, 226, 0.9);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 122, 69, 0.4);
+}
+
+.vision-orb {
+  background: linear-gradient(145deg, #b8451f 0%, #f2542d 52%, #ff9a66 100%);
+  box-shadow:
+    0 20px 42px rgba(242, 84, 45, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.vision-plate {
+  filter: drop-shadow(0 8px 14px rgba(150, 70, 35, 0.2));
+}
+
+.vision-orb-ring {
+  border-color: rgba(255, 122, 69, 0.24);
+}
+
+.vision-kicker {
+  color: #b09a8d;
+}
+
+.upload-inner h3 {
+  color: #2b1d16;
+}
+
+.upload-mode-hint {
+  color: #5c4337;
+}
+
+.upload-lead {
+  color: #8a7062;
+}
+
+.primary-action.el-button {
+  --el-button-bg-color: #f2542d;
+  --el-button-border-color: #f2542d;
+  --el-button-text-color: #ffffff;
+  --el-button-hover-bg-color: #e84820;
+  --el-button-hover-border-color: #e84820;
+  --el-button-hover-text-color: #ffffff;
+  --el-button-active-bg-color: #cf3d18;
+  --el-button-active-border-color: #cf3d18;
+  border-color: #f2542d;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 11px 24px rgba(242, 84, 45, 0.22);
+}
+
+.primary-action.el-button:hover {
+  background: linear-gradient(135deg, #ff8b5b, #e84820);
+  box-shadow: 0 14px 30px rgba(242, 84, 45, 0.28);
+}
+
+.scan-link {
+  color: #b8451f;
+}
+
+.scan-link:hover {
+  color: #a93618;
+}
+
+.upload-note {
+  color: #b09a8d;
+}
+
+.shot-guide {
+  border-top-color: rgba(255, 138, 91, 0.16);
+}
+
+.shot-guide-head span {
+  color: #5c4337;
+}
+
+.shot-guide-head small {
+  color: #b09a8d;
+}
+
+.shot-tip {
+  border-color: rgba(255, 138, 91, 0.16);
+  background: #fffaf5;
+}
+
+.shot-tip strong {
+  color: #5c4337;
+}
+
+.shot-tip p {
+  color: #9a8175;
+}
+
+.thinking-kicker {
+  color: #9a8175;
+}
+
+.thinking-kicker::before {
+  background: #6366f1;
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.1);
+}
+
+.thinking-head h3,
+.side-title {
+  color: #2b1d16;
+}
+
+.thinking-head p,
+.timeline-copy p {
+  color: #9a8175;
+}
+
+.ai-timeline :deep(.el-timeline-item__tail) {
+  border-left-color: rgba(255, 138, 91, 0.2);
+}
+
+.timeline-copy strong {
+  color: #5c4337;
+}
+
+.ai-thinking-note {
+  border-top-color: rgba(255, 138, 91, 0.16);
+  color: #9a8175;
+}
+
+.ai-thinking-note .el-icon {
+  color: #6366f1;
+}
+
+.profile-capsule {
+  border-color: rgba(99, 102, 241, 0.22);
+  color: #4338ca;
+  background: linear-gradient(135deg, #ffffff 0%, #f0f1ff 100%);
+  box-shadow:
+    0 0 0 4px rgba(99, 102, 241, 0.05),
+    0 8px 24px rgba(79, 70, 229, 0.08);
+}
+
+.capsule-dot {
+  background: #6366f1;
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.12);
+}
+
+.dish-result-card,
+.dish-nutrition-card {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.dish-result-kicker,
+.dish-nutrition-kicker {
+  color: #b8451f;
+}
+
+.dish-result-head h3,
+.dish-nutrition-name {
+  color: #2b1d16;
+}
+
+.dish-result-head p,
+.dish-nutrition-portion,
+.dish-nutrition-source,
+.dish-exercise-tip {
+  color: #9a8175;
+}
+
+.dish-result-status {
+  color: #6366f1;
+  background: #eef0ff;
+}
+
+.dish-stream-box {
+  border-color: rgba(255, 138, 91, 0.16);
+  background: #fffaf5;
+}
+
+.dish-stream-text {
+  color: #5c4337;
+}
+
+.dish-nutrition-calorie strong {
+  color: #b8451f;
+}
+
+.dish-nutrition-tip {
+  border-color: rgba(245, 158, 11, 0.2);
+  background: #fff8e9;
+}
+
+.dish-nutrition-tip span,
+.dish-nutrition-tip p {
+  color: #a16207;
+}
 </style>

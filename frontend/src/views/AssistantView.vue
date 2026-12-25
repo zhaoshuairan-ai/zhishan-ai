@@ -4241,4 +4241,414 @@ onUnmounted(() => {
   }
 }
 
+/* =========================================================
+   C 端 AI 厨师 · 暖杏对话 + 靛蓝 AI 标识
+   ========================================================= */
+.assistant-page {
+  background: transparent;
+}
+
+.embedded-head {
+  border-bottom-color: rgba(255, 138, 91, 0.16);
+  background: rgba(255, 251, 246, 0.66);
+}
+
+.embedded-avatar {
+  background: linear-gradient(145deg, #ffe3d2, #e8e8ff);
+  box-shadow: inset 0 -2px 0 rgba(169, 54, 24, 0.08);
+}
+
+.embedded-title strong {
+  color: #2b1d16;
+}
+
+.embedded-title small {
+  color: #9a8175;
+}
+
+.embedded-actions button {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.82);
+}
+
+.embedded-actions button:hover {
+  border-color: rgba(255, 122, 69, 0.44);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.chat {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 253, 249, 0.8);
+  box-shadow: 0 8px 24px rgba(150, 70, 35, 0.06);
+}
+
+.knowledge-source {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #8a7062;
+  background: #fff8f2;
+}
+
+.welcome-icon {
+  color: #4f46e5;
+  background: #eef0ff;
+}
+
+.suggestion {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: #fff9f4;
+}
+
+.suggestion:hover {
+  border-color: rgba(255, 122, 69, 0.38);
+  background: #ffffff;
+  box-shadow: 0 8px 20px rgba(150, 70, 35, 0.09);
+}
+
+.suggestion-icon {
+  background: #fff0e6;
+}
+
+.suggestion-title {
+  color: #3e2a20;
+}
+
+.user-bubble {
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  color: #ffffff;
+}
+
+.answer {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 253, 249, 0.9);
+}
+
+.answer-avatar {
+  color: #4f46e5;
+  background: #eef0ff;
+}
+
+.answer-title {
+  color: #2b1d16;
+}
+
+.mode-note {
+  color: #a16207;
+  border-color: rgba(245, 158, 11, 0.24);
+  background: #fff8e9;
+}
+
+.recipe-option {
+  border-color: rgba(255, 138, 91, 0.22);
+  background: linear-gradient(180deg, #fffdf9, #fff7f1);
+}
+
+.recipe-option:hover:not(:disabled) {
+  border-color: rgba(255, 122, 69, 0.42);
+  box-shadow: 0 8px 20px rgba(150, 70, 35, 0.1);
+}
+
+.recipe-option-head strong {
+  color: #2b1d16;
+}
+
+.recipe-option-head span {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.recipe-option-main span {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #8a7062;
+}
+
+.recipe-option-safety {
+  color: #a16207;
+}
+
+.recipe-option-cta {
+  color: #b8451f;
+}
+
+.section-label {
+  color: #4f46e5;
+  background: #eef0ff;
+}
+
+.answer-plan-cta {
+  border-color: rgba(255, 138, 91, 0.2);
+  background:
+    radial-gradient(circle at 100% 0, rgba(255, 225, 200, 0.55), transparent 46%),
+    linear-gradient(145deg, rgba(255, 251, 246, 0.94), rgba(255, 242, 232, 0.9));
+  box-shadow: 0 8px 20px rgba(150, 70, 35, 0.08);
+}
+
+.answer-plan-cta-copy strong {
+  color: #3e2a20;
+}
+
+.answer-plan-cta-copy span {
+  color: #8a7062;
+}
+
+.answer-plan-btn {
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 6px 16px rgba(242, 84, 45, 0.24);
+}
+
+.answer-plan-btn:hover {
+  box-shadow: 0 9px 20px rgba(242, 84, 45, 0.3);
+}
+
+.source-index {
+  color: #4f46e5;
+  background: #eef0ff;
+}
+
+.source-meta a {
+  color: #b8451f;
+}
+
+.related-chip {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #6b4f42;
+  background: #fff8f2;
+}
+
+.related-chip:hover {
+  border-color: rgba(255, 122, 69, 0.44);
+  color: #a93618;
+}
+
+.speak-btn {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #6b4f42;
+  background: #fff8f2;
+}
+
+.speak-btn:hover,
+.speak-btn.speaking {
+  border-color: rgba(255, 122, 69, 0.44);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.quick-prompts {
+  border-top-color: rgba(255, 138, 91, 0.16);
+  background: rgba(255, 251, 246, 0.72);
+}
+
+.quick-chip {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #6b4f42;
+  background: #fff8f2;
+}
+
+.quick-chip:hover {
+  border-color: rgba(255, 122, 69, 0.44);
+  background: #fff0e6;
+}
+
+.composer {
+  background: rgba(255, 251, 246, 0.72);
+}
+
+.composer :deep(.el-textarea__inner) {
+  border-color: rgba(255, 138, 91, 0.24);
+  background: #fffdf9;
+  box-shadow: 0 3px 10px rgba(150, 70, 35, 0.05);
+}
+
+.composer :deep(.el-textarea__inner:hover) {
+  border-color: rgba(255, 122, 69, 0.4);
+}
+
+.composer :deep(.el-textarea__inner:focus) {
+  border-color: #f97316;
+  box-shadow: 0 0 0 3px rgba(255, 122, 69, 0.14);
+}
+
+.composer-large :deep(.el-textarea__inner) {
+  background: #fffaf4;
+  box-shadow: 0 0 0 1px rgba(255, 138, 91, 0.22) inset;
+}
+
+.composer-large :deep(.el-textarea__inner:hover) {
+  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.4) inset;
+}
+
+.composer-large :deep(.el-textarea__inner:focus) {
+  background: #fffdf9;
+  box-shadow: 0 0 0 2px rgba(255, 122, 69, 0.24) inset;
+}
+
+.composer :deep(.send-btn) {
+  background: linear-gradient(135deg, #ff7a45, #f2542d) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 16px rgba(242, 84, 45, 0.22);
+}
+
+.composer :deep(.send-btn:hover) {
+  background: linear-gradient(135deg, #ff8b5b, #e84820) !important;
+  box-shadow: 0 8px 18px rgba(242, 84, 45, 0.28);
+}
+
+.composer :deep(.voice-button) {
+  color: #b8451f;
+}
+
+.composer-tip,
+.is-embedded .composer-tip {
+  color: #9a8175;
+}
+
+/* 嵌入 3D 厨房时的高特异性覆盖：与抽屉奶油玻璃保持一致 */
+.is-embedded .embedded-head {
+  border-bottom-color: rgba(255, 138, 91, 0.16) !important;
+  background: linear-gradient(180deg, rgba(255, 251, 246, 0.86), rgba(255, 243, 233, 0.68)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.is-embedded .embedded-avatar {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: linear-gradient(145deg, #ffe3d2, #e8e8ff);
+  box-shadow: 0 4px 12px rgba(150, 70, 35, 0.12), inset 0 -2px 0 rgba(169, 54, 24, 0.08);
+}
+
+.is-embedded .embedded-title strong,
+.is-embedded .embedded-title-copy strong {
+  color: #2b1d16;
+}
+
+.is-embedded .embedded-title small {
+  color: #9a8175;
+}
+
+.is-embedded .embedded-actions button {
+  border-color: rgba(255, 138, 91, 0.22) !important;
+  color: #6b4f42 !important;
+  background: rgba(255, 255, 255, 0.84) !important;
+  box-shadow: 0 3px 10px rgba(150, 70, 35, 0.06);
+}
+
+.is-embedded .embedded-actions button:hover {
+  border-color: rgba(255, 122, 69, 0.44) !important;
+  color: #a93618 !important;
+  background: #fff0e6 !important;
+}
+
+.is-embedded .embedded-status {
+  color: #9a8175 !important;
+}
+
+.embedded-status > span {
+  color: rgba(154, 129, 117, 0.7);
+}
+
+.embedded-status-dot,
+.embedded-online {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.1);
+}
+
+.is-embedded .quick-prompts,
+.quick-prompts.is-scene {
+  border-top-color: rgba(255, 138, 91, 0.16) !important;
+  background: rgba(255, 251, 246, 0.72);
+}
+
+.is-embedded .quick-chip,
+.quick-prompts.is-scene .quick-chip {
+  border-color: rgba(255, 138, 91, 0.22) !important;
+  color: #6b4f42 !important;
+  background: #fff8f2 !important;
+}
+
+.is-embedded .quick-chip:hover,
+.quick-prompts.is-scene .quick-chip:hover {
+  border-color: rgba(255, 122, 69, 0.44) !important;
+  color: #a93618 !important;
+  background: #fff0e6 !important;
+}
+
+.quick-chip-icon {
+  color: #d9774a;
+}
+
+.is-embedded .composer {
+  border-top-color: rgba(255, 138, 91, 0.16) !important;
+  background: rgba(255, 251, 246, 0.76) !important;
+}
+
+.chef-greeting-avatar {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: linear-gradient(145deg, #ffe5d4, #e8e8ff);
+  box-shadow: 0 6px 16px rgba(150, 70, 35, 0.1), inset 0 -2px 0 rgba(169, 54, 24, 0.08);
+}
+
+.chef-greeting-avatar i {
+  border-color: #fffaf0;
+  background: #22c55e;
+}
+
+.chef-greeting-bubble {
+  border-color: rgba(255, 138, 91, 0.2);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 218, 195, 0.62), transparent 46%),
+    linear-gradient(150deg, rgba(255, 253, 249, 0.96), rgba(255, 242, 232, 0.9));
+  box-shadow: 0 10px 24px rgba(150, 70, 35, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.chef-greeting-bubble::before {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: #fffaf4;
+}
+
+.chef-greeting-bubble p {
+  color: #5c4337;
+}
+
+.chef-greeting-kicker {
+  color: #b8451f;
+}
+
+.chef-greeting-kicker::before {
+  background: rgba(217, 119, 74, 0.5);
+}
+
+.chef-context-chip {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #7a5a49;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.chef-context-chip.is-fresh {
+  border-color: rgba(34, 197, 94, 0.2);
+  color: #15803d;
+  background: #eafaf0;
+}
+
+.chef-context-chip.is-warning {
+  border-color: rgba(245, 158, 11, 0.22);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.chef-context-chip.is-allergy {
+  border-color: rgba(239, 68, 68, 0.2);
+  color: #b91c1c;
+  background: #fff0ee;
+}
+
+.chef-context-chip.is-weather {
+  border-color: rgba(99, 102, 241, 0.2);
+  color: #4338ca;
+  background: #eef0ff;
+}
+
+.chef-welcome-note {
+  color: #9a8175;
+}
 </style>

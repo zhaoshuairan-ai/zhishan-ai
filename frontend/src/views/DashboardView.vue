@@ -356,9 +356,9 @@ const trendOption = computed<EChartsOption>(() => ({
 
     data: (data.value?.trend || []).map((item) => item.label),
 
-    axisLabel: { color: '#7a8a84', fontSize: 10.5, interval: 1 },
+    axisLabel: { color: '#9a8175', fontSize: 10.5, interval: 1 },
 
-    axisLine: { lineStyle: { color: '#e3eae7' } },
+    axisLine: { lineStyle: { color: 'rgba(150,90,60,0.14)' } },
 
     axisTick: { show: false },
 
@@ -370,9 +370,9 @@ const trendOption = computed<EChartsOption>(() => ({
 
     minInterval: 1,
 
-    axisLabel: { color: '#7a8a84', fontSize: 11, formatter: '{value} 次' },
+    axisLabel: { color: '#9a8175', fontSize: 11, formatter: '{value} 次' },
 
-    splitLine: { lineStyle: { color: '#eef2f0' } },
+    splitLine: { lineStyle: { color: 'rgba(150,90,60,0.10)' } },
 
   },
 
@@ -388,9 +388,9 @@ const trendOption = computed<EChartsOption>(() => ({
 
       data: (data.value?.trend || []).map((item) => item.count),
 
-      lineStyle: { width: 2.8, color: '#4fbd93' },
+      lineStyle: { width: 2.8, color: '#ff7a45' },
 
-      itemStyle: { color: '#2f9c78' },
+      itemStyle: { color: '#f2542d' },
 
       areaStyle: {
 
@@ -408,9 +408,9 @@ const trendOption = computed<EChartsOption>(() => ({
 
           colorStops: [
 
-            { offset: 0, color: 'rgba(79,189,147,0.30)' },
+            { offset: 0, color: 'rgba(255,122,69,0.26)' },
 
-            { offset: 1, color: 'rgba(79,189,147,0.02)' },
+            { offset: 1, color: 'rgba(255,122,69,0.02)' },
 
           ],
 
@@ -428,13 +428,13 @@ const trendOption = computed<EChartsOption>(() => ({
 
 const checkPieOption = computed<EChartsOption>(() => ({
 
-  color: ['#88d6b1', '#f0d48a', '#f19a95'],
+  color: ['#ff8a5b', '#f6c46a', '#6366f1'],
 
   textStyle: baseTextStyle,
 
   tooltip: { trigger: 'item', formatter: '{b}<br/>{c} 条（{d}%）' },
 
-  legend: { bottom: 0, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11.5, color: '#47554f' } },
+  legend: { bottom: 0, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11.5, color: '#7a655b' } },
 
   series: [
 
@@ -446,7 +446,7 @@ const checkPieOption = computed<EChartsOption>(() => ({
 
       center: ['50%', '42%'],
 
-      itemStyle: { borderColor: '#fff', borderWidth: 2 },
+      itemStyle: { borderColor: '#fffaf4', borderWidth: 2 },
 
       label: { show: false },
 
@@ -488,7 +488,7 @@ const topIngredientItems = computed(() =>
 
 const topOption = computed<EChartsOption>(() => ({
 
-  color: ['#78c9a8'],
+  color: ['#f6a15c'],
 
   textStyle: baseTextStyle,
 
@@ -509,9 +509,9 @@ const topOption = computed<EChartsOption>(() => ({
 
     minInterval: 1,
 
-    axisLabel: { color: '#5f7469', fontSize: 12, formatter: '{value} 次' },
+    axisLabel: { color: '#9a8175', fontSize: 12, formatter: '{value} 次' },
 
-    splitLine: { lineStyle: { color: '#eef2f0' } },
+    splitLine: { lineStyle: { color: 'rgba(150,90,60,0.10)' } },
 
   },
 
@@ -523,9 +523,9 @@ const topOption = computed<EChartsOption>(() => ({
 
     data: topIngredientItems.value.map((item) => item.name),
 
-    axisLabel: { color: '#3f5148', fontSize: 12.5 },
+    axisLabel: { color: '#5c4337', fontSize: 12.5 },
 
-    axisLine: { lineStyle: { color: '#e3eae7' } },
+    axisLine: { lineStyle: { color: 'rgba(150,90,60,0.14)' } },
 
     axisTick: { show: false },
 
@@ -543,7 +543,7 @@ const topOption = computed<EChartsOption>(() => ({
 
       itemStyle: { borderRadius: [0, 5, 5, 0] },
 
-      label: { show: true, position: 'right', fontSize: 12, color: '#3f5148', fontWeight: 650 },
+      label: { show: true, position: 'right', fontSize: 12, color: '#5c4337', fontWeight: 650 },
 
     },
 
@@ -2919,5 +2919,348 @@ async function goAnalyze() {
   color: #5f776b;
   font-size: 12.5px;
   line-height: 1.8;
+}
+
+/* =========================================================
+   C 端首页 · 暖杏蜜桃 + 奶油白玻璃 + 靛蓝 AI 点缀
+   ========================================================= */
+.dashboard {
+  color: #2b1d16;
+}
+
+.home-hero {
+  border: 1px solid rgba(255, 138, 91, 0.22) !important;
+  background:
+    radial-gradient(circle at 92% 0%, rgba(255, 154, 98, 0.2), transparent 42%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 243, 233, 0.9) 62%, rgba(255, 232, 217, 0.86) 100%) !important;
+  box-shadow: 0 16px 40px rgba(150, 70, 35, 0.09) !important;
+  backdrop-filter: blur(18px);
+}
+
+.home-kicker {
+  border: 1px solid rgba(255, 138, 91, 0.18);
+  background: #fff0e6;
+  color: #b8451f;
+}
+
+.home-title {
+  color: #2b1d16;
+}
+
+.home-sub {
+  color: #7a655b;
+}
+
+.home-action--primary {
+  border: 1px solid transparent;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  color: #ffffff;
+  box-shadow: 0 9px 22px rgba(242, 84, 45, 0.24);
+}
+
+.home-action--primary:hover {
+  background: linear-gradient(135deg, #ff8b5b, #e84820);
+  box-shadow: 0 12px 26px rgba(242, 84, 45, 0.32);
+}
+
+.home-action--soft {
+  border: 1px solid #f97316;
+  background: rgba(255, 255, 255, 0.9);
+  color: #6b3a24;
+}
+
+.home-action--soft:hover {
+  background: #fff4ed;
+  color: #a93618;
+}
+
+.home-service-chip {
+  border: 1px solid rgba(255, 138, 91, 0.16);
+  background: rgba(255, 255, 255, 0.68);
+  color: #8a6a5a;
+}
+
+.home-service-chip.is-ok {
+  border-color: rgba(34, 197, 94, 0.2);
+  background: #eafaf0;
+  color: #15803d;
+}
+
+.home-service-chip.is-warn {
+  border-color: rgba(245, 158, 11, 0.2);
+  background: #fff7e6;
+  color: #a16207;
+}
+
+.home-service-chip.is-muted {
+  color: #a58c80;
+}
+
+.home-hero-side {
+  border: 1px solid rgba(255, 138, 91, 0.18);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.9), rgba(255, 240, 229, 0.78));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.home-hero-side :deep(.weather-trigger) {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.82);
+}
+
+.home-ai-note {
+  border: 1px solid rgba(99, 102, 241, 0.22) !important;
+  background: linear-gradient(135deg, #f3f2ff, #eef5ff) !important;
+}
+
+.home-ai-label {
+  color: #4f46e5;
+}
+
+.home-ai-note p {
+  color: #5b5b7a;
+}
+
+.health-kpi {
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 10px 24px rgba(150, 70, 35, 0.07);
+  backdrop-filter: blur(16px);
+}
+
+.health-kpi--calorie,
+.health-kpi--expiring,
+.health-kpi--risk,
+.health-kpi--family {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.82);
+}
+
+.health-kpi--calorie .health-kpi-icon {
+  background: #fff0e4;
+}
+
+.health-kpi--expiring .health-kpi-icon {
+  background: #fff4dc;
+}
+
+.health-kpi--risk .health-kpi-icon {
+  background: #fff0ee;
+}
+
+.health-kpi--family .health-kpi-icon {
+  background: #eef0ff;
+}
+
+.health-kpi-label {
+  color: #8a6f61;
+}
+
+.health-kpi-value {
+  color: #2b1d16;
+}
+
+.health-kpi-value em {
+  color: #9a8175;
+}
+
+.health-kpi--expiring .health-kpi-value {
+  color: #d97706;
+}
+
+.health-kpi--expiring .health-kpi-hint {
+  color: #a16207;
+}
+
+.health-kpi-hint {
+  color: #9a8175;
+}
+
+.health-kpi:hover {
+  border-color: rgba(255, 122, 69, 0.36);
+  box-shadow: 0 16px 30px rgba(150, 70, 35, 0.13);
+}
+
+.chart-grid > .card,
+.chart-card {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 12px 30px rgba(150, 70, 35, 0.08);
+  backdrop-filter: blur(16px);
+}
+
+.chart-card .card-title h3 {
+  color: #2b1d16;
+}
+
+.recent-section {
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 12px 30px rgba(150, 70, 35, 0.08);
+}
+
+.recent-item {
+  border-color: rgba(255, 138, 91, 0.1);
+  background: rgba(255, 249, 244, 0.78);
+}
+
+.recent-item:hover {
+  border-color: rgba(255, 138, 91, 0.24);
+  background: #fff2e9;
+}
+
+.recent-thumb {
+  background: linear-gradient(135deg, #fff0e4, #ffe5d5);
+}
+
+.recent-name {
+  color: #3e2a20;
+}
+
+.recent-meta {
+  color: #9a8175;
+}
+
+.recent-arrow {
+  color: #c9a797;
+}
+
+.record-status.is-ok {
+  background: #eafaf0;
+  color: #15803d;
+}
+
+.knowledge-grid {
+  scrollbar-color: rgba(217, 119, 74, 0.38) transparent;
+}
+
+.knowledge-grid::-webkit-scrollbar-thumb {
+  background: rgba(217, 119, 74, 0.38);
+}
+
+.knowledge-card {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.knowledge-card:hover {
+  border-color: rgba(255, 122, 69, 0.36);
+  background: #fff7f1;
+}
+
+.morning-headline {
+  border: 1px solid rgba(255, 138, 91, 0.16);
+  background: linear-gradient(135deg, #fff1e6, #ffe5d5);
+  color: #a93618;
+}
+
+.morning-light {
+  border-color: rgba(255, 138, 91, 0.16);
+  background: rgba(255, 251, 247, 0.82);
+}
+
+.morning-light strong {
+  color: #3e2a20;
+}
+
+.morning-light span:not(.morning-dot) {
+  color: #8a7062;
+}
+
+.morning-advice {
+  color: #7a655b;
+}
+
+.agent-pipeline {
+  border-color: rgba(99, 102, 241, 0.24);
+  background: linear-gradient(135deg, #f4f3ff, #eef4ff);
+}
+
+.agent-pipeline:hover {
+  border-color: rgba(99, 102, 241, 0.44);
+  box-shadow: 0 10px 24px rgba(79, 70, 229, 0.12);
+}
+
+.agent-pipeline-label {
+  color: #4338ca;
+}
+
+.agent-pipeline-flow {
+  color: #6f6b8f;
+}
+
+.agent-pipeline-flow b {
+  color: #4f46e5;
+  background: rgba(255, 255, 255, 0.84);
+}
+
+.agent-pipeline-flow i {
+  color: #a5b4fc;
+}
+
+.agent-pipeline-link {
+  color: #4f46e5;
+}
+
+.archive-summary {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: linear-gradient(135deg, #fff8f2, #fff0e6);
+  color: #7a5a49;
+}
+
+.archive-summary strong {
+  color: #a93618;
+}
+
+.archive-summary span {
+  color: #8a7062;
+}
+
+.archive-card .card-title .hint,
+.ingredient-card .card-title .hint {
+  color: #8a6f61;
+}
+
+.knowledge-read .card-title h3 {
+  color: #2b1d16;
+}
+
+.knowledge-read .card-title .hint {
+  color: #8a6f61;
+}
+
+.knowledge-read .knowledge-title {
+  color: #3e2a20;
+}
+
+.knowledge-read .knowledge-summary {
+  color: #7a655b;
+}
+
+.knowledge-read .knowledge-source {
+  border-top-color: rgba(150, 90, 60, 0.12);
+  color: #9a8175;
+}
+
+.knowledge-read .chip-ok {
+  border-color: rgba(34, 197, 94, 0.2);
+  background: #eafaf0;
+  color: #15803d;
+}
+
+.footer-disclaimer {
+  border-color: rgba(255, 138, 91, 0.16);
+  background: rgba(255, 255, 255, 0.62);
+  color: #8a7062;
+}
+
+.knowledge-mini .row-between,
+.knowledge-mini .row-between .text-muted,
+.knowledge-mini .row-between .text-small {
+  color: #7a655b !important;
+}
+
+.knowledge-mini .row-between strong,
+.knowledge-mini .row-between .text-small:last-child {
+  color: #3e2a20 !important;
 }
 </style>

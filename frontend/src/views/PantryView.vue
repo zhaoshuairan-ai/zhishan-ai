@@ -12898,13 +12898,13 @@ onUnmounted(() => {
 }
 
 .pane-ai :deep(.composer .send-btn) {
-  color: #fffaf0 !important;
-  background: linear-gradient(135deg, #e59b53, #d6783c) !important;
-  box-shadow: 0 7px 18px rgba(196, 112, 50, 0.24) !important;
+  color: #ffffff !important;
+  background: linear-gradient(135deg, #ff7a45, #f2542d) !important;
+  box-shadow: 0 7px 18px rgba(242, 84, 45, 0.24) !important;
 }
 
 .pane-ai :deep(.composer .send-btn:hover) {
-  background: linear-gradient(135deg, #f0aa63, #df8448) !important;
+  background: linear-gradient(135deg, #f96b36, #e84820) !important;
 }
 
 .pane-ai :deep(.quick-prompts) {
@@ -14255,5 +14255,962 @@ onUnmounted(() => {
   .drawer-tab small {
     display: none;
   }
+}
+
+/* =========================================================
+   C 端 3D 厨房 · 暖杏外框 / 奶油玻璃抽屉
+   3D 场景本身（canvas 与灯光）保持原暖光，只改 UI 外框
+   ========================================================= */
+.kitchen-page {
+  color: #fff7ef;
+  background:
+    radial-gradient(circle at 50% 32%, rgba(255, 190, 140, 0.16), transparent 48%),
+    linear-gradient(180deg, #2a1b14 0%, #21150f 58%, #170f0b 100%);
+}
+
+.kitchen-hud {
+  border-bottom: 1px solid rgba(255, 138, 91, 0.2);
+  background: linear-gradient(180deg, rgba(255, 249, 244, 0.96) 0%, rgba(255, 243, 234, 0.9) 74%, rgba(255, 243, 234, 0) 100%);
+  backdrop-filter: blur(18px) saturate(1.05);
+  -webkit-backdrop-filter: blur(18px) saturate(1.05);
+}
+
+.hud-family:hover {
+  background: rgba(255, 122, 69, 0.09);
+}
+
+.hud-logo {
+  background: linear-gradient(145deg, #ffe1cd, #ffc3a5);
+  box-shadow: 0 7px 18px rgba(150, 70, 35, 0.18), inset 0 -2px 0 rgba(169, 54, 24, 0.1);
+}
+
+.hud-family-copy strong {
+  color: #2b1d16;
+}
+
+.hud-family-copy small {
+  color: #8a7062;
+}
+
+.hud-invite {
+  border-color: rgba(255, 138, 91, 0.28);
+  color: #b8451f;
+  background: rgba(255, 240, 230, 0.82);
+}
+
+.hud-invite:hover {
+  border-color: rgba(242, 84, 45, 0.48);
+  background: #ffe4d7;
+}
+
+.hud-invite span,
+.hud-invite em {
+  color: #a37a67;
+}
+
+.hud-stats-capsule {
+  border-color: rgba(255, 138, 91, 0.24);
+  background: rgba(255, 255, 255, 0.74);
+  box-shadow: 0 5px 14px rgba(150, 70, 35, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.hud-stat {
+  color: #7a655b;
+}
+
+.hud-stat b {
+  color: #3e2a20;
+}
+
+.hud-stat.fresh i {
+  background: #22c55e;
+}
+
+.hud-stat.expiring i {
+  background: #f59e0b;
+}
+
+.hud-stat.expiring.alert {
+  color: #a16207;
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.hud-stat.expired i {
+  background: #ef4444;
+}
+
+.hud-stat.expired.alert {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.hud-action {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.hud-action:hover {
+  border-color: rgba(255, 122, 69, 0.44);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.hud-action.primary {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 6px 18px rgba(242, 84, 45, 0.26);
+}
+
+.hud-action.primary:hover {
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff8b5b, #e84820);
+}
+
+.hud-action.ai {
+  border-color: rgba(99, 102, 241, 0.28);
+  color: #4f46e5;
+  background: #eef0ff;
+}
+
+.hud-action.ai:hover {
+  border-color: rgba(99, 102, 241, 0.48);
+  color: #4338ca;
+  background: #e5e7ff;
+}
+
+.hud-profile {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.hud-profile:hover {
+  border-color: rgba(255, 122, 69, 0.4);
+  background: #fff3ea;
+}
+
+.hud-profile-tag {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #7a655b;
+  background: rgba(255, 255, 255, 0.66);
+}
+
+.hud-profile-tag.is-goal {
+  color: #4338ca;
+  border-color: rgba(99, 102, 241, 0.24);
+  background: #eef0ff;
+}
+
+.hud-profile-tag.is-more {
+  color: #9a8175;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.kitchen-reminder-strip {
+  border-color: rgba(245, 158, 11, 0.24);
+  background: rgba(255, 255, 255, 0.76);
+  box-shadow: 0 8px 20px rgba(150, 70, 35, 0.08);
+}
+
+.reminder-label {
+  color: #a16207;
+}
+
+.reminder-pill {
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.reminder-pill.expired {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.reminder-pill:hover {
+  background: rgba(245, 158, 11, 0.2);
+}
+
+.reminder-more {
+  color: #a16207;
+}
+
+.reminder-digest-btn {
+  border-color: rgba(255, 138, 91, 0.26);
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.reminder-digest-btn:hover:not(:disabled) {
+  border-color: rgba(242, 84, 45, 0.46);
+  background: #ffe4d7;
+}
+
+.stage-badge {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #7a655b;
+  background: rgba(255, 250, 246, 0.82);
+}
+
+.stage-badge i {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+}
+
+.stage-badge span {
+  color: #9a8175;
+}
+
+.stage-tools button,
+.immersive-toolbar button,
+.stage-footer-actions button {
+  border-color: rgba(255, 138, 91, 0.26);
+  color: #5c4337;
+  background: rgba(255, 250, 246, 0.88);
+  box-shadow: 0 5px 14px rgba(43, 24, 14, 0.12);
+}
+
+.stage-tools button:hover,
+.immersive-toolbar button:hover,
+.stage-footer-actions button:hover {
+  border-color: rgba(255, 122, 69, 0.5);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.stage-tools button.immersive-btn {
+  border-color: rgba(255, 138, 91, 0.34);
+  color: #a93618;
+  background: linear-gradient(145deg, #fff1e6, #ffe0cd);
+}
+
+.stage-footer-actions button.primary,
+.immersive-toolbar button.primary {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 6px 16px rgba(242, 84, 45, 0.24);
+}
+
+.stage-footer-actions button.stage-book-btn {
+  border-color: rgba(255, 138, 91, 0.38);
+  color: #7a3a1e;
+  background: linear-gradient(145deg, #fff7f0, #ffe9dc);
+  box-shadow: 0 6px 16px rgba(43, 24, 14, 0.14);
+}
+
+.stage-footer-actions button.stage-book-btn:hover {
+  border-color: rgba(242, 84, 45, 0.56);
+  background: linear-gradient(145deg, #fff, #ffddc9);
+}
+
+.stage-footer-actions button.stage-shopping-btn {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 6px 16px rgba(242, 84, 45, 0.24);
+}
+
+.stage-footer-actions button.stage-shopping-btn:hover {
+  border-color: transparent;
+  background: linear-gradient(135deg, #ff8b5b, #e84820);
+}
+
+.kitchen-stage-footer {
+  border-color: rgba(255, 138, 91, 0.22);
+  background: rgba(255, 249, 244, 0.9);
+  box-shadow: 0 14px 36px rgba(43, 24, 14, 0.18);
+  backdrop-filter: blur(18px);
+}
+
+.stage-meal-strip {
+  scrollbar-color: rgba(217, 119, 74, 0.34) transparent;
+}
+
+.stage-meal-strip::-webkit-scrollbar-thumb {
+  background: rgba(217, 119, 74, 0.34);
+}
+
+.stage-meal-card {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #3e2a20;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.94), rgba(255, 240, 229, 0.9));
+  box-shadow: 0 7px 18px rgba(43, 24, 14, 0.12);
+}
+
+.stage-meal-card small {
+  color: #b8451f;
+}
+
+.stage-meal-card strong {
+  color: #3e2a20;
+}
+
+.stage-meal-more {
+  color: #8a7062;
+}
+
+.stage-plan-chip {
+  color: #9a8175;
+  background: rgba(255, 138, 91, 0.08);
+}
+
+.stage-plan-chip.ready {
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.stage-plan-chip.planning {
+  color: #a16207;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.stage-shop-chip {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.drawer-fab {
+  border-color: rgba(255, 138, 91, 0.3);
+  color: #7a3a1e;
+  background: rgba(255, 250, 246, 0.92);
+  box-shadow: 0 10px 26px rgba(43, 24, 14, 0.2);
+}
+
+.drawer-fab:hover {
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.kitchen-drawer {
+  color: #3e2a20;
+  border-color: rgba(255, 138, 91, 0.24);
+  background:
+    radial-gradient(circle at 92% 4%, rgba(255, 211, 191, 0.5), transparent 40%),
+    radial-gradient(circle at 0% 100%, rgba(255, 232, 210, 0.55), transparent 44%),
+    linear-gradient(155deg, rgba(255, 252, 247, 0.97), rgba(255, 243, 233, 0.95) 54%, rgba(255, 235, 221, 0.96));
+  box-shadow: -18px 0 54px rgba(43, 24, 14, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.kitchen-drawer-head {
+  border-bottom-color: rgba(255, 138, 91, 0.18);
+  background: linear-gradient(180deg, rgba(255, 251, 246, 0.92), rgba(255, 243, 233, 0.72));
+}
+
+.drawer-tab {
+  color: #8a6f61;
+}
+
+.drawer-tab:hover {
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.drawer-tab.active {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 6px 16px rgba(242, 84, 45, 0.22);
+}
+
+.drawer-tab.active small {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.drawer-collapse {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #8a6f61;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.drawer-collapse:hover {
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.drawer-book-links {
+  border-bottom-color: rgba(255, 138, 91, 0.14);
+  background: rgba(255, 250, 246, 0.72);
+}
+
+.drawer-book-links-label {
+  color: #a37a67;
+}
+
+.drawer-book-links button {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #7a5a49;
+  background: rgba(255, 255, 255, 0.82);
+}
+
+.drawer-book-links button:hover {
+  border-color: rgba(255, 122, 69, 0.44);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.drawer-book-links button small {
+  color: #9a8175;
+}
+
+.kitchen-drawer-body {
+  scrollbar-color: rgba(217, 119, 74, 0.38) transparent;
+}
+
+.drawer-tab.is-book-tab small {
+  color: #9a8175;
+}
+
+.drawer-tab.is-book-tab.active small {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+/* 抽屉内 AI 厨师：暖奶油 + 靛蓝 AI 标题，不改变任何对话逻辑 */
+.pane-ai :deep(.embedded-head) {
+  border-bottom-color: rgba(255, 138, 91, 0.16);
+  background: linear-gradient(180deg, rgba(255, 251, 246, 0.82), rgba(255, 243, 233, 0.62));
+}
+
+.pane-ai :deep(.embedded-avatar) {
+  background: linear-gradient(145deg, #ffe3d2, #e8e8ff);
+  box-shadow: inset 0 -3px 0 rgba(169, 54, 24, 0.08);
+}
+
+.pane-ai :deep(.embedded-actions button) {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.pane-ai :deep(.knowledge-source) {
+  border-color: rgba(255, 138, 91, 0.16);
+  color: #8a7062;
+  background: rgba(255, 251, 246, 0.72);
+}
+
+.pane-ai :deep(.answer) {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: linear-gradient(150deg, rgba(255, 253, 249, 0.94), rgba(255, 242, 232, 0.86));
+  box-shadow: 0 8px 22px rgba(150, 70, 35, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.pane-ai :deep(.composer) {
+  border-top-color: rgba(255, 138, 91, 0.16);
+  background: linear-gradient(180deg, rgba(255, 252, 247, 0.82), rgba(255, 242, 232, 0.9));
+}
+
+.pane-ai :deep(.composer .el-textarea__inner) {
+  border-color: rgba(255, 138, 91, 0.26) !important;
+  color: #3e2a20;
+  background: rgba(255, 253, 249, 0.9) !important;
+}
+
+.pane-ai :deep(.composer .el-textarea__inner:focus) {
+  border-color: rgba(242, 84, 45, 0.52) !important;
+  box-shadow: 0 0 0 3px rgba(255, 122, 69, 0.14) !important;
+}
+
+.pane-ai :deep(.quick-chip) {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #7a5a49;
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.pane-ai :deep(.quick-chip:hover) {
+  border-color: rgba(242, 84, 45, 0.42);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.pane-ai :deep(.send-btn) {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+}
+
+.pane-ai :deep(.send-btn:hover) {
+  background: linear-gradient(135deg, #ff8b5b, #e84820);
+}
+
+/* 购物清单：暖白卡片 + 杏橙主按钮 + 橙色描边次按钮 */
+.shop-pane-scroll {
+  background: transparent;
+}
+
+.pane-heading strong {
+  color: #2b1d16;
+}
+
+.pane-heading span,
+.pane-heading small {
+  color: #8a7062;
+}
+
+.shop-source-note {
+  color: #b8451f;
+  background: #fff0e6;
+  border-color: rgba(255, 138, 91, 0.2);
+}
+
+.shop-summary-pill {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #7a655b;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.shop-summary-pill b {
+  color: #3e2a20;
+}
+
+.shop-summary-pill.needs {
+  border-color: rgba(255, 122, 69, 0.3);
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.shop-summary-pill.staple {
+  border-color: rgba(245, 158, 11, 0.22);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.shop-action-lead {
+  color: #8a7062;
+}
+
+.shop-action-btn {
+  border-color: rgba(255, 138, 91, 0.24);
+  background: rgba(255, 255, 255, 0.84);
+}
+
+.shop-action-btn.primary {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 8px 18px rgba(242, 84, 45, 0.2);
+}
+
+.shop-action-btn.primary strong,
+.shop-action-btn.primary small,
+.shop-action-btn.primary .shop-action-icon {
+  color: #ffffff;
+}
+
+.shop-action-btn.secondary {
+  border-color: #f97316;
+  color: #6b3a24;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.shop-action-btn.secondary strong {
+  color: #6b3a24;
+}
+
+.shop-action-btn.secondary small {
+  color: #9a7462;
+}
+
+.shop-action-btn.secondary:hover {
+  background: #fff4ed;
+  border-color: #f2542d;
+}
+
+.shop-action-badge {
+  color: #a93618;
+  background: #ffe4d7;
+}
+
+.shop-action-reason {
+  color: #9a8175;
+}
+
+.shop-ready-banner {
+  border-color: rgba(34, 197, 94, 0.22);
+  color: #15803d;
+  background: #eafaf0;
+}
+
+.shopping-tab-card {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 10px 24px rgba(150, 70, 35, 0.06);
+}
+
+.shopping-tab-head {
+  border-bottom-color: rgba(255, 138, 91, 0.14);
+}
+
+.shopping-tab-head strong {
+  color: #3e2a20;
+}
+
+.shopping-tab-head small {
+  color: #9a8175;
+}
+
+.shop-count {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.shop-item-list li {
+  border-bottom-color: rgba(255, 138, 91, 0.1);
+  color: #5c4337;
+}
+
+.shop-item-list li:hover {
+  background: #fff6ef;
+}
+
+.shop-item-list li.is-skipped {
+  color: #b09a8d;
+}
+
+.shop-item-name em,
+.shop-favorite-badge {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.shop-item-amount {
+  color: #7a5a49;
+  background: rgba(255, 240, 230, 0.8);
+}
+
+.shop-item-note {
+  color: #a39186;
+}
+
+.shop-skip-toggle {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #9a7462;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.shop-skip-toggle.checked {
+  border-color: rgba(34, 197, 94, 0.26);
+  color: #15803d;
+  background: #eafaf0;
+}
+
+.shop-empty-state {
+  color: #9a8175;
+  background: rgba(255, 250, 246, 0.7);
+}
+
+.shop-empty-state strong {
+  color: #5c4337;
+}
+
+.shop-hint {
+  color: #9a8175;
+}
+
+.shop-empty-plan {
+  color: #8a7062;
+}
+
+.shop-pane-footer {
+  border-top-color: rgba(255, 138, 91, 0.18);
+  background: linear-gradient(rgba(255, 252, 247, 0.94), rgba(255, 240, 229, 0.98));
+  box-shadow: 0 -10px 24px rgba(150, 70, 35, 0.06);
+}
+
+.shop-footer-btn {
+  border-color: rgba(255, 138, 91, 0.26);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.shop-footer-btn:hover:not(:disabled) {
+  border-color: rgba(242, 84, 45, 0.44);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.shop-text-btn {
+  color: #b8451f;
+}
+
+.shop-text-btn:hover {
+  color: #a93618;
+}
+
+.pane-action.primary {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+}
+
+.pane-action.primary:hover {
+  background: linear-gradient(135deg, #ff8b5b, #e84820);
+}
+
+/* 库存 / 提醒通用内层标题 */
+.pane-heading strong,
+.shopping-tab-head strong,
+.pane-empty p {
+  color: #3e2a20;
+}
+
+.pane-empty span {
+  filter: saturate(0.9);
+}
+
+/* 移动端厨房 HUD：奶油白底 + 杏色徽标 */
+.hud-compact-family {
+  color: #3e2a20;
+}
+
+.hud-compact-avatar {
+  color: #a93618;
+  background: linear-gradient(145deg, #ffe4d7, #ffd0bb);
+}
+
+.hud-stats-compact {
+  border-color: rgba(255, 138, 91, 0.22);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.hud-compact-chip {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.hud-compact-chip.is-add,
+.hud-compact-chip.is-more {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+}
+
+.hud-compact-chip.is-health {
+  border-color: rgba(99, 102, 241, 0.24);
+  color: #4f46e5;
+  background: #eef0ff;
+}
+
+.hud-compact-chip.is-reminder {
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.hud-compact-tag {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #7a655b;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.hud-compact-weather :deep(.weather-trigger) {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.hud-compact-weather :deep(.weather-line strong),
+.hud-compact-weather :deep(.weather-line span),
+.hud-compact-weather :deep(.weather-chevron) {
+  color: #6b4f42;
+}
+
+.drawer-mobile-family {
+  color: #3e2a20;
+}
+
+.drawer-mobile-avatar {
+  color: #a93618;
+  background: linear-gradient(145deg, #ffe4d7, #ffd0bb);
+}
+
+.drawer-mobile-close {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #8a6f61;
+  background: #fff0e6;
+}
+
+.stage-actions-secondary .stage-ai-btn {
+  border-color: rgba(99, 102, 241, 0.28);
+  color: #4f46e5;
+  background: #eef0ff;
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.12);
+}
+
+.stage-actions-secondary .stage-ai-btn:hover {
+  border-color: rgba(99, 102, 241, 0.48);
+  color: #4338ca;
+  background: #e6e8ff;
+}
+
+.pane-ai :deep(.knowledge-source-more) {
+  color: #9a8175;
+}
+
+.drawer-mobile-weather :deep(.weather-trigger) {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.75);
+}
+
+/* HUD / 底栏的继承文字色：浅色玻璃上必须回到暖棕，避免奶白字看不见 */
+.kitchen-hud {
+  color: #3e2a20;
+}
+
+.kitchen-stage-footer {
+  color: #3e2a20;
+}
+
+.hud-weather-widget :deep(.weather-widget),
+.hud-weather-widget :deep(.weather-trigger) {
+  color: #6b4f42;
+}
+
+.hud-weather-widget :deep(.weather-trigger) {
+  border: 1px solid rgba(255, 138, 91, 0.22);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: none;
+}
+
+.hud-weather-widget :deep(.weather-line strong),
+.hud-weather-widget :deep(.weather-line span),
+.hud-weather-widget :deep(.weather-chevron) {
+  color: #6b4f42;
+}
+
+.hud-profile {
+  color: #6b4f42;
+}
+
+.hud-profile:hover {
+  color: #a93618;
+}
+
+.hud-profile-icon {
+  color: #d9774a;
+}
+
+.hud-profile-tag.is-empty {
+  color: #9a8175;
+}
+
+.hud-profile-tag.is-allergy {
+  border-color: rgba(239, 68, 68, 0.24);
+  color: #b91c1c;
+  background: #fff0ee;
+}
+
+.hud-profile-tag.is-condition {
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.hud-profile-tag.is-goal {
+  border-color: rgba(99, 102, 241, 0.24);
+  color: #4338ca;
+  background: #eef0ff;
+}
+
+.hud-profile-tag.is-more {
+  border-color: rgba(255, 138, 91, 0.16);
+  color: #9a8175;
+  background: rgba(255, 255, 255, 0.66);
+}
+
+.kitchen-stage-footer .stage-meal-more {
+  color: #8a7062;
+}
+
+/* 购物清单内层的高特异性旧样式，统一拉回暖杏 */
+.kitchen-drawer .shop-action-bar {
+  border-color: rgba(255, 138, 91, 0.22);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(255, 207, 176, 0.42), transparent 52%),
+    linear-gradient(155deg, rgba(255, 253, 249, 0.98), rgba(255, 242, 232, 0.94));
+  box-shadow: 0 8px 20px rgba(150, 70, 35, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.kitchen-drawer .shop-summary-pill b {
+  color: #a93618;
+}
+
+.kitchen-drawer .shop-summary-pill.needs {
+  border-color: rgba(255, 122, 69, 0.3);
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.kitchen-drawer .shop-summary-pill.needs b {
+  color: #a93618;
+}
+
+.kitchen-drawer .shop-summary-pill.staple {
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.kitchen-drawer .shop-heading-tip {
+  color: #9a8175 !important;
+}
+
+.kitchen-drawer .shopping-tab-card,
+.kitchen-drawer .shopping-tab-card.shop-fresh-card,
+.kitchen-drawer .shopping-tab-card.shop-grains-card,
+.kitchen-drawer .shopping-tab-card.shop-staples-card {
+  border-color: rgba(255, 138, 91, 0.2);
+  background:
+    radial-gradient(circle at 96% 0%, rgba(255, 240, 226, 0.6), transparent 36%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.92), rgba(255, 245, 236, 0.88));
+  box-shadow: 0 10px 24px rgba(150, 70, 35, 0.06);
+}
+
+.kitchen-drawer .shop-item-name {
+  color: #3e2a20;
+}
+
+.kitchen-drawer .shop-item-list li.is-skipped .shop-item-name {
+  color: #b09a8d;
+}
+
+.kitchen-drawer .shop-empty-state.is-ready {
+  border-color: rgba(34, 197, 94, 0.24);
+  background: #f2fbf5;
+}
+
+.kitchen-drawer .shop-empty-state.is-ready strong {
+  color: #15803d;
+}
+
+.kitchen-drawer .shop-empty-state strong {
+  color: #5c4337;
+}
+
+.kitchen-drawer .shop-empty-state small {
+  color: #9a8175;
+}
+
+.kitchen-drawer .shop-action-btn.secondary {
+  border-color: #f97316;
+  color: #6b3a24;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.kitchen-drawer .shop-action-btn.secondary:hover {
+  border-color: #f2542d;
+  background: #fff4ed;
+}
+
+.kitchen-drawer .shop-footer-btn {
+  border-color: rgba(255, 138, 91, 0.26);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.kitchen-drawer .shop-text-btn {
+  color: #b8451f;
 }
 </style>

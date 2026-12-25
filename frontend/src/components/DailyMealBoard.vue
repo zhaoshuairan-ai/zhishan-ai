@@ -43,10 +43,10 @@ const structure = computed(() => {
   const totals = props.totals || { calories: 0, protein_g: 0, fat_g: 0, carbs_g: 0 }
   const produce = Math.round(produceGrams(props.entries) * 10) / 10
   const rows = [
-    { key: 'carbs', label: '碳水', value: Number(totals.carbs_g || 0), color: '#e7b95f' },
-    { key: 'protein', label: '蛋白质', value: Number(totals.protein_g || 0), color: '#5aa9c9' },
-    { key: 'fat', label: '脂肪', value: Number(totals.fat_g || 0), color: '#df8d7e' },
-    { key: 'produce', label: '蔬果', value: produce, color: '#74c99a' },
+    { key: 'carbs', label: '碳水', value: Number(totals.carbs_g || 0), color: '#f6c46a' },
+    { key: 'protein', label: '蛋白质', value: Number(totals.protein_g || 0), color: '#6366f1' },
+    { key: 'fat', label: '脂肪', value: Number(totals.fat_g || 0), color: '#d9774a' },
+    { key: 'produce', label: '蔬果', value: produce, color: '#22c55e' },
   ]
   const total = rows.reduce((sum, row) => sum + row.value, 0)
   return rows.map((row) => ({
@@ -199,12 +199,12 @@ const ringOption = computed<EChartsOption>(() => {
     tooltip: {
       trigger: 'item',
       confine: true,
-      backgroundColor: 'rgba(255, 255, 255, 0.96)',
-      borderColor: 'rgba(15, 169, 122, 0.22)',
+      backgroundColor: 'rgba(255, 253, 249, 0.97)',
+      borderColor: 'rgba(255, 138, 91, 0.24)',
       borderWidth: 1,
       padding: [9, 12],
-      textStyle: { color: '#234b3c', fontSize: 12 },
-      extraCssText: 'border-radius:12px;box-shadow:0 12px 28px rgba(10,108,78,.14);backdrop-filter:blur(12px);',
+      textStyle: { color: '#3e2a20', fontSize: 12 },
+      extraCssText: 'border-radius:12px;box-shadow:0 12px 28px rgba(150,70,35,.14);backdrop-filter:blur(12px);',
       formatter: (params: unknown) => {
         const item = params as { name?: string; value?: number; percent?: number }
         return `<b>${item.name || '营养素'}</b><br/>${formatGrams(Number(item.value || 0))}g · 质量占比 ${Math.round(Number(item.percent || 0))}%`
@@ -230,14 +230,14 @@ const ringOption = computed<EChartsOption>(() => {
                 x2: 1,
                 y2: 1,
                 colorStops: [
-                  { offset: 0, color: '#6bd6a9' },
-                  { offset: 1, color: '#0fa97a' },
+                  { offset: 0, color: '#ff9a66' },
+                  { offset: 1, color: '#f2542d' },
                 ],
               },
             },
           },
-          { value: Math.max(0, target - consumed), name: '剩余目标', itemStyle: { color: 'rgba(15, 169, 122, 0.10)' } },
-          { value: over, name: '超出目标', itemStyle: { color: '#e9ae5d' } },
+          { value: Math.max(0, target - consumed), name: '剩余目标', itemStyle: { color: 'rgba(255, 138, 91, 0.12)' } },
+          { value: over, name: '超出目标', itemStyle: { color: '#f59e0b' } },
         ],
       },
       {
@@ -260,7 +260,7 @@ const ringOption = computed<EChartsOption>(() => {
           scaleSize: 5,
           itemStyle: {
             shadowBlur: 18,
-            shadowColor: 'rgba(15, 169, 122, 0.22)',
+            shadowColor: 'rgba(255, 122, 69, 0.22)',
           },
         },
         data: structure.value.map((segment) => ({
@@ -1455,5 +1455,262 @@ onBeforeUnmount(() => {
   .board-ghost {
     transition: none;
   }
+}
+
+/* C 端暖杏主题：今日餐盘改为奶油白玻璃 + 杏橙/靛蓝 */
+.meal-board {
+  background:
+    radial-gradient(circle at 8% 0%, rgba(255, 196, 160, 0.16), transparent 34%),
+    radial-gradient(circle at 100% 100%, rgba(246, 196, 106, 0.12), transparent 38%),
+    linear-gradient(145deg, rgba(255, 255, 255, 0.95), rgba(255, 247, 239, 0.9));
+}
+
+.board-kicker {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.meal-board-title h3 {
+  color: #2b1d16;
+}
+
+.meal-board-title p {
+  color: #8a7062;
+}
+
+.board-ghost {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #8a7062;
+  background: rgba(255, 255, 255, 0.76);
+}
+
+.board-ghost:hover {
+  border-color: rgba(255, 122, 69, 0.4);
+}
+
+.board-ghost b {
+  color: #b8451f;
+}
+
+.board-cta {
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 8px 18px rgba(242, 84, 45, 0.24);
+}
+
+.board-cta:hover:not(:disabled) {
+  box-shadow: 0 12px 24px rgba(242, 84, 45, 0.3);
+}
+
+.ring-figure {
+  filter: drop-shadow(0 16px 22px rgba(150, 70, 35, 0.12));
+}
+
+.ring-center-label {
+  color: #9a8175;
+}
+
+.ring-center strong {
+  color: #3e2a20;
+}
+
+.ring-center strong em {
+  color: #b8451f;
+}
+
+.ring-center p {
+  border-color: rgba(255, 138, 91, 0.16);
+  color: #7a5a49;
+  background: #fff4ec;
+}
+
+.ring-center p b {
+  color: #b8451f;
+}
+
+.ring-center small,
+.ring-center.is-empty p,
+.ring-center.is-empty .ring-center-label {
+  color: #9a8175;
+}
+
+.ring-empty-number {
+  color: #c0a89b !important;
+}
+
+.metric-head span {
+  color: #5c4337;
+}
+
+.metric-head em {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.legend-item {
+  color: #8a7062;
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.legend-item:hover,
+.legend-item.active {
+  border-color: rgba(255, 122, 69, 0.28);
+}
+
+.legend-item i {
+  box-shadow: 0 0 0 3px rgba(255, 138, 91, 0.08);
+}
+
+.legend-item b {
+  color: #5c4337;
+}
+
+.legend-item em {
+  color: #9a8175;
+}
+
+.macro-progress {
+  border-color: rgba(255, 138, 91, 0.14);
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.macro-name {
+  color: #7a5a49;
+}
+
+.macro-row-head b {
+  color: #5c4337;
+}
+
+.macro-row-head b small,
+.macro-row-head em {
+  color: #9a8175;
+}
+
+.macro-track {
+  background: rgba(255, 138, 91, 0.1);
+}
+
+.macro-track span {
+  box-shadow: 0 1px 4px rgba(255, 122, 69, 0.16);
+}
+
+.empty-banner {
+  border-color: rgba(255, 138, 91, 0.3);
+  background: rgba(255, 248, 242, 0.8);
+}
+
+.empty-banner strong {
+  color: #7a5a49;
+}
+
+.empty-banner span {
+  color: #9a8175;
+}
+
+.empty-banner button {
+  border-color: rgba(255, 122, 69, 0.28);
+  color: #b8451f;
+}
+
+.board-footnote {
+  color: #b09a8d;
+}
+
+.meal-panel-head span {
+  color: #5c4337;
+}
+
+.meal-panel-head small {
+  color: #9a8175;
+}
+
+.meal-panel-head small b {
+  color: #b8451f;
+}
+
+.meal-card {
+  border-color: rgba(255, 138, 91, 0.16);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.94), rgba(255, 247, 240, 0.82));
+  box-shadow: 0 5px 14px rgba(150, 70, 35, 0.05);
+}
+
+.meal-card:hover,
+.meal-card:focus-visible {
+  border-color: rgba(255, 122, 69, 0.34);
+  box-shadow: 0 10px 22px rgba(150, 70, 35, 0.1);
+}
+
+.meal-card.is-empty {
+  background: rgba(255, 250, 246, 0.7);
+}
+
+.meal-icon {
+  background: linear-gradient(145deg, #fff2e7, #ffe3d2);
+}
+
+.meal-name strong {
+  color: #3e2a20;
+}
+
+.meal-name small,
+.meal-calories span {
+  color: #9a8175;
+}
+
+.meal-calories b {
+  color: #b8451f;
+}
+
+.meal-dish {
+  color: #5c4337;
+}
+
+.meal-ingredients,
+.meal-ingredients span {
+  color: #9a8175;
+}
+
+.meal-tag.is-salt {
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.meal-tag.is-sugar {
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.meal-tag.is-purine {
+  color: #4338ca;
+  background: #eef0ff;
+}
+
+.meal-tag.is-fat {
+  color: #b91c1c;
+  background: #fff0ee;
+}
+
+.meal-tag.is-protein {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.meal-tag.is-balanced,
+.meal-tag.is-muted {
+  color: #8a7062;
+  background: #f7f0ea;
+}
+
+.meal-kitchen {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #b8451f;
+  background: rgba(255, 255, 255, 0.84);
+}
+
+.meal-kitchen:hover {
+  border-color: rgba(255, 122, 69, 0.4);
+  background: #fff4ec;
 }
 </style>
