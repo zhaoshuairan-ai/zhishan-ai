@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 
 type MemoCategory = 'fresh' | 'grain' | 'staple'
 type TravelMode = 'walk' | 'bike' | 'drive'
-type MapView = 'memo' | 'map' | 'route'
+type MapView = 'memo' | 'map'
 type NotifyType = 'success' | 'warning' | 'error' | 'info'
+type LocationSource = 'gps' | 'ip' | 'city' | 'manual'
 
 interface MemoItem {
   id: string
@@ -17,16 +18,34 @@ interface Store {
   id: string
   name: string
   address: string
-  distance: string
-  walk: string
-  bike: string
-  drive: string
+  /** 高德返回的米数；文本搜索没有中心点时为空，不伪造距离。 */
+  distance: number | null
+  location: [number, number]
+  type: string
+  tel: string
   hours: string
-  status: string
-  tag: string
-  sx: number
-  sy: number
 }
+
+interface GeoLocation {
+  location: [number, number]
+  address: string
+  city: string
+  district: string
+}
+
+interface RouteResult {
+  distance: number
+  duration: number
+  mode: TravelMode
+  points: Array<[number, number]>
+}
+
+const AMAP_KEY = String(import.meta.env.VITE_AMAP_KEY || '').trim()
+const AMAP_SECURITY_CODE = String(import.meta.env.VITE_AMAP_SECURITY_CODE || '').trim()
+const AMAP_REST = 'https://restapi.amap.com'
+const DEFAULT_RADIUS = 3000
+const MAX_RADIUS = 10000
+const DEFAULT_POI_KEYWORDS = ['超市', '生鲜超市', '生鲜店', '菜市场', '便利店']
 
 const props = withDefaults(
   defineProps<{
@@ -54,62 +73,131 @@ const view = ref<MapView>('memo')
 const checkedIds = ref<string[]>([])
 const selectedStoreId = ref('')
 const travelMode = ref<TravelMode>('walk')
-const externalNotice = ref('')
 const toast = ref<{ message: string; type: NotifyType } | null>(null)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
-const cityLabel = computed(() => (props.city || '').trim() || '当前位置')
+const stores = ref<Store[]>([])
+const locating = ref(false)
+const mapLoading = ref(false)
+const mapError = ref('')
+const locationNotice = ref('')
+const locationSource = ref<LocationSource | ''>('')
+const userLocation = ref<[number, number] | null>(null)
+const actualCity = ref('')
+const actualAddress = ref('')
+const storesLoading = ref(false)
+const storesError = ref('')
+const activeKeyword = ref('')
+const searchText = ref('')
+const radius = ref(DEFAULT_RADIUS)
+const routeInfo = ref<RouteResult | null>(null)
+const routeLoading = ref(false)
+const routeError = ref('')
+const mapRef = ref<HTMLElement | null>(null)
+const searchInputRef = ref<{ focus: () => void } | null>(null)
+const mapInstance = shallowRef<any>(null)
+const userMarker = shallowRef<any>(null)
+const storeMarkers = shallowRef<any[]>([])
+const routeOverlay = shallowRef<any>(null)
+let amapLoader: Promise<void> | null = null
 
-const stores = computed<Store[]>(() => {
-  const city = cityLabel.value
-  return [
-    {
-      id: 'fresh-neighbor',
-      name: '鲜邻生活超市',
-      address: `${city} · 幸福里社区商业街 1F`,
-      distance: '350m',
-      walk: '5 分钟',
-      bike: '2 分钟',
-      drive: '3 分钟',
-      hours: '07:30-22:00',
-      status: '营业中',
-      tag: '社区店 · 生鲜齐全',
-      sx: 188,
-      sy: 152,
-    },
-    {
-      id: 'yonghui',
-      name: '永辉超市',
-      address: `${city} · 阳光生活广场 B1`,
-      distance: '820m',
-      walk: '12 分钟',
-      bike: '4 分钟',
-      drive: '5 分钟',
-      hours: '08:00-22:30',
-      status: '营业中',
-      tag: '生活广场 · 品类全',
-      sx: 365,
-      sy: 82,
-    },
-    {
-      id: 'hema',
-      name: '盒马鲜生',
-      address: `${city} · 万象汇购物中心 2F`,
-      distance: '1.4km',
-      walk: '20 分钟',
-      bike: '6 分钟',
-      drive: '8 分钟',
-      hours: '09:00-22:00',
-      status: '营业中',
-      tag: '商圈店 · 可配送',
-      sx: 502,
-      sy: 170,
-    },
-  ]
+function normalizeCity(value: unknown): string {
+  const raw = Array.isArray(value) ? value[0] : value
+  return String(raw || '')
+    .trim()
+    .replace(/市$/, '')
+    .replace(/特别行政区$/, '')
+    .replace(/\s+/g, '')
+}
+
+function parseLocation(value: unknown): [number, number] | null {
+  const parts = String(value || '')
+    .split(',')
+    .map((part) => Number(part.trim()))
+  if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) return null
+  return [parts[0], parts[1]]
+}
+
+function parsePolyline(value: unknown): Array<[number, number]> {
+  if (Array.isArray(value)) {
+    return value
+      .map((point) => (Array.isArray(point) ? parseLocation(point.join(',')) : parseLocation(point)))
+      .filter((point): point is [number, number] => Boolean(point))
+  }
+  return String(value || '')
+    .split(';')
+    .map((point) => parseLocation(point))
+    .filter((point): point is [number, number] => Boolean(point))
+}
+
+function haversine(from: [number, number], to: [number, number]): number {
+  const toRad = (value: number) => (value * Math.PI) / 180
+  const earth = 6371000
+  const dLat = toRad(to[1] - from[1])
+  const dLng = toRad(to[0] - from[0])
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(from[1])) * Math.cos(toRad(to[1])) * Math.sin(dLng / 2) ** 2
+  return Math.round(earth * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)))
+}
+
+function distanceText(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '距离待定位'
+  return value < 1000 ? `${Math.max(1, Math.round(value))}m` : `${(value / 1000).toFixed(1)}km`
+}
+
+function durationText(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '--'
+  const minutes = Math.max(1, Math.round(seconds / 60))
+  return `${minutes} 分钟`
+}
+
+function amapErrorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error || '')
+  if (message === 'MISSING_AMAP_KEY') {
+    return '未配置高德 Key，无法获取真实商超。请在 frontend/.env 设置 VITE_AMAP_KEY。'
+  }
+  if (message === 'AMAP_KEY_INVALID') {
+    return '高德 Key 无效或未通过白名单校验，请检查 VITE_AMAP_KEY、VITE_AMAP_SECURITY_CODE 与域名白名单。'
+  }
+  if (message === 'NETWORK_ERROR') return '网络异常，暂时无法连接高德服务，请检查网络后重试。'
+  if (message === 'GEOLOCATION_UNSUPPORTED') return '当前浏览器不支持定位，请手动搜索地址或打开高德地图。'
+  if (message === 'GEOLOCATION_DENIED') return '定位权限被拒绝，请允许定位后重试，或手动搜索地址。'
+  if (message === 'GEOLOCATION_TIMEOUT') return '定位超时，请到空旷处重试，或手动搜索地址。'
+  return message || '高德服务暂时不可用，请稍后重试。'
+}
+
+const cityLabel = computed(() => normalizeCity(props.city) || '当前位置')
+const cityMismatch = computed(
+  () =>
+    Boolean(actualCity.value) &&
+    Boolean(cityLabel.value) &&
+    cityLabel.value !== '当前位置' &&
+    normalizeCity(actualCity.value) !== cityLabel.value,
+)
+const locationSourceLabel = computed(() => {
+  if (locationSource.value === 'gps') return '高德 GPS 定位'
+  if (locationSource.value === 'ip') return '高德 IP 定位'
+  if (locationSource.value === 'city') return '全局城市中心'
+  if (locationSource.value === 'manual') return '手动搜索中心'
+  return '等待定位'
 })
-
+const radiusLabel = computed(() => `${(radius.value / 1000).toFixed(radius.value % 1000 ? 1 : 0)}km`)
+const nextRadiusLabel = computed(() =>
+  `${(Math.min(radius.value + 2000, MAX_RADIUS) / 1000).toFixed(
+    Math.min(radius.value + 2000, MAX_RADIUS) % 1000 ? 1 : 0,
+  )}km`,
+)
 const selectedStore = computed(
-  () => stores.value.find((store) => store.id === selectedStoreId.value) || stores.value[0],
+  () => stores.value.find((store) => store.id === selectedStoreId.value) || null,
+)
+const externalSearchUrl = computed(() => buildSearchUrl(searchText.value.trim() || '超市'))
+const mapStatusText = computed(() =>
+  locating.value
+    ? '正在定位并获取附近商超…'
+    : mapLoading.value
+      ? '正在加载高德地图…'
+      : '',
 )
 
 const travelOptions: Array<{ key: TravelMode; label: string; icon: string }> = [
@@ -117,16 +205,31 @@ const travelOptions: Array<{ key: TravelMode; label: string; icon: string }> = [
   { key: 'bike', label: '骑行', icon: '🚲' },
   { key: 'drive', label: '驾车', icon: '🚗' },
 ]
+const activeTravelLabel = computed(
+  () => travelOptions.find((option) => option.key === travelMode.value)?.label || '步行',
+)
+
+const dialogTitle = computed(() =>
+  view.value === 'map' ? '附近商超·高德地图' : '线下采购备忘录',
+)
+const dialogWidth = computed(() =>
+  view.value === 'memo' ? 'min(94vw, 540px)' : 'min(96vw, 720px)',
+)
+const backLabel = '← 关闭地图，返回线下采购备忘录'
 
 watch(
   () => props.modelValue,
   (visible) => {
-    if (!visible) return
-    checkedIds.value = []
+    if (!visible) {
+      destroyMap()
+      return
+    }
     view.value = 'memo'
-    selectedStoreId.value = ''
-    travelMode.value = 'walk'
-    externalNotice.value = ''
+    // 关闭/切换弹窗不丢已购状态；只清理已经不在本次清单里的旧 id。
+    checkedIds.value = checkedIds.value.filter((id) => props.items.some((item) => item.id === id))
+    if (selectedStoreId.value && !stores.value.some((store) => store.id === selectedStoreId.value)) {
+      selectedStoreId.value = ''
+    }
   },
 )
 
@@ -173,65 +276,6 @@ const scopeNote = computed(() => {
   return `口径说明：生鲜、主食杂粮、常备调料分开统计；线下备忘录共${props.items.length}项。`
 })
 
-const dialogTitle = computed(() => {
-  if (view.value === 'map') return '附近商超地图'
-  if (view.value === 'route') return '导航详情'
-  return '线下采购备忘录'
-})
-
-const dialogWidth = computed(() => (view.value === 'memo' ? 'min(94vw, 540px)' : 'min(96vw, 660px)'))
-
-const searchKeyword = computed(() => `${cityLabel.value} ${selectedStore.value?.name || '超市'}`)
-
-const routeSteps = computed(() => {
-  if (!selectedStoreId.value) return []
-  const store = selectedStore.value
-  const city = cityLabel.value
-  if (travelMode.value === 'bike') {
-    return [
-      `从家骑出社区南门，沿幸福路向东骑行约 400m。`,
-      `在阳光生活广场路口右转，继续沿辅路骑行约 150m。`,
-      `将车停放在「${store.name}」门口非机动车区。`,
-      `到达 ${store.name}（${store.address}），全程约 ${store.distance}，骑行约 ${store.bike}。`,
-    ]
-  }
-  if (travelMode.value === 'drive') {
-    return [
-      `从家驶出地库，沿${city}幸福路向东行驶约 600m。`,
-      `在生活广场路口右转，进入商场辅路。`,
-      `驶入「${store.name}」地下停车场 B1，按指示停放。`,
-      `从停车场电梯上到门店楼层，到达 ${store.name}（${store.address}），驾车约 ${store.drive}。`,
-    ]
-  }
-  return [
-    `从家出发，沿社区步道向东步行约 180m，到幸福路路口。`,
-    `左转进入${city}幸福里商业街，沿街直行约 120m。`,
-    `看到「${store.name}」招牌后右转，步行约 50m。`,
-    `到达 ${store.name}（${store.address}），全程约 ${store.distance}，步行约 ${store.walk}。`,
-  ]
-})
-
-const activeTravelLabel = computed(
-  () => travelOptions.find((option) => option.key === travelMode.value)?.label || '步行',
-)
-
-const backLabel = computed(() =>
-  view.value === 'route' ? '← 关闭导航，返回线下采购备忘录' : '← 关闭地图，返回线下采购备忘录',
-)
-
-function storeTime(store: Store, mode: TravelMode): string {
-  if (mode === 'bike') return store.bike
-  if (mode === 'drive') return store.drive
-  return store.walk
-}
-
-function pinStyle(store: Store) {
-  return {
-    left: `${(store.sx / 600) * 100}%`,
-    top: `${(store.sy / 260) * 100}%`,
-  }
-}
-
 function categoryLabel(category?: MemoCategory): string {
   if (category === 'grain') return '主食杂粮'
   if (category === 'staple') return '常备调料'
@@ -255,6 +299,7 @@ function memoText(): string {
   const lines = [
     '【智膳AI · 线下采购备忘录】',
     `城市：${cityLabel.value}`,
+    `已选门店：${selectedStore.value ? `${selectedStore.value.name} · ${selectedStore.value.address}` : '未选择'}`,
     `分类口径：${scopeChips.value.map((chip) => chip.label).join(' / ')}`,
     `采购进度：${doneCount.value}/${props.items.length}`,
     '',
@@ -287,6 +332,7 @@ function toastIcon(type: NotifyType): string {
 
 onBeforeUnmount(() => {
   if (toastTimer) clearTimeout(toastTimer)
+  destroyMap()
 })
 
 async function copyValue(text: string): Promise<boolean> {
@@ -325,77 +371,774 @@ async function copyText() {
   }
 }
 
-async function copyAddress() {
-  const copied = await copyValue(selectedStore.value?.address || '')
+async function copyStoreAddress(store: Store | null = selectedStore.value) {
+  const copied = await copyValue(store?.address || '')
   if (copied) {
     notify('门店地址已复制', 'success')
   } else {
-    notify('地址复制失败，请稍后重试', 'error')
+    notify(store ? '地址复制失败，请手动选择地址' : '请先在地图上选择一家门店', 'error')
   }
 }
 
-async function copySearchKeyword() {
-  const copied = await copyValue(searchKeyword.value)
-  if (copied) {
-    notify('搜索关键词已复制，可粘贴到地图 App', 'success')
+/* ------------------------------------------------------------------ */
+/* 高德 Web 服务：POI、逆地理编码、路线。Key 只来自 Vite 环境变量。      */
+/* ------------------------------------------------------------------ */
+
+async function amapRequest<T>(
+  path: string,
+  params: Record<string, string | undefined>,
+  timeout = 12000,
+): Promise<T> {
+  if (!AMAP_KEY) throw new Error('MISSING_AMAP_KEY')
+  const url = new URL(`${AMAP_REST}${path}`)
+  url.searchParams.set('key', AMAP_KEY)
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') url.searchParams.set(key, value)
+  })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    const response = await fetch(url.toString(), { signal: controller.signal })
+    if (!response.ok) throw new Error('NETWORK_ERROR')
+    const data = (await response.json()) as T & {
+      status?: string
+      info?: string
+      infocode?: string
+    }
+    if (String(data.status) !== '1') {
+      const info = String(data.info || '')
+      const code = String(data.infocode || '')
+      if (/INVALID_USER_(KEY|SCODE)/i.test(info) || ['10001', '10007', '10009'].includes(code)) {
+        throw new Error('AMAP_KEY_INVALID')
+      }
+      throw new Error(info ? `高德服务返回：${info}` : '高德服务返回异常，请稍后重试。')
+    }
+    return data
+  } catch (error) {
+    if ((error as { name?: string })?.name === 'AbortError') throw new Error('NETWORK_ERROR')
+    if (error instanceof TypeError) throw new Error('NETWORK_ERROR')
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function amapV4Request<T>(
+  path: string,
+  params: Record<string, string | undefined>,
+  timeout = 12000,
+): Promise<T> {
+  if (!AMAP_KEY) throw new Error('MISSING_AMAP_KEY')
+  const url = new URL(`${AMAP_REST}${path}`)
+  url.searchParams.set('key', AMAP_KEY)
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') url.searchParams.set(key, value)
+  })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    const response = await fetch(url.toString(), { signal: controller.signal })
+    if (!response.ok) throw new Error('NETWORK_ERROR')
+    const data = (await response.json()) as T & { errcode?: number; errmsg?: string }
+    if (Number(data.errcode) !== 0) {
+      const message = String(data.errmsg || '')
+      if (/INVALID_USER_(KEY|SCODE)/i.test(message)) throw new Error('AMAP_KEY_INVALID')
+      throw new Error(message ? `高德服务返回：${message}` : '高德服务返回异常，请稍后重试。')
+    }
+    return data
+  } catch (error) {
+    if ((error as { name?: string })?.name === 'AbortError') throw new Error('NETWORK_ERROR')
+    if (error instanceof TypeError) throw new Error('NETWORK_ERROR')
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function geocodeAddress(address: string, cityHint?: string): Promise<GeoLocation> {
+  const cityScope = cityHint ?? cityLabel.value
+  const data = await amapRequest<{ geocodes?: any[] }>('/v3/geocode/geo', {
+    address,
+    city: cityScope === '当前位置' ? undefined : cityScope,
+  })
+  const geocode = data.geocodes?.[0]
+  const location = parseLocation(geocode?.location)
+  if (!location) throw new Error(`高德未找到「${address}」的坐标，请换一个地址或地标。`)
+  return {
+    location,
+    address: String(geocode?.formatted_address || address),
+    city: normalizeCity(geocode?.city) || normalizeCity(geocode?.province) || cityLabel.value,
+    district: String(geocode?.district || ''),
+  }
+}
+
+async function reverseGeocode(point: [number, number]): Promise<GeoLocation> {
+  const data = await amapRequest<{ regeocode?: any }>('/v3/geocode/regeo', {
+    location: point.join(','),
+    extensions: 'base',
+  })
+  const regeocode = data.regeocode
+  if (!regeocode) throw new Error('高德未返回当前位置的地址，请重试。')
+  const component = regeocode.addressComponent || {}
+  return {
+    location: point,
+    address: String(regeocode.formatted_address || ''),
+    city: normalizeCity(component.city) || normalizeCity(component.province),
+    district: String(component.district || ''),
+  }
+}
+
+function getBrowserPosition(): Promise<[number, number]> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return Promise.reject(new Error('GEOLOCATION_UNSUPPORTED'))
+  }
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      (position) => resolve([position.coords.longitude, position.coords.latitude]),
+      (error) => {
+        if (error.code === error.PERMISSION_DENIED) reject(new Error('GEOLOCATION_DENIED'))
+        else if (error.code === error.TIMEOUT) reject(new Error('GEOLOCATION_TIMEOUT'))
+        else reject(new Error('GEOLOCATION_UNSUPPORTED'))
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 },
+    )
+  })
+}
+
+async function ipLocate(): Promise<GeoLocation> {
+  const data = await amapRequest<{ city?: string; province?: string; rectangle?: string }>('/v3/ip', {})
+  const city = normalizeCity(data.city) || normalizeCity(data.province)
+  if (!city) throw new Error('高德 IP 定位未返回城市。')
+  let location: [number, number] | null = null
+  let address = `${city}（高德 IP 定位）`
+  try {
+    const geocode = await geocodeAddress(city, city)
+    location = geocode.location
+    address = geocode.address
+  } catch {
+    const rectangle = String(data.rectangle || '')
+      .split(';')
+      .map((point) => parseLocation(point))
+      .filter((point): point is [number, number] => Boolean(point))
+    if (rectangle.length === 2) {
+      location = [
+        (rectangle[0][0] + rectangle[1][0]) / 2,
+        (rectangle[0][1] + rectangle[1][1]) / 2,
+      ]
+    }
+  }
+  if (!location) throw new Error('高德 IP 定位未返回可用坐标。')
+  return { location, address, city, district: '' }
+}
+
+async function resolveLocation(): Promise<boolean> {
+  locating.value = true
+  locationNotice.value = ''
+  try {
+    try {
+      const point = await getBrowserPosition()
+      const geo = await reverseGeocode(point)
+      userLocation.value = point
+      actualCity.value = geo.city || cityLabel.value
+      actualAddress.value = geo.address
+      locationSource.value = 'gps'
+      return true
+    } catch (gpsError) {
+      const gpsReason = amapErrorText(gpsError)
+      try {
+        const ip = await ipLocate()
+        userLocation.value = ip.location
+        actualCity.value = ip.city
+        actualAddress.value = ip.address
+        locationSource.value = 'ip'
+        locationNotice.value = `浏览器定位不可用（${gpsReason}），已使用高德 IP 定位。IP 定位到城市级，可手动输入地址/地标获取更精确结果。`
+        return true
+      } catch (ipError) {
+        const ipReason = amapErrorText(ipError)
+        try {
+          const globalCity = cityLabel.value
+          if (!globalCity || globalCity === '当前位置') throw new Error('全局城市为空')
+          const geo = await geocodeAddress(globalCity)
+          userLocation.value = geo.location
+          actualCity.value = globalCity
+          actualAddress.value = geo.address
+          locationSource.value = 'city'
+          locationNotice.value = `未获取到精确定位（${gpsReason}；${ipReason}），已使用全局城市中心。可手动搜索地址或打开高德地图。`
+          return true
+        } catch (cityError) {
+          mapError.value = `无法获取当前位置：${gpsReason}。高德 IP 定位也失败（${ipReason}），全局城市中心暂不可用（${amapErrorText(cityError)}）。请手动搜索地址/地标，或打开高德地图。`
+          return false
+        }
+      }
+    }
+  } finally {
+    locating.value = false
+  }
+}
+
+async function loadAmap(): Promise<void> {
+  if (!AMAP_KEY) throw new Error('MISSING_AMAP_KEY')
+  const holder = window as unknown as {
+    AMap?: unknown
+    _AMapSecurityConfig?: { securityJsCode: string }
+  }
+  if (holder.AMap) return
+  if (AMAP_SECURITY_CODE) {
+    holder._AMapSecurityConfig = { securityJsCode: AMAP_SECURITY_CODE }
+  }
+  if (!amapLoader) {
+    amapLoader = new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script')
+      script.async = true
+      script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(AMAP_KEY)}&plugin=AMap.Scale,AMap.ToolBar`
+      const timer = setTimeout(() => {
+        script.remove()
+        reject(new Error('高德地图 JS API 加载超时，请检查网络、Key 与安全密钥配置。'))
+      }, 15000)
+      script.onload = () => {
+        clearTimeout(timer)
+        if (holder.AMap) resolve()
+        else reject(new Error('高德地图 JS API 加载完成但未初始化，请检查 Key 配置。'))
+      }
+      script.onerror = () => {
+        clearTimeout(timer)
+        reject(new Error('高德地图 JS API 加载失败，请检查网络、Key 与域名白名单。'))
+      }
+      document.head.appendChild(script)
+    }).catch((error) => {
+      amapLoader = null
+      throw error
+    })
+  }
+  await amapLoader
+}
+
+async function initMap(): Promise<void> {
+  if (!userLocation.value) return
+  const amap = (window as unknown as { AMap?: any }).AMap
+  if (!amap) throw new Error('高德地图尚未加载，请稍后重试。')
+  if (!mapRef.value) {
+    await nextTick()
+    if (!mapRef.value) throw new Error('地图容器未就绪，请重新打开地图。')
+  }
+  if (mapInstance.value) {
+    mapInstance.value.resize()
+    syncMarkers()
+    return
+  }
+  const map = new amap.Map(mapRef.value, {
+    center: userLocation.value,
+    zoom: 14,
+    viewMode: '2D',
+    resizeEnable: true,
+    showLabel: true,
+  })
+  if (amap.Scale) map.addControl(new amap.Scale())
+  if (amap.ToolBar) {
+    map.addControl(
+      new amap.ToolBar({
+        position: { top: '12px', right: '12px' },
+      }),
+    )
+  }
+  mapInstance.value = map
+  syncMarkers()
+}
+
+function destroyMap() {
+  clearRouteOverlay()
+  routeInfo.value = null
+  routeError.value = ''
+  if (mapInstance.value) {
+    mapInstance.value.destroy()
+    mapInstance.value = null
+  }
+  userMarker.value = null
+  storeMarkers.value = []
+}
+
+function syncMarkers() {
+  const map = mapInstance.value
+  const amap = (window as unknown as { AMap?: any }).AMap
+  if (!map || !amap || !userLocation.value) return
+  if (userMarker.value) map.remove(userMarker.value)
+  if (storeMarkers.value.length) map.remove(storeMarkers.value)
+  userMarker.value = new amap.Marker({
+    position: userLocation.value,
+    title: '我的位置',
+    zIndex: 120,
+  })
+  map.add(userMarker.value)
+  storeMarkers.value = stores.value.map((store) => {
+    const marker = new amap.Marker({
+      position: store.location,
+      title: store.name,
+      zIndex: selectedStoreId.value === store.id ? 130 : 100,
+      extData: { id: store.id },
+    })
+    marker.on('click', () => {
+      void selectStore(store.id)
+    })
+    return marker
+  })
+  if (storeMarkers.value.length) {
+    map.add(storeMarkers.value)
+    map.setFitView([...storeMarkers.value, userMarker.value], false, [50, 50, 50, 50])
   } else {
-    notify('关键词复制失败，请稍后重试', 'error')
+    map.setZoomAndCenter(14, userLocation.value)
   }
 }
 
-function openMap() {
-  view.value = 'map'
-  selectedStoreId.value = ''
-  externalNotice.value = ''
+function clearRouteOverlay() {
+  if (routeOverlay.value) {
+    routeOverlay.value.setMap(null)
+    routeOverlay.value = null
+  }
 }
 
-function openRoute(store: Store) {
-  selectedStoreId.value = store.id
+async function selectStore(id: string) {
+  const store = stores.value.find((item) => item.id === id)
+  if (!store) return
+  if (selectedStoreId.value !== id) {
+    routeInfo.value = null
+    routeError.value = ''
+    clearRouteOverlay()
+  }
+  selectedStoreId.value = id
+  if (mapInstance.value) mapInstance.value.setZoomAndCenter(15, store.location)
+  await nextTick()
+  const target = [...document.querySelectorAll<HTMLElement>('[data-store-id]')].find(
+    (node) => node.dataset.storeId === store.id,
+  )
+  target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+
+async function initializeMapExperience() {
+  mapLoading.value = true
+  mapError.value = ''
+  try {
+    await loadAmap()
+  } catch (error) {
+    mapError.value = amapErrorText(error)
+  }
+  if (!userLocation.value) await resolveLocation()
+  if (userLocation.value) {
+    try {
+      await initMap()
+    } catch (error) {
+      if (!mapError.value) mapError.value = amapErrorText(error)
+    }
+  }
+  mapLoading.value = false
+  if (userLocation.value) {
+    if (!stores.value.length) await runSearch(activeKeyword.value, radius.value)
+    else {
+      await nextTick()
+      syncMarkers()
+    }
+  } else if (mapError.value && !storesError.value) {
+    // Key/网络/定位全部失败时不要把“无结果”当成真实空状态，直接展示配置或网络错误。
+    storesError.value = mapError.value
+  }
+}
+
+async function openMap() {
+  view.value = 'map'
+  await nextTick()
+  await initializeMapExperience()
+}
+
+async function retryLocation() {
+  destroyMap()
+  userLocation.value = null
+  actualCity.value = ''
+  actualAddress.value = ''
+  locationSource.value = ''
+  stores.value = []
+  storesError.value = ''
+  selectedStoreId.value = ''
+  activeKeyword.value = ''
+  routeInfo.value = null
+  routeError.value = ''
+  await initializeMapExperience()
+}
+
+async function retrySearch() {
+  await runSearch(activeKeyword.value, radius.value)
+}
+
+async function useGlobalCity() {
+  locating.value = true
+  mapError.value = ''
+  stores.value = []
+  selectedStoreId.value = ''
+  routeInfo.value = null
+  routeError.value = ''
+  searchText.value = ''
+  try {
+    const geo = await geocodeAddress(cityLabel.value)
+    userLocation.value = geo.location
+    actualCity.value = cityLabel.value
+    actualAddress.value = geo.address
+    locationSource.value = 'city'
+    locationNotice.value = `已切换到全局城市中心「${cityLabel.value}」搜索。`
+    if (mapInstance.value) {
+      mapInstance.value.setZoomAndCenter(14, geo.location)
+      syncMarkers()
+    } else {
+      await initMap()
+    }
+    await runSearch('', DEFAULT_RADIUS)
+  } catch (error) {
+    mapError.value = amapErrorText(error)
+  } finally {
+    locating.value = false
+  }
+}
+
+function buildSearchUrl(keyword: string): string {
+  return `https://uri.amap.com/search?keyword=${encodeURIComponent(keyword || '超市')}&city=${encodeURIComponent(
+    actualCity.value || cityLabel.value,
+  )}&view=map&src=zhishan&coordinate=gaode&callnative=1`
+}
+
+function buildNavigationUrl(store: Store, mode: TravelMode): string {
+  const params = new URLSearchParams()
+  if (userLocation.value) {
+    params.set('from', `${userLocation.value[0]},${userLocation.value[1]},我的位置`)
+  }
+  params.set('to', `${store.location[0]},${store.location[1]},${store.name}`)
+  params.set('mode', mode === 'bike' ? 'ride' : mode === 'drive' ? 'car' : 'walk')
+  params.set('src', 'zhishan')
+  params.set('coordinate', 'gaode')
+  params.set('callnative', '1')
+  return `https://uri.amap.com/navigation?${params.toString()}`
+}
+
+function buildMarkerUrl(store: Store): string {
+  return `https://uri.amap.com/marker?position=${store.location[0]},${store.location[1]}&name=${encodeURIComponent(
+    store.name,
+  )}&src=zhishan&coordinate=gaode&callnative=1`
+}
+
+function openExternalUrl(url: string) {
+  try {
+    const win = window.open(url, '_blank')
+    if (win) {
+      try {
+        win.opener = null
+      } catch {
+        // 浏览器禁止改写 opener 时仍保留新窗口中的高德页面。
+      }
+      return
+    }
+  } catch {
+    // 弹窗被拦截时退回当前标签页打开真实高德页面。
+  }
+  window.location.assign(url)
+}
+
+function openExternalSearch() {
+  openExternalUrl(buildSearchUrl(searchText.value.trim() || activeKeyword.value || '超市'))
+}
+
+function openNavigation(store: Store | null = selectedStore.value) {
+  if (!store) return
+  if (!userLocation.value) {
+    openExternalSearch()
+    return
+  }
+  openExternalUrl(buildNavigationUrl(store, travelMode.value))
+}
+
+function openAmapMarker(store: Store | null = selectedStore.value) {
+  if (!store) return
+  openExternalUrl(buildMarkerUrl(store))
+}
+
+function focusSearchInput() {
+  searchInputRef.value?.focus()
+}
+
+async function requestRoute(store: Store, mode: TravelMode): Promise<RouteResult> {
+  if (!userLocation.value) throw new Error('缺少当前位置，无法绘制路线；可直接打开高德导航。')
+  const origin = userLocation.value.join(',')
+  const destination = store.location.join(',')
+  if (mode === 'bike') {
+    const data = await amapV4Request<{ data?: { paths?: any[] } }>('/v4/direction/bicycling', {
+      origin,
+      destination,
+    })
+    const path = data.data?.paths?.[0]
+    if (!path) throw new Error('高德未返回骑行路线，请稍后重试或直接打开高德导航。')
+    const points = [
+      ...(path.steps || []).flatMap((step: any) => parsePolyline(step.polyline)),
+      ...parsePolyline(path.polyline),
+    ]
+    if (!points.length) throw new Error('高德未返回骑行路线轨迹，请直接打开高德导航。')
+    return {
+      distance: Number(path.distance) || 0,
+      duration: Number(path.duration) || 0,
+      mode,
+      points,
+    }
+  }
+  const data = await amapRequest<{ route?: { paths?: any[] } }>(
+    `/v3/direction/${mode === 'drive' ? 'driving' : 'walking'}`,
+    { origin, destination, extensions: 'base' },
+  )
+  const path = data.route?.paths?.[0]
+  if (!path) throw new Error('高德未返回路线，请稍后重试或直接打开高德导航。')
+  const points = [
+    ...(path.steps || []).flatMap((step: any) => parsePolyline(step.polyline)),
+    ...parsePolyline(path.polyline),
+  ]
+  if (!points.length) throw new Error('高德未返回路线轨迹，请直接打开高德导航。')
+  return {
+    distance: Number(path.distance) || 0,
+    duration: Number(path.duration) || 0,
+    mode,
+    points,
+  }
+}
+
+async function loadRoute(store: Store) {
+  if (!mapInstance.value) {
+    routeError.value = '地图尚未就绪，可直接打开高德导航。'
+    return
+  }
+  routeLoading.value = true
+  routeError.value = ''
+  routeInfo.value = null
+  clearRouteOverlay()
+  try {
+    const route = await requestRoute(store, travelMode.value)
+    const amap = (window as unknown as { AMap?: any }).AMap
+    if (!amap || !mapInstance.value) throw new Error('地图尚未就绪，可直接打开高德导航。')
+    const polyline = new amap.Polyline({
+      path: route.points,
+      strokeColor: '#247e62',
+      strokeWeight: 6,
+      strokeOpacity: 0.9,
+      lineJoin: 'round',
+      showDir: true,
+      zIndex: 80,
+    })
+    polyline.setMap(mapInstance.value)
+    routeOverlay.value = polyline
+    routeInfo.value = route
+    const selectedMarker = storeMarkers.value.find(
+      (marker) => marker.getExtData?.()?.id === store.id,
+    )
+    const overlays = [polyline, userMarker.value, selectedMarker].filter(Boolean)
+    mapInstance.value.setFitView(overlays, false, [60, 60, 60, 60])
+  } catch (error) {
+    routeError.value = amapErrorText(error)
+  } finally {
+    routeLoading.value = false
+    await nextTick()
+    // 从列表卡片点“查看路线”时列表曾滚动到卡片，这里把地图和路线摘要重新带回视野。
+    document
+      .querySelector('.offline-memo-dialog .map-shell')
+      ?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }
+}
+
+async function viewRoute(store: Store) {
+  await selectStore(store.id)
   travelMode.value = 'walk'
-  externalNotice.value = ''
-  view.value = 'route'
+  routeError.value = ''
+  if (!userLocation.value) {
+    routeError.value = '缺少当前位置，无法绘制路线；可直接打开高德导航。'
+    return
+  }
+  try {
+    await loadAmap()
+    await nextTick()
+    await initMap()
+  } catch (error) {
+    routeError.value = amapErrorText(error)
+    return
+  }
+  await loadRoute(store)
+}
+
+function setTravelMode(mode: TravelMode) {
+  travelMode.value = mode
+  if (selectedStore.value) void loadRoute(selectedStore.value)
+}
+
+async function fetchAround(keyword: string, center: [number, number], searchRadius: number) {
+  const data = await amapRequest<{ pois?: any[] }>('/v3/place/around', {
+    location: center.join(','),
+    keywords: keyword,
+    radius: String(searchRadius),
+    offset: '10',
+    page: '1',
+    extensions: 'all',
+    sortrule: 'distance',
+  })
+  return (data.pois || [])
+    .map((poi) => normalizePoi(poi, center))
+    .filter((poi): poi is Store => Boolean(poi))
+}
+
+async function fetchText(keyword: string, city: string) {
+  const data = await amapRequest<{ pois?: any[] }>('/v3/place/text', {
+    keywords: keyword,
+    city,
+    citylimit: 'true',
+    offset: '20',
+    page: '1',
+    extensions: 'all',
+  })
+  return (data.pois || [])
+    .map((poi) => normalizePoi(poi, userLocation.value))
+    .filter((poi): poi is Store => Boolean(poi))
+}
+
+function normalizePoi(raw: any, center: [number, number] | null): Store | null {
+  const location = parseLocation(raw?.location)
+  if (!location) return null
+  const name = String(raw?.name || '').trim()
+  if (!name) return null
+  const rawType = String(raw?.type || '')
+  // 高德关键词检索会带出餐饮/生活服务等无关 POI，只保留真正买菜会去的购物类门店。
+  if (/餐饮|住宿|公司企业|商务住宅|医疗|科教文化|交通设施|金融|政府|地名地址/.test(rawType)) {
+    return null
+  }
+  const groceryType = /超级市场|超市|生鲜|菜市场|便利店|便民商店|食品店|果品市场|农贸市场/.test(
+    rawType,
+  )
+  const groceryName = /超市|生鲜|菜市场|便利店|商店|食品|果蔬|果品|农贸/.test(name)
+  if (!groceryType && !groceryName) return null
+  const rawDistance = Number(raw?.distance)
+  const distance =
+    Number.isFinite(rawDistance) && rawDistance > 0
+      ? Math.round(rawDistance)
+      : center
+        ? haversine(center, location)
+        : null
+  const bizExt = raw?.biz_ext || {}
+  const hours = String(bizExt.opentime2 || bizExt.open_time || '').trim()
+  const tel = Array.isArray(raw?.tel)
+    ? raw.tel.filter(Boolean).join(' / ')
+    : String(raw?.tel || '').trim()
+  const type = String(raw?.type || '')
+    .split(';')
+    .filter(Boolean)
+    .pop() || '商超'
+  return {
+    id: String(raw?.id || `${name}@${location.join(',')}`),
+    name,
+    address: String(raw?.address || '').trim() || '高德未返回详细地址',
+    distance,
+    location,
+    type,
+    tel,
+    hours,
+  }
+}
+
+function dedupeStores(list: Store[]): Store[] {
+  const seen = new Set<string>()
+  const result: Store[] = []
+  for (const store of list) {
+    const key = store.id || `${store.name}@${store.location.join(',')}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(store)
+  }
+  return result.sort((a, b) => {
+    if (a.distance === null && b.distance === null) return a.name.localeCompare(b.name, 'zh-CN')
+    if (a.distance === null) return 1
+    if (b.distance === null) return -1
+    return a.distance - b.distance
+  })
+}
+
+async function collectAround(keyword: string, center: [number, number], searchRadius: number) {
+  const keywords = keyword ? [keyword] : DEFAULT_POI_KEYWORDS
+  const settled = await Promise.allSettled(
+    keywords.map((item) => fetchAround(item, center, searchRadius)),
+  )
+  const results: Store[] = []
+  const errors: unknown[] = []
+  settled.forEach((item) => {
+    if (item.status === 'fulfilled') results.push(...item.value)
+    else errors.push(item.reason)
+  })
+  if (!results.length && errors.length) throw errors[0]
+  return results
+}
+
+async function runSearch(keyword: string, targetRadius: number) {
+  const normalizedKeyword = keyword.trim()
+  activeKeyword.value = normalizedKeyword
+  radius.value = Math.min(Math.max(targetRadius, DEFAULT_RADIUS), MAX_RADIUS)
+  storesLoading.value = true
+  storesError.value = ''
+  routeInfo.value = null
+  routeError.value = ''
+  clearRouteOverlay()
+  try {
+    let results: Store[] = []
+    if (!userLocation.value) {
+      const city = actualCity.value || cityLabel.value
+      if (!city || city === '当前位置') throw new Error('请先定位，或选择全局城市后手动搜索。')
+      results = await fetchText(normalizedKeyword || '超市', city)
+    } else {
+      results = await collectAround(normalizedKeyword, userLocation.value, radius.value)
+      if (results.length < 10 && radius.value < 5000) {
+        radius.value = 5000
+        results = await collectAround(normalizedKeyword, userLocation.value, radius.value)
+      }
+      if (normalizedKeyword && !results.length) {
+        try {
+          results = await fetchText(normalizedKeyword, actualCity.value || cityLabel.value)
+        } catch {
+          // 周边搜索已经成功但为空，文本搜索失败不覆盖空结果状态。
+        }
+      }
+    }
+    const previousId = selectedStoreId.value
+    stores.value = dedupeStores(results).slice(0, 20)
+    if (previousId && !stores.value.some((store) => store.id === previousId)) {
+      selectedStoreId.value = ''
+    }
+  } catch (error) {
+    stores.value = []
+    selectedStoreId.value = ''
+    storesError.value = amapErrorText(error)
+  } finally {
+    storesLoading.value = false
+    await nextTick()
+    syncMarkers()
+  }
+}
+
+async function manualSearch() {
+  const keyword = searchText.value.trim()
+  if (!keyword) {
+    await resetSearch()
+    return
+  }
+  await runSearch(keyword, DEFAULT_RADIUS)
+}
+
+async function resetSearch() {
+  searchText.value = ''
+  await runSearch('', DEFAULT_RADIUS)
+}
+
+async function expandSearch() {
+  const nextRadius = Math.min(radius.value + 2000, MAX_RADIUS)
+  await runSearch(activeKeyword.value, nextRadius)
 }
 
 function backToMemo() {
+  destroyMap()
   view.value = 'memo'
-  externalNotice.value = ''
-}
-
-function backToMap() {
-  view.value = 'map'
-  externalNotice.value = ''
-}
-
-function openExternalMap(provider: 'amap' | 'baidu') {
-  const keyword = searchKeyword.value
-  const providerLabel = provider === 'amap' ? '高德' : '百度'
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    externalNotice.value = '当前为演示导航模式，可复制地址或搜索关键词到地图 App 打开。'
-    notify('当前网络离线，已保留演示导航', 'warning')
-    return
-  }
-  const url =
-    provider === 'amap'
-      ? `https://uri.amap.com/search?keyword=${encodeURIComponent(keyword)}&view=map&callnative=1`
-      : `https://map.baidu.com/search/${encodeURIComponent(keyword)}`
-  let win: Window | null = null
-  try {
-    win = window.open(url, '_blank')
-  } catch {
-    win = null
-  }
-  if (!win) {
-    externalNotice.value = '当前为演示导航模式，可复制地址或搜索关键词到地图 App 打开。'
-    notify('外部地图未打开，已保留演示导航', 'warning')
-    return
-  }
-  try {
-    win.opener = null
-  } catch {
-    // 某些浏览器禁止修改新窗口的 opener，不影响演示面板。
-  }
-  externalNotice.value = `已尝试打开${providerLabel}地图；若设备未安装地图 App 或无法联网，可复制地址或搜索关键词。`
-  notify(`已尝试打开${providerLabel}地图`, 'success')
 }
 </script>
 
@@ -455,139 +1198,202 @@ function openExternalMap(provider: 'amap' | 'baidu') {
       <p v-else class="memo-empty">当前没有需要线下采购的食材。</p>
 
       <p class="memo-note">这是线下采购备忘录，勾选不会扣库存，也不会触发线上结算。</p>
-    </template>
 
-    <template v-else-if="view === 'map'">
-      <div class="map-hero">
-        <div>
-          <span class="map-kicker">NEARBY STORES · 演示数据</span>
-          <h3>{{ cityLabel }} · 附近商超</h3>
-          <p v-if="weatherSummary">{{ weatherSummary }} · 定位跟随全局城市</p>
-          <p v-else>定位跟随全局城市设置</p>
-        </div>
-        <span class="map-demo-badge">演示导航</span>
-      </div>
-
-      <div class="map-canvas" aria-label="附近商超示意地图">
-        <svg viewBox="0 0 600 260" preserveAspectRatio="none" aria-hidden="true">
-          <rect width="600" height="260" fill="#eaf5ec" />
-          <path d="M-20 205 C110 175, 210 220, 330 185 S520 140, 650 170" fill="none" stroke="#d6e9dc" stroke-width="42" />
-          <path d="M-20 205 C110 175, 210 220, 330 185 S520 140, 650 170" fill="none" stroke="#ffffff" stroke-width="24" />
-          <path d="M120 -20 C150 55, 205 90, 300 120 S420 210, 440 290" fill="none" stroke="#d6e9dc" stroke-width="30" />
-          <path d="M120 -20 C150 55, 205 90, 300 120 S420 210, 440 290" fill="none" stroke="#ffffff" stroke-width="16" />
-          <path d="M-20 80 C100 95, 180 55, 290 72 S470 110, 630 70" fill="none" stroke="#dcece0" stroke-width="22" />
-          <line
-            v-for="store in stores"
-            :key="`line-${store.id}`"
-            x1="110"
-            y1="195"
-            :x2="store.sx"
-            :y2="store.sy"
-            class="map-route-line"
-            :class="{ active: selectedStoreId === store.id }"
-          />
-          <circle cx="110" cy="195" r="24" fill="#2f9b78" opacity="0.14" />
-        </svg>
-
-        <span class="map-home-pin" aria-label="当前位置，家">
-          <b>🏠</b>
-          <em>当前位置（家）</em>
-        </span>
-
-        <button
-          v-for="store in stores"
-          :key="store.id"
-          type="button"
-          class="map-store-pin"
-          :class="{ active: selectedStoreId === store.id }"
-          :style="pinStyle(store)"
-          :aria-label="`查看 ${store.name} 路线`"
-          @click="openRoute(store)"
-        >
-          <b>🏪</b>
-          <em>{{ store.name }}</em>
-        </button>
-        <span class="map-scale">示意图 · 非真实比例</span>
-      </div>
-
-      <p class="map-demo-note">
-        <span>演示导航</span>当前为演示导航模式，可复制地址或搜索关键词到地图 App 打开。
-      </p>
-
-      <div class="store-list">
-        <button
-          v-for="store in stores"
-          :key="store.id"
-          type="button"
-          class="store-card"
-          @click="openRoute(store)"
-        >
-          <span class="store-card-top">
-            <strong>🏪 {{ store.name }}</strong>
-            <i>{{ store.status }}</i>
-          </span>
-          <span class="store-address">{{ store.address }}</span>
-          <span class="store-meta">
-            <b>📍 {{ store.distance }}</b>
-            <b>🚶 {{ store.walk }}</b>
-            <b>🚲 {{ store.bike }}</b>
-          </span>
-          <span class="store-card-foot">
-            <em>{{ store.tag }} · {{ store.hours }}</em>
-            <strong>查看路线 →</strong>
-          </span>
-        </button>
+      <div v-if="selectedStore" class="memo-selected-store">
+        <span>已选门店</span>
+        <strong>{{ selectedStore.name }}</strong>
+        <em>{{ selectedStore.address }}</em>
+        <button type="button" @click="openMap">查看真实地图</button>
       </div>
     </template>
 
     <template v-else>
-      <div class="route-head">
-        <button type="button" class="route-back" @click="backToMap">← 商超列表</button>
-        <h3>{{ selectedStore.name }}</h3>
-        <p>{{ selectedStore.address }}</p>
-        <div class="store-meta">
-          <b>● {{ selectedStore.status }}</b>
-          <b>📍 {{ selectedStore.distance }}</b>
-          <b>🕒 {{ selectedStore.hours }}</b>
+      <div class="map-hero">
+        <div class="map-hero-copy">
+          <span class="map-kicker">NEARBY STORES · AMAP REAL DATA</span>
+          <h3>附近商超·高德地图</h3>
+          <p v-if="actualCity" class="map-location-line">
+            当前定位：{{ actualCity }}<span v-if="actualAddress"> · {{ actualAddress }}</span>
+          </p>
+          <p v-else class="map-location-line">正在获取真实定位…</p>
+          <p class="map-global-line">
+            全局城市：{{ cityLabel }} · {{ locationSourceLabel }}
+            <span v-if="weatherSummary"> · {{ weatherSummary }}</span>
+          </p>
+        </div>
+        <span class="map-real-badge">高德真实数据</span>
+      </div>
+
+      <div v-if="locationNotice" class="map-notice">
+        <span>{{ locationNotice }}</span>
+        <span class="map-notice-actions">
+          <button type="button" @click="retryLocation">重试定位</button>
+          <button type="button" @click="focusSearchInput">手动搜索</button>
+          <a :href="externalSearchUrl" target="_blank" rel="noopener noreferrer">在高德搜索</a>
+        </span>
+      </div>
+
+      <div v-if="cityMismatch" class="map-city-warning">
+        <p>
+          当前定位与全局城市不一致：定位 {{ actualCity }} · 全局 {{ cityLabel }}。地图按当前位置搜索，不会自动修改全局天气城市。
+        </p>
+        <button type="button" @click="useGlobalCity">按全局城市搜索</button>
+      </div>
+
+      <div class="map-search-row">
+        <el-input
+          ref="searchInputRef"
+          v-model="searchText"
+          clearable
+          placeholder="搜索超市、生鲜店、菜市场，或具体店名/地址"
+          @keyup.enter="manualSearch"
+          @clear="resetSearch"
+        >
+          <template #prefix><span aria-hidden="true">🔍</span></template>
+        </el-input>
+        <el-button type="primary" :loading="storesLoading" @click="manualSearch">搜索</el-button>
+        <el-button v-if="searchText" text @click="resetSearch">恢复附近</el-button>
+      </div>
+      <p class="map-search-hint">
+        默认搜索：超市、生鲜超市、生鲜店、菜市场、便利店 · 半径 {{ radiusLabel }} · 结果按距离排序
+        <span v-if="activeKeyword"> · 当前关键词：{{ activeKeyword }}</span>
+      </p>
+
+      <div class="map-shell">
+        <div ref="mapRef" class="amap-canvas" aria-label="高德地图，显示当前位置与附近商超"></div>
+        <div v-if="mapStatusText" class="map-overlay" role="status" aria-live="polite">
+          <span class="map-spinner" aria-hidden="true"></span>
+          <strong>{{ mapStatusText }}</strong>
+        </div>
+        <div v-else-if="mapError" class="map-overlay map-overlay--error">
+          <strong>地图暂不可用</strong>
+          <p>{{ mapError }}</p>
+          <div class="map-overlay-actions">
+            <button type="button" @click="retryLocation">重新定位/重试</button>
+            <button type="button" @click="focusSearchInput">手动搜索</button>
+            <a :href="externalSearchUrl" target="_blank" rel="noopener noreferrer">在高德地图搜索</a>
+          </div>
+        </div>
+      </div>
+      <p class="map-source-line">
+        地图 / POI 来源：高德地图 · {{ locationSourceLabel }} · 当前返回 {{ stores.length }} 条真实结果
+      </p>
+
+      <div
+        v-if="storesLoading"
+        class="store-skeletons"
+        role="status"
+        aria-live="polite"
+        aria-label="正在获取附近商超"
+      >
+        <div v-for="index in 3" :key="index" class="store-skeleton">
+          <span></span><span></span><span></span>
         </div>
       </div>
 
-      <div class="mode-tabs" role="tablist" aria-label="出行方式">
-        <button
-          v-for="option in travelOptions"
-          :key="option.key"
-          type="button"
-          class="mode-tab"
-          :class="{ active: travelMode === option.key }"
-          role="tab"
-          :aria-selected="travelMode === option.key"
-          @click="travelMode = option.key"
-        >
-          <span aria-hidden="true">{{ option.icon }}</span>
-          {{ option.label }}
-          <small>{{ storeTime(selectedStore, option.key) }}</small>
-        </button>
+      <div v-else-if="storesError" class="map-error-panel">
+        <strong>附近商超获取失败</strong>
+        <p>{{ storesError }}</p>
+        <div class="map-error-actions">
+          <el-button size="small" @click="retrySearch">重试</el-button>
+          <el-button size="small" type="primary" plain @click="openExternalSearch">在高德地图搜索</el-button>
+        </div>
       </div>
 
-      <ol class="route-steps">
-        <li v-for="(step, index) in routeSteps" :key="step">
-          <span>{{ index + 1 }}</span>
-          <p>{{ step }}</p>
-        </li>
-      </ol>
-      <p class="route-arrival">预计{{ activeTravelLabel }} {{ storeTime(selectedStore, travelMode) }} · 全程约 {{ selectedStore.distance }}</p>
-
-      <div class="map-actions">
-        <el-button type="primary" @click="openExternalMap('amap')">🗺️ 在高德地图打开</el-button>
-        <el-button @click="openExternalMap('baidu')">百度地图</el-button>
-        <el-button @click="copyAddress">复制地址</el-button>
-        <el-button @click="copySearchKeyword">复制搜索关键词</el-button>
+      <div v-else-if="!stores.length" class="map-empty">
+        <strong>附近3-5km未搜索到超市/生鲜店</strong>
+        <p>可扩大搜索范围，或打开高德地图查看更全的真实结果。</p>
+        <div class="map-error-actions">
+          <el-button size="small" type="primary" plain @click="expandSearch">扩大范围到 {{ nextRadiusLabel }}</el-button>
+          <el-button size="small" @click="openExternalSearch">打开高德地图</el-button>
+        </div>
       </div>
 
-      <p class="map-demo-note">
-        <span>演示导航</span>当前为演示导航模式，可复制地址或搜索关键词到地图 App 打开。
-      </p>
-      <p v-if="externalNotice" class="map-fallback">{{ externalNotice }}</p>
+      <template v-else>
+        <section v-if="selectedStore" class="store-focus">
+          <div class="store-focus-head">
+            <div>
+              <span class="store-focus-eyebrow">已选门店 · 高德地图</span>
+              <strong>{{ selectedStore.name }}</strong>
+              <p>{{ selectedStore.address }}</p>
+            </div>
+            <b class="store-focus-distance">{{ distanceText(selectedStore.distance) }}</b>
+          </div>
+          <div class="store-meta-row">
+            <span>{{ selectedStore.type }}</span>
+            <span v-if="selectedStore.hours">营业 {{ selectedStore.hours }}</span>
+            <span v-if="selectedStore.tel">电话 {{ selectedStore.tel }}</span>
+            <span>来源：高德地图</span>
+          </div>
+          <div class="mode-tabs" role="tablist" aria-label="出行方式">
+            <button
+              v-for="option in travelOptions"
+              :key="option.key"
+              type="button"
+              class="mode-tab"
+              :class="{ active: travelMode === option.key }"
+              role="tab"
+              :aria-selected="travelMode === option.key"
+              @click="setTravelMode(option.key)"
+            >
+              <span aria-hidden="true">{{ option.icon }}</span>{{ option.label }}
+            </button>
+          </div>
+          <p v-if="routeLoading" class="route-summary route-summary--loading">正在向高德请求{{ activeTravelLabel }}路线…</p>
+          <p v-else-if="routeError" class="route-summary route-summary--error">{{ routeError }}</p>
+          <p v-else-if="routeInfo" class="route-summary">
+            高德{{ activeTravelLabel }}路线 · 约 {{ durationText(routeInfo.duration) }} · 全程
+            {{ distanceText(routeInfo.distance) }}
+          </p>
+          <p v-else class="route-summary route-summary--hint">选择出行方式并绘制路线，或直接打开高德导航。</p>
+          <div class="store-focus-actions">
+            <el-button size="small" @click="viewRoute(selectedStore)">查看路线</el-button>
+            <el-button size="small" type="primary" @click="openNavigation(selectedStore)">高德导航</el-button>
+            <el-button size="small" @click="copyStoreAddress(selectedStore)">复制地址</el-button>
+            <el-button size="small" text @click="openAmapMarker(selectedStore)">在高德打开</el-button>
+          </div>
+        </section>
+
+        <div class="store-list">
+          <article
+            v-for="store in stores"
+            :key="store.id"
+            class="store-card"
+            :class="{ active: selectedStoreId === store.id }"
+            :data-store-id="store.id"
+            tabindex="0"
+            @click="selectStore(store.id)"
+            @keydown.enter.prevent="selectStore(store.id)"
+          >
+            <div class="store-card-head">
+              <div>
+                <strong>{{ store.name }}</strong>
+                <span class="store-type">{{ store.type }}</span>
+              </div>
+              <b class="store-distance">{{ distanceText(store.distance) }}</b>
+            </div>
+            <p class="store-address">📍 {{ store.address }}</p>
+            <div class="store-meta-row">
+              <span v-if="store.hours">营业 {{ store.hours }}</span>
+              <span v-if="store.tel">电话 {{ store.tel }}</span>
+              <span class="store-source">来源：高德地图</span>
+            </div>
+            <div class="store-card-actions" @click.stop>
+              <button type="button" @click="viewRoute(store)">查看路线</button>
+              <button type="button" @click="openNavigation(store)">高德导航</button>
+              <button type="button" @click="copyStoreAddress(store)">复制地址</button>
+              <button type="button" @click="openAmapMarker(store)">在高德打开</button>
+            </div>
+          </article>
+        </div>
+
+        <div class="map-more-row">
+          <el-button v-if="radius < 10000" plain size="small" @click="expandSearch">
+            扩大范围到 {{ nextRadiusLabel }}
+          </el-button>
+          <el-button text size="small" @click="openExternalSearch">在高德地图继续搜索</el-button>
+        </div>
+      </template>
     </template>
 
     <section v-if="view !== 'memo'" class="map-pick-panel">
@@ -611,7 +1417,7 @@ function openExternalMap(provider: 'amap' | 'baidu') {
 
     <template #footer>
       <template v-if="view === 'memo'">
-        <el-button type="primary" class="memo-map-button" @click="openMap">🗺️ 唤起地图导航（演示）</el-button>
+        <el-button type="primary" class="memo-map-button" @click="openMap">🗺️ 打开附近商超地图</el-button>
         <el-button type="success" class="memo-copy-button" @click="copyText">📋 复制清单文本</el-button>
         <el-button text @click="open = false">关闭</el-button>
       </template>
@@ -980,157 +1786,6 @@ function openExternalMap(provider: 'amap' | 'baidu') {
   font-size: 11px;
 }
 
-.map-demo-badge {
-  flex: none;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background: #e5f3e9;
-  color: #2d7054;
-  font-size: 10px;
-  font-weight: 800;
-}
-
-.map-canvas {
-  position: relative;
-  height: 228px;
-  overflow: hidden;
-  border: 1px solid #c9e2d1;
-  border-radius: 16px;
-  background: #eaf5ec;
-}
-
-.map-canvas svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-
-.map-route-line {
-  stroke: rgba(66, 130, 99, 0.3);
-  stroke-width: 2;
-  stroke-dasharray: 5 5;
-}
-
-.map-route-line.active {
-  stroke: #2f9b78;
-  stroke-width: 4;
-  stroke-dasharray: none;
-}
-
-.map-home-pin {
-  position: absolute;
-  left: 18.3%;
-  top: 75%;
-  transform: translate(-50%, -100%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  pointer-events: none;
-}
-
-.map-home-pin b {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  border: 3px solid #fff;
-  background: #2f9b78;
-  box-shadow: 0 5px 14px rgba(28, 91, 65, 0.3);
-  font-size: 15px;
-}
-
-.map-home-pin em,
-.map-store-pin em {
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.94);
-  color: #285b45;
-  font-size: 9.5px;
-  font-style: normal;
-  font-weight: 700;
-  line-height: 1.4;
-  white-space: nowrap;
-  box-shadow: 0 2px 7px rgba(33, 79, 57, 0.12);
-}
-
-.map-store-pin {
-  position: absolute;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  transform: translate(-50%, -100%);
-  cursor: pointer;
-  font: inherit;
-}
-
-.map-store-pin b {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 10px 10px 10px 2px;
-  border: 2px solid #fff;
-  background: #fff3d8;
-  box-shadow: 0 4px 12px rgba(88, 67, 25, 0.2);
-  font-size: 14px;
-  transition: transform 0.15s, background 0.15s;
-}
-
-.map-store-pin:hover b,
-.map-store-pin.active b {
-  background: #dff3e6;
-  transform: translateY(-2px);
-}
-
-.map-store-pin:focus-visible {
-  outline: 3px solid rgba(47, 155, 120, 0.42);
-  outline-offset: 3px;
-  border-radius: 8px;
-}
-
-.map-scale {
-  position: absolute;
-  right: 8px;
-  bottom: 7px;
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.8);
-  color: #6a8577;
-  font-size: 9px;
-}
-
-.map-demo-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  margin: 8px 0 10px;
-  padding: 7px 9px;
-  border: 1px dashed #c6dfd0;
-  border-radius: 9px;
-  background: #f6fcf7;
-  color: #577263;
-  font-size: 10.5px;
-  line-height: 1.55;
-}
-
-.map-demo-note span {
-  flex: none;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #e0f1e5;
-  color: #2e7053;
-  font-size: 9px;
-  font-weight: 800;
-}
-
 .store-list {
   display: grid;
   gap: 7px;
@@ -1355,6 +2010,598 @@ function openExternalMap(provider: 'amap' | 'baidu') {
   line-height: 1.5;
 }
 
+/* 真实高德地图 / POI 样式 */
+.map-hero {
+  align-items: flex-start;
+  padding: 12px 13px;
+  border: 1px solid #d6eadc;
+  border-radius: 14px;
+  background:
+    radial-gradient(circle at 100% 0%, rgba(232, 248, 236, 0.9), transparent 45%),
+    linear-gradient(135deg, #fbfdf8, #eef9f2);
+}
+
+.map-hero-copy {
+  min-width: 0;
+}
+
+.map-hero h3 {
+  margin: 3px 0 4px;
+  color: #173f30;
+  font-size: 19px;
+  letter-spacing: 0.01em;
+}
+
+.map-kicker {
+  color: #4c8a6c;
+  font-size: 9px;
+}
+
+.map-location-line {
+  max-width: 100%;
+  overflow: hidden;
+  color: #355d4a;
+  font-size: 11.5px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-global-line {
+  margin-top: 2px !important;
+  color: #708c7d !important;
+  font-size: 10.5px !important;
+}
+
+.map-real-badge {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid #bfe3ca;
+  border-radius: 999px;
+  background: #e9f9ee;
+  color: #23724f;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.map-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  margin: 8px 0;
+  padding: 7px 9px;
+  border: 1px solid #cfe6d8;
+  border-radius: 9px;
+  background: #f4fbf6;
+  color: #4f705e;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.map-notice > span:first-child {
+  flex: 1 1 280px;
+}
+
+.map-notice-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.map-notice-actions button,
+.map-notice-actions a {
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: #e2f3e8;
+  color: #2b7053;
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 800;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.map-city-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid #ead9ac;
+  border-radius: 10px;
+  background: #fffaf0;
+  color: #725a20;
+}
+
+.map-city-warning p {
+  flex: 1 1 260px;
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.map-city-warning button {
+  flex: none;
+  padding: 5px 8px;
+  border: 1px solid #d8bd7b;
+  border-radius: 7px;
+  background: #fff;
+  color: #70551e;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.map-search-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 10px 0 4px;
+}
+
+.map-search-row :deep(.el-input) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.map-search-row :deep(.el-button) {
+  flex: none;
+  margin-left: 0;
+}
+
+.map-search-hint {
+  margin: 0 0 8px;
+  color: #789083;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
+.map-shell {
+  position: relative;
+  height: 302px;
+  min-height: 262px;
+  overflow: hidden;
+  border: 1px solid #c5ddce;
+  border-radius: 15px;
+  background: #e8f0ea;
+  box-shadow: 0 6px 18px rgba(35, 80, 57, 0.08);
+}
+
+.amap-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.amap-canvas :deep(.amap-container) {
+  width: 100%;
+  height: 100%;
+}
+
+.map-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 20px;
+  background: rgba(249, 255, 251, 0.93);
+  color: #2e5c46;
+  text-align: center;
+}
+
+.map-overlay strong {
+  font-size: 13px;
+}
+
+.map-overlay p {
+  max-width: 92%;
+  margin: 0;
+  color: #6a8476;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.map-overlay--error {
+  background: rgba(255, 253, 247, 0.96);
+}
+
+.map-overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.map-overlay-actions button,
+.map-overlay-actions a {
+  padding: 5px 9px;
+  border: 1px solid #c7e0d1;
+  border-radius: 7px;
+  background: #fff;
+  color: #286c4f;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.map-overlay-actions button:first-child {
+  border-color: #2f8b6b;
+  background: #edf9f1;
+}
+
+.map-spinner {
+  width: 22px;
+  height: 22px;
+  border: 3px solid #d5eadc;
+  border-top-color: #2f8b6b;
+  border-radius: 50%;
+  animation: map-spin 0.8s linear infinite;
+}
+
+@keyframes map-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.map-source-line {
+  margin: 6px 1px 8px;
+  color: #789083;
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.store-skeletons {
+  display: grid;
+  gap: 7px;
+}
+
+.store-skeleton {
+  display: grid;
+  gap: 6px;
+  padding: 11px;
+  border: 1px solid #e0ede5;
+  border-radius: 11px;
+  background: #fff;
+}
+
+.store-skeleton span {
+  display: block;
+  height: 9px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #edf5ef, #f8fcf9, #edf5ef);
+  background-size: 200% 100%;
+  animation: skeleton-shine 1.3s ease-in-out infinite;
+}
+
+.store-skeleton span:nth-child(1) {
+  width: 44%;
+  height: 12px;
+}
+
+.store-skeleton span:nth-child(2) {
+  width: 78%;
+}
+
+.store-skeleton span:nth-child(3) {
+  width: 55%;
+}
+
+@keyframes skeleton-shine {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.map-error-panel,
+.map-empty {
+  padding: 14px;
+  border: 1px solid #e3eadf;
+  border-radius: 12px;
+  background: #fffdf8;
+  text-align: center;
+}
+
+.map-error-panel strong,
+.map-empty strong {
+  color: #365c47;
+  font-size: 12.5px;
+}
+
+.map-error-panel p,
+.map-empty p {
+  margin: 5px 0 9px;
+  color: #788c80;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.map-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+}
+
+.map-error-actions :deep(.el-button) {
+  margin-left: 0;
+}
+
+.store-focus {
+  margin: 8px 0 9px;
+  padding: 11px;
+  border: 1px solid #bfe0ca;
+  border-radius: 13px;
+  background: linear-gradient(145deg, #f9fffb, #eef9f1);
+  box-shadow: 0 5px 16px rgba(40, 101, 71, 0.07);
+}
+
+.store-focus-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.store-focus-head > div {
+  min-width: 0;
+}
+
+.store-focus-eyebrow {
+  color: #4f8b6b;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.store-focus-head strong {
+  display: block;
+  margin: 2px 0 3px;
+  color: #194932;
+  font-size: 15px;
+}
+
+.store-focus-head p {
+  margin: 0;
+  color: #5c7668;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.store-focus-distance {
+  flex: none;
+  color: #23724f;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.store-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 6px;
+  color: #6e8578;
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.store-meta-row span {
+  overflow-wrap: anywhere;
+}
+
+.store-source {
+  color: #36785a;
+  font-weight: 750;
+}
+
+.mode-tabs {
+  margin: 9px 0 7px;
+}
+
+.mode-tab {
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 10.5px;
+}
+
+.route-summary {
+  margin: 5px 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #eef9f2;
+  color: #2e6b50;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.route-summary--loading {
+  color: #5c7668;
+  font-weight: 500;
+}
+
+.route-summary--error {
+  background: #fff8f1;
+  color: #8a5a2b;
+  font-weight: 600;
+}
+
+.route-summary--hint {
+  background: #f7fbf8;
+  color: #7c9184;
+  font-weight: 500;
+}
+
+.store-focus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.store-focus-actions :deep(.el-button) {
+  margin-left: 0;
+}
+
+.store-card {
+  gap: 5px;
+  padding: 10px 11px;
+  border-color: #d9e9df;
+  background: #fff;
+}
+
+.store-card:hover {
+  border-color: #77b596;
+  box-shadow: 0 6px 16px rgba(38, 99, 69, 0.1);
+  transform: translateY(-1px);
+}
+
+.store-card.active {
+  border-color: #2f8b6b;
+  background: #f6fdf8;
+  box-shadow: 0 0 0 1px rgba(47, 139, 107, 0.16);
+}
+
+.store-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.store-card-head > div {
+  min-width: 0;
+}
+
+.store-card-head strong {
+  display: block;
+  color: #1f4634;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.store-type {
+  display: inline-block;
+  margin-top: 2px;
+  color: #6f897b;
+  font-size: 9px;
+}
+
+.store-distance {
+  flex: none;
+  color: #23724f;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.store-address {
+  margin: 0;
+  color: #60796b;
+  font-size: 10.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.store-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.store-card-actions button {
+  padding: 4px 7px;
+  border: 1px solid #d2e6da;
+  border-radius: 6px;
+  background: #f8fdf9;
+  color: #2c7053;
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.store-card-actions button:hover {
+  border-color: #8bc2a4;
+  background: #edf9f1;
+}
+
+.store-card-actions button:nth-child(2) {
+  border-color: #2f8b6b;
+  background: #2f8b6b;
+  color: #fff;
+}
+
+.map-more-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 10px 0 0;
+}
+
+.map-more-row :deep(.el-button) {
+  margin-left: 0;
+}
+
+.memo-selected-store {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  margin-top: 10px;
+  padding: 8px 9px;
+  border: 1px solid #cfe6d8;
+  border-radius: 9px;
+  background: #f4fbf6;
+}
+
+.memo-selected-store span {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e1f3e7;
+  color: #2e7053;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.memo-selected-store strong {
+  color: #26533e;
+  font-size: 11px;
+}
+
+.memo-selected-store em {
+  min-width: 0;
+  color: #6c8477;
+  font-size: 9.5px;
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+.memo-selected-store button {
+  margin-left: auto;
+  padding: 3px 6px;
+  border: 0;
+  background: transparent;
+  color: #2c7557;
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
 .map-pick-panel {
   margin-top: 12px;
   padding: 10px 11px;
@@ -1441,7 +2688,7 @@ function openExternalMap(provider: 'amap' | 'baidu') {
 }
 
 @media (max-width: 768px) {
-  /* 线下备忘录/演示地图手机端全屏，底部按钮避开 Home 指示条。 */
+  /* 线下备忘录/高德地图手机端全屏，底部按钮避开 Home 指示条。 */
   :global(.offline-memo-dialog) {
     width: 100vw !important;
     max-width: 100vw !important;
@@ -1478,27 +2725,43 @@ function openExternalMap(provider: 'amap' | 'baidu') {
     width: 100%;
   }
 
-  .map-canvas {
-    height: 190px;
+  .map-shell {
+    height: 262px;
+    min-height: 262px;
+  }
+
+  .map-hero {
+    padding: 10px;
   }
 
   .map-hero h3 {
     font-size: 17px;
   }
 
-  .store-card-foot {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 3px;
+  .map-real-badge {
+    padding: 3px 6px;
+    font-size: 9px;
+  }
+
+  .map-search-row {
+    flex-wrap: wrap;
+  }
+
+  .map-search-row :deep(.el-input) {
+    flex: 1 1 100%;
+  }
+
+  .map-search-row :deep(.el-button) {
+    flex: 1;
+  }
+
+  .store-focus-actions :deep(.el-button),
+  .map-error-actions :deep(.el-button) {
+    flex: 1 1 calc(50% - 5px);
   }
 
   .mode-tab {
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .mode-tab small {
-    font-size: 8.5px;
+    gap: 3px;
   }
 
   .map-pick-item {
