@@ -178,6 +178,7 @@ const emit = defineEmits<{
   'update:open': [open: boolean]
   'update:page': [page: number]
   'update:tab': [tab: RecipeBookTab]
+  'update:plan-options': [options: RecipeBookPlanOptions]
   generate: [options?: RecipeBookPlanOptions]
   'apply-plan': []
   scheduled: [payload: { plan: RecipePlan }]
@@ -255,6 +256,11 @@ const planDraft = reactive<RecipeBookPlanOptions>({ ...props.planOptions })
 watch(
   () => props.planOptions,
   (options) => Object.assign(planDraft, options || {}),
+  { deep: true },
+)
+watch(
+  planDraft,
+  (options) => emit('update:plan-options', { ...options }),
   { deep: true },
 )
 watch(
@@ -368,6 +374,43 @@ const guardianTags = computed(() => {
   return tags.filter((tag, index) => tags.indexOf(tag) === index).slice(0, 5)
 })
 const guardianWeather = computed(() => weatherGuardianTip(props.weather || {}))
+const planWeatherText = computed(() => {
+  const city = String(props.weather?.city || '当前城市').trim()
+  const temperature = props.weather?.temperature
+  const description = String(props.weather?.description || '天气平稳').trim()
+  return `今日 ${city} ${temperature ?? '--'}°C ${description}`.replace(/\s+/g, ' ').trim()
+})
+const budgetLabel = computed(() =>
+  planDraft.budget ? `单餐预算 ¥${planDraft.budget} 内` : '单餐不限预算',
+)
+const previewHealthTags = computed(() => {
+  const tags: string[] = []
+  const goals = props.profile?.goals || []
+  const conditions = props.profile?.conditions || []
+  if (goals.includes('weight_loss')) tags.push('减脂')
+  if (goals.includes('low_sodium')) tags.push('控盐')
+  if (goals.includes('high_protein')) tags.push('高蛋白')
+  if (conditions.includes('hypertension')) tags.push('控血压')
+  if (conditions.includes('gout')) tags.push('低嘌呤')
+  if (conditions.includes('diabetes')) tags.push('控糖')
+  for (const allergy of props.profile?.allergies || []) tags.push(`避开${allergy}`)
+  return tags.filter((tag, index) => tags.indexOf(tag) === index)
+})
+
+function mainIngredientText(item: RecipeMeal): string {
+  const list = (item.main_ingredients?.length ? item.main_ingredients : item.ingredients || [])
+    .filter((ingredient) => ingredient.role !== 'auxiliary')
+    .slice(0, 4)
+  if (!list.length) return '主料以生成详情为准'
+  return list.map((ingredient) => ingredient.name).filter(Boolean).join('、')
+}
+
+function missingIngredientText(item: RecipeMeal): string {
+  return (item.missing || [])
+    .map((ingredient) => ingredient.name)
+    .filter(Boolean)
+    .join('、')
+}
 
 function generateFromForm() {
   if (props.planning) return
@@ -896,18 +939,6 @@ function closeBook() {
   emit('update:open', false)
 }
 
-function generatePlan() {
-  generateFromForm()
-}
-
-function returnCover() {
-  setBookTab('today')
-  libraryView.value = 'list'
-  selectedRecipeName.value = ''
-  selectedIngredient.value = null
-  if (pageCount.value) emit('update:page', 0)
-}
-
 function goLibraryPage(index: number) {
   libraryPage.value = Math.min(Math.max(0, index), Math.max(0, libraryPageCount.value - 1))
 }
@@ -1254,11 +1285,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="book-topbar-actions">
-          <span v-if="activeTab === 'today' && pageCount" class="book-page-chip">{{ safePage + 1 }} / {{ pageCount }}</span>
-          <span v-else-if="activeTab === 'plan'" class="book-page-chip">{{ previewPlan ? '预览未应用' : '规划' }}</span>
-          <span v-else-if="activeTab === 'favorites'" class="book-page-chip">收藏 · {{ favoriteCount }} 道</span>
-          <span v-else-if="activeTab === 'library'" class="book-page-chip">菜谱库 · {{ catalogCount }} 道</span>
-          <button type="button" class="book-cover-btn" title="返回今日方案" @click="returnCover">今日方案</button>
           <button type="button" class="book-close" aria-label="合上菜谱" title="合上菜谱" @click="closeBook">×</button>
         </div>
       </header>
@@ -1325,10 +1351,10 @@ onBeforeUnmount(() => {
           <span class="cover-emblem" aria-hidden="true">🍊</span>
           <h2>智膳家庭菜谱</h2>
           <p>把今天的 AI 配餐，翻成一册有温度的菜谱。</p>
-          <button type="button" class="cover-generate" :disabled="planning" @click="generatePlan">
-            {{ planning ? 'AI 正在配餐…' : '点击生成今日食谱' }}
+          <button type="button" class="cover-generate" @click="setBookTab('plan')">
+            去食谱规划填写条件
           </button>
-          <small>生成后会自动翻开三餐总览</small>
+          <small>先确认餐数、份量、时间、预算和口味，再生成预览</small>
         </div>
       </div>
 
@@ -1589,10 +1615,20 @@ onBeforeUnmount(() => {
               <h2>食谱规划</h2>
               <p>按家庭份量、时间和预算生成方案；先看预览，再决定是否应用为今日方案。</p>
             </div>
-            <span class="book-plan-weather">
-              今日 {{ weather.city || '当前城市' }} {{ weather.temperature ?? '--' }}°C {{ weather.condition || '' }}
-            </span>
+            <span class="book-plan-weather">{{ planWeatherText }}</span>
           </header>
+
+          <p class="plan-condition-note">
+            <span>本次规划条件</span>
+            <strong>{{ planDraft.meals }} 餐</strong>
+            <i>·</i>
+            <strong>{{ planDraft.servings }} 人份</strong>
+            <i>·</i>
+            <strong>单餐 ≤ {{ planDraft.max_minutes }} 分钟</strong>
+            <i>·</i>
+            <strong>{{ budgetLabel }}</strong>
+            <em>默认值 / 上次选择已回填</em>
+          </p>
 
           <div class="book-plan-grid">
             <section class="book-plan-form" aria-label="生成食谱方案">
@@ -1646,8 +1682,7 @@ onBeforeUnmount(() => {
               <div class="plan-weather-note">
                 <span aria-hidden="true">🌤️</span>
                 <p>
-                  今日 {{ weather.city || '当前城市' }} {{ weather.temperature ?? '--' }}°C
-                  {{ weather.condition || '' }} · 天气和城市与顶部 HUD、全局设置同源。
+                  {{ planWeatherText }} · 天气和城市与顶部 HUD、全局设置同源。
                 </p>
               </div>
 
@@ -1695,6 +1730,10 @@ onBeforeUnmount(() => {
                   </p>
                 </div>
 
+                <p v-if="plan?.meals?.length" class="plan-preview-hold">
+                  这是新预览（未应用），右侧展示的当前今日方案仍然保持不变。
+                </p>
+
                 <div v-if="previewShortfall" class="plan-shortfall">
                   <strong>为什么只有 {{ previewShortfall.actual }} 餐可执行？</strong>
                   <p>
@@ -1728,12 +1767,23 @@ onBeforeUnmount(() => {
                 </div>
                 <p v-if="previewCalorieFormula" class="plan-calorie-formula">{{ previewCalorieFormula }}</p>
 
+                <div class="plan-preview-checks" aria-label="本次生成条件核对">
+                  <span>✅ 时间：单餐 ≤ {{ planDraft.max_minutes }} 分钟</span>
+                  <span>✅ 预算：{{ budgetLabel }}</span>
+                  <span v-for="tag in previewHealthTags" :key="`preview-health-${tag}`">✅ {{ tag }}</span>
+                  <span v-if="!previewHealthTags.length">✅ 无特殊健康忌口</span>
+                </div>
+
                 <div class="plan-preview-meals">
                   <article v-for="(item, index) in previewMeals" :key="`preview-${index}-${item.name}`">
                     <span class="plan-meal-slot">{{ mealTypeLabel(item, index) }}</span>
                     <div>
                       <strong>{{ item.name }}</strong>
-                      <small>🔥 {{ mealCalories(item) }} kcal · {{ item.missing?.length || 0 }} 项需补购</small>
+                      <small>🔥 {{ mealCalories(item) }} kcal · 主料：{{ mainIngredientText(item) }}</small>
+                      <small v-if="item.missing?.length" class="plan-meal-missing">
+                        🛒 需补购：{{ missingIngredientText(item) }}
+                      </small>
+                      <small v-else class="plan-meal-stocked">✅ 主料可由当前库存覆盖</small>
                     </div>
                   </article>
                 </div>
@@ -1747,6 +1797,14 @@ onBeforeUnmount(() => {
                   {{ planApplying ? '正在应用…' : '应用为今日方案' }}
                 </button>
                 <small class="plan-apply-note">应用后更新今日方案、总热量、营养采购和 3D 场景底部餐卡。</small>
+
+                <section v-if="plan?.meals?.length" class="plan-current-reference">
+                  <div>
+                    <span class="plan-current-reference-badge">当前今日方案 · 未被覆盖</span>
+                    <strong>{{ totalMeals }} 餐 · {{ totalCalories }} kcal</strong>
+                  </div>
+                  <p>{{ plan.meals.map((item) => item.name).join(' / ') }}</p>
+                </section>
               </template>
 
               <template v-else-if="plan?.meals?.length">
@@ -1823,10 +1881,8 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="!plan?.meals?.length" class="library-hint">
-            <span>还没有今日方案：搜一道想吃的菜，或点</span>
-            <button type="button" :disabled="planning" @click="generatePlan">
-              {{ planning ? 'AI 正在配餐…' : '生成今日食谱' }}
-            </button>
+            <span>还没有今日方案：搜一道想吃的菜，或去</span>
+            <button type="button" @click="setBookTab('plan')">食谱规划填写条件</button>
           </div>
 
           <div v-if="libraryError" class="library-load-note">{{ libraryError }}</div>
@@ -2195,7 +2251,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <footer class="book-footer library-footer detail-footer">
-                <button type="button" class="detail-footer-link" @click="returnCover">☰ 封面</button>
+                <button type="button" class="detail-footer-link" @click="setBookTab('today')">☰ 封面</button>
                 <button type="button" class="detail-footer-link" @click="backToLibrary">← 返回菜谱库</button>
                 <span class="detail-footer-note">点食材卡片可继续搜同类菜</span>
               </footer>
@@ -3643,6 +3699,45 @@ onBeforeUnmount(() => {
   background: #fff9ea;
 }
 
+.plan-condition-note {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid #dfeadf;
+  border-radius: 10px;
+  color: #6b806f;
+  font-size: 9.5px;
+  background: #f5fbf4;
+}
+
+.plan-condition-note > span {
+  color: #8a9b8c;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.plan-condition-note strong {
+  color: #356149;
+  font-size: 9.5px;
+}
+
+.plan-condition-note i {
+  color: #b3c1b4;
+  font-style: normal;
+}
+
+.plan-condition-note em {
+  margin-left: auto;
+  color: #9aa99b;
+  font-size: 8px;
+  font-style: normal;
+}
+
 .book-plan-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
@@ -3882,6 +3977,32 @@ onBeforeUnmount(() => {
   background: #eaf8ee;
 }
 
+.plan-preview-hold {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #f0dfba;
+  border-radius: 8px;
+  color: #806a43;
+  font-size: 8.5px;
+  line-height: 1.5;
+  background: #fff8e9;
+}
+
+.plan-preview-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.plan-preview-checks span {
+  padding: 3px 6px;
+  border-radius: 999px;
+  color: #387356;
+  font-size: 8px;
+  line-height: 1.3;
+  background: #eaf8ee;
+}
+
 .plan-shortfall {
   padding: 8px;
   border: 1px solid #f1d9b1;
@@ -3985,6 +4106,20 @@ onBeforeUnmount(() => {
 .plan-current-meals small {
   color: #8d9d8e;
   font-size: 8.5px;
+  line-height: 1.45;
+}
+
+.plan-preview-meals .plan-meal-missing,
+.plan-preview-meals .plan-meal-stocked {
+  overflow-wrap: anywhere;
+}
+
+.plan-preview-meals .plan-meal-missing {
+  color: #a06a2b;
+}
+
+.plan-preview-meals .plan-meal-stocked {
+  color: #4f8567;
 }
 
 .plan-preview-empty {
@@ -4021,6 +4156,39 @@ onBeforeUnmount(() => {
   color: #8a9a8b;
   font-size: 9px;
   line-height: 1.6;
+}
+
+.plan-current-reference {
+  padding: 8px;
+  border: 1px dashed rgba(124, 153, 127, 0.5);
+  border-radius: 9px;
+  background: rgba(245, 251, 244, 0.78);
+}
+
+.plan-current-reference > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.plan-current-reference-badge {
+  color: #397557;
+  font-size: 8px;
+  font-weight: 750;
+}
+
+.plan-current-reference strong {
+  color: #41624d;
+  font-size: 9px;
+}
+
+.plan-current-reference p {
+  margin: 4px 0 0;
+  color: #7f9182;
+  font-size: 8.5px;
+  line-height: 1.5;
 }
 
 /* ---------- 菜谱库 ---------- */

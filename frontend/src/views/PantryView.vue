@@ -1007,8 +1007,51 @@ function consumePendingHealthAiPrompt() {
   }, 320)
 }
 
-const planOptions = reactive({ meals: 3, max_minutes: 30, servings: 2, budget: 30, preference: '' })
+const PLAN_OPTIONS_KEY = 'fsai_pantry_plan_options_v1'
+const DEFAULT_PLAN_OPTIONS = { meals: 3, max_minutes: 30, servings: 2, budget: 30, preference: '' }
+
+/** 回填上次规划条件，保证重新打开食谱书时看到的仍是用户确认过的参数。 */
+function readSavedPlanOptions(): Partial<typeof DEFAULT_PLAN_OPTIONS> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(PLAN_OPTIONS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return {}
+    const meals = Number(parsed.meals)
+    const maxMinutes = Number(parsed.max_minutes)
+    const servings = Number(parsed.servings)
+    const budget = Number(parsed.budget)
+    return {
+      meals: [2, 3, 4, 5, 6].includes(meals) ? meals : DEFAULT_PLAN_OPTIONS.meals,
+      max_minutes: [15, 20, 30, 45, 60, 90].includes(maxMinutes)
+        ? maxMinutes
+        : DEFAULT_PLAN_OPTIONS.max_minutes,
+      servings: [1, 2, 3, 4, 5, 6].includes(servings) ? servings : DEFAULT_PLAN_OPTIONS.servings,
+      budget: [0, 15, 20, 30, 40, 50, 80, 100].includes(budget)
+        ? budget
+        : DEFAULT_PLAN_OPTIONS.budget,
+      preference: String(parsed.preference || '').slice(0, 500),
+    }
+  } catch {
+    return {}
+  }
+}
+
+const planOptions = reactive({ ...DEFAULT_PLAN_OPTIONS, ...readSavedPlanOptions() })
 const planBudgetText = computed(() => (planOptions.budget ? `单餐预算 ¥${planOptions.budget} 内` : '不限预算'))
+watch(
+  planOptions,
+  (value) => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(PLAN_OPTIONS_KEY, JSON.stringify(value))
+    } catch {
+      /* 存储不可用时只影响回填，不阻塞生成 */
+    }
+  },
+  { deep: true },
+)
 
 const weatherStore = useWeatherStore()
 // 只读全局天气 store；健康画像、3D 厨房、食谱和摘要都直接订阅这一份。
@@ -1057,7 +1100,6 @@ const plan = ref<RecipePlan | null>(null)
 const planMealCount = computed(() => plan.value?.meals?.length || 0)
 const planError = ref('')
 const planWeatherAdcode = ref('')
-const planWeatherRefreshPending = ref(false)
 const history = ref<RecipeHistoryItem[]>([])
 const smartImport = ref<InstanceType<typeof PantrySmartImport> | null>(null)
 const rescuePlan = ref<RecipePlan | null>(null)
@@ -1096,7 +1138,6 @@ const kitchenCookTick = ref(0)
 const kitchenCelebrateTick = ref(0)
 const kitchenCookMealIndex = ref(0)
 const kitchenCookIngredients = ref<string[]>([])
-const itemRecipeLoadingId = ref<number | null>(null)
 const recipeBookOpen = ref(false)
 const recipeBookPage = ref(0)
 const recipeBookTab = ref<BookTab>('today')
@@ -1956,14 +1997,6 @@ function latestUsablePlan(): RecipePlan | null {
   return normalizePlanForDisplay(history.value.find((item) => isUsablePlan(item.result))?.result || null)
 }
 
-function applyBestPlan(candidate: RecipePlan) {
-  // 后端在库存为空时可能返回“库存不足”占位方案；
-  // 若历史里有模型生成的有效食谱，优先展示有效方案。
-  plan.value = normalizePlanForDisplay(
-    isUsablePlan(candidate) ? candidate : latestUsablePlan() || candidate,
-  )
-}
-
 function clampRecipeBookPage(index: number, count = recipeBookPageCount.value) {
   if (!count) return 0
   return Math.min(Math.max(0, Math.round(Number(index) || 0)), count - 1)
@@ -2193,13 +2226,13 @@ async function handleRecipeBookAddToPlan(payload: { recipe: RecipeSeed; meal: Re
   }
 }
 
-async function generatePlan(options?: Partial<typeof planOptions>) {
-  return requestPlan(false, options)
+function handleBookPlanOptions(options?: Partial<typeof planOptions>) {
+  if (options) Object.assign(planOptions, options)
 }
 
 function handleBookGenerate(options?: Partial<typeof planOptions>) {
-  if (options) Object.assign(planOptions, options)
-  void generatePlan(options)
+  handleBookPlanOptions(options)
+  void requestPlan(options)
 }
 
 /** 只有用户明确点“应用为今日方案”时，预览才覆盖当前餐卡、热量与采购。 */
@@ -2262,15 +2295,12 @@ async function handleAssistantRecipeAdded() {
 }
 
 /**
- * 统一的配餐入口。
- * auto=true 表示用户切换了城市，静默按新天气重算，不弹画像确认、不自动翻书/庆祝。
+ * 唯一配餐入口：只按规划页参数生成预览，绝不直接覆盖今日方案。
+ * 应用今日方案必须由用户在预览区明确点击“应用为今日方案”。
  */
-async function requestPlan(auto: boolean, options?: Partial<typeof planOptions>) {
-  if (auto && planning.value) {
-    planWeatherRefreshPending.value = true
-    return
-  }
-  if (!auto && !hasHealthProfile.value) {
+async function requestPlan(options?: Partial<typeof planOptions>) {
+  if (planning.value) return
+  if (!hasHealthProfile.value) {
     try {
       await ElMessageBox.confirm(
         '还没有完善健康画像。补充后，食谱会更贴合你的健康状况与忌口。',
@@ -2288,7 +2318,7 @@ async function requestPlan(auto: boolean, options?: Partial<typeof planOptions>)
   expandedMealKeys.value = new Set()
   planning.value = true
   planError.value = ''
-  if (!auto) planPreview.value = null
+  planPreview.value = null
   try {
     const generated = await pantryApi.plan({
       meals: planOptions.meals,
@@ -2306,45 +2336,27 @@ async function requestPlan(auto: boolean, options?: Partial<typeof planOptions>)
     })
 
     await loadHistory()
-    if (auto) {
-      applyBestPlan(generated)
-      planPreview.value = null
-      planWeatherAdcode.value = weather.value.adcode
-      recipeBookPlanTick.value += 1
-      ElMessage.success(`已按${weather.value.city}天气重新生成食谱`)
-    } else {
-      // 手动生成只进入书内预览，不直接覆盖当前今日方案；用户点“应用”后才更新餐卡。
-      planPreview.value = generated
-      openRecipeBook(0, 'plan')
-      ElMessage.success(`已生成 ${generated.meals?.length || 0} 餐预览，确认后再应用到今日方案`)
-    }
+    // 只进入书内预览，不直接覆盖当前今日方案；用户点“应用”后才更新餐卡。
+    planPreview.value = generated
+    openRecipeBook(0, 'plan')
+    ElMessage.success(`已生成 ${generated.meals?.length || 0} 餐预览，确认后再应用到今日方案`)
   } catch (error) {
-    if (auto) {
-      planWeatherAdcode.value = weather.value.adcode
-      ElMessage.warning('天气已切换，但食谱同步失败，已保留当前方案并更新天气摘要')
-    } else {
-      planError.value = (error as ApiError).message || '生成失败，请稍后重试'
-      openRecipeBook(0, 'plan')
-      ElMessage.error(planError.value)
-    }
+    planError.value = (error as ApiError).message || '生成失败，请稍后重试'
+    openRecipeBook(0, 'plan')
+    ElMessage.error(planError.value)
   } finally {
     planning.value = false
-    if (planWeatherRefreshPending.value) {
-      planWeatherRefreshPending.value = false
-      void requestPlan(true)
-    }
   }
 }
 
-// 城市切换后食谱不能只换标题：如果已有方案，静默按新天气重新请求一次。
+// 城市切换只记录新天气，绝不在后台无参数生成或覆盖当前方案。
 watch(
   () => weatherStore.current.adcode,
   (next, previous) => {
-    // previous 为空表示首次定位/缓存恢复，不触发热门食谱重算；
-    // 只有用户实际切换城市（非空 -> 另一个城市）才静默重算。
     if (!next || !previous || next === previous || !plan.value) return
     if (planWeatherAdcode.value === next) return
-    void requestPlan(true)
+    planWeatherAdcode.value = next
+    ElMessage.info('全局城市已切换，当前今日方案保持不变；如需按新城市配餐，请到「食谱规划」生成预览。')
   },
 )
 
@@ -2618,7 +2630,7 @@ function collectShoppingLabels(): string[] {
 /** 底部「打开购物清单」：有方案/收藏缺料时汇总全部缺料并打开右侧面板，否则提示先配餐。 */
 function oneClickShopping() {
   if (!plan.value?.meals?.length && !shoppingExtras.value.length) {
-    ElMessage.info('先生成今日食谱，再打开购物清单')
+    ElMessage.info('先完成食谱规划并应用今日方案，再打开购物清单')
     openBookTab('plan')
     return
   }
@@ -3041,7 +3053,8 @@ function startCooking(planData: RecipePlan, meal: RecipeMeal, index: number) {
 function startKitchenCooking() {
   const current = plan.value
   if (!current?.meals?.length) {
-    generatePlan()
+    openBookTab('plan')
+    ElMessage.info('还没有今日方案：请先在「食谱规划」填写餐数、份量、时间、预算和口味，再生成预览并应用。')
     return
   }
   let index = current.meals.findIndex((_, mealIndex) => !isMealDone(current, mealIndex))
@@ -3051,24 +3064,13 @@ function startKitchenCooking() {
   startCooking(current, meal, index)
 }
 
-async function generateItemRecipe(item: PantryItem) {
-  if (itemRecipeLoadingId.value) return
-  itemRecipeLoadingId.value = item.id
-  try {
-    const generated = await pantryApi.rescue(item.id, 2)
-    applyBestPlan(generated)
-    await loadHistory()
-    // 生成后直接翻到优先消耗食谱页；不自动让厨师去灶台，灶台动作必须由“开始烹饪”触发。
-    openRecipeBook(generated.meals?.length ? 1 : 0)
-    kitchenCookMealIndex.value = 0
-    kitchenCookIngredients.value = []
-    kitchenCelebrateTick.value += 1
-    ElMessage.success(`已为「${item.name}」生成优先消耗食谱`)
-  } catch (error) {
-    ElMessage.error((error as ApiError).message || '生成优先消耗食谱失败')
-  } finally {
-    itemRecipeLoadingId.value = null
-  }
+function generateItemRecipe(item: PantryItem) {
+  // 食材级“优先消耗”也只进入统一规划页，不在详情里无参数直接生成并覆盖今日方案。
+  const note = `优先消耗${item.name}`
+  const current = planOptions.preference.trim()
+  planOptions.preference = (current && !current.includes(note) ? `${current}；${note}` : current || note).slice(0, 500)
+  openBookTab('plan')
+  ElMessage.info(`已将「${item.name}」作为优先消耗要求带入食谱规划，请确认条件后生成预览。`)
 }
 
 function goPlanTab() {
@@ -4551,12 +4553,8 @@ onUnmounted(() => {
 
               <footer class="detail-actions">
                 <button type="button" class="primary" @click="askChefAboutItem(kitchenSelectedItem)">👨‍🍳 问厨师</button>
-                <button
-                  type="button"
-                  :disabled="itemRecipeLoadingId === kitchenSelectedItem.id"
-                  @click="generateItemRecipe(kitchenSelectedItem)"
-                >
-                  {{ itemRecipeLoadingId === kitchenSelectedItem.id ? '生成中…' : '🍳 生成优先消耗食谱' }}
+                <button type="button" @click="generateItemRecipe(kitchenSelectedItem)">
+                  🍳 去规划优先消耗
                 </button>
               </footer>
             </section>
@@ -4595,13 +4593,8 @@ onUnmounted(() => {
             </div>
             <div class="stage-footer-actions">
               <div class="stage-actions-secondary">
-                <button type="button" class="stage-book-btn" @click="openRecipeBook()">
-                  {{ isMobile() ? '📖 智膳家庭菜谱' : '📖 3D菜谱' }}
-                </button>
+                <button type="button" class="stage-book-btn" @click="openRecipeBook()">📖 3D菜谱</button>
                 <button type="button" class="stage-plan-btn" @click="openBookTab('plan')">📋 食谱规划</button>
-                <button type="button" class="stage-generate-btn" :disabled="planning" @click="generatePlan()">
-                  {{ planning ? '✨ 配餐中…' : '✨ 生成食谱' }}
-                </button>
                 <button v-if="isMobile()" type="button" class="stage-ai-btn" @click="openDrawer('ai')">
                   👨‍🍳 AI 厨师
                 </button>
@@ -4636,6 +4629,7 @@ onUnmounted(() => {
         :weather="weather"
         :tab="recipeBookTab"
         :plan-options="planOptions"
+        @update:plan-options="handleBookPlanOptions"
         :preview-plan="planPreview"
         :plan-applying="planApplying"
         :has-health-profile="hasHealthProfile"
@@ -4725,7 +4719,7 @@ onUnmounted(() => {
                 :kitchen-context="aiKitchenContext"
                 @open-inventory="openDrawer('inventory')"
                 @open-plan="handleOpenPlanFromAi"
-                @generate-plan="generatePlan"
+                @generate-plan="handleOpenPlanFromAi"
                 @open-shopping="openAssistantShopping"
                 @recipe-added="handleAssistantRecipeAdded"
                 @favorites-changed="handleFavoritesChanged"
@@ -5041,7 +5035,7 @@ onUnmounted(() => {
               <div v-else class="pane-empty shop-empty-plan">
                 <span>🛒</span>
                 <p>还没有食谱方案，先去「食谱规划」生成一份，再回来查看自动汇总的采购清单。</p>
-                <button type="button" class="pane-action primary" @click="openBookTab('plan')">去生成食谱</button>
+                <button type="button" class="pane-action primary" @click="openBookTab('plan')">去食谱规划</button>
               </div>
             </div>
 
@@ -11107,13 +11101,15 @@ onUnmounted(() => {
 }
 
 .stage-summary {
-  flex: 1 1 140px;
+  flex: 1 1 220px;
   min-width: 0;
-  overflow: hidden;
-  color: rgba(255, 249, 235, 0.52);
+  overflow: visible;
+  color: rgba(255, 249, 235, 0.62);
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
 }
 
 .stage-footer-actions {
@@ -12525,8 +12521,9 @@ onUnmounted(() => {
 .drawer-fab {
   position: absolute;
   top: 46%;
-  right: 16px;
+  right: clamp(24px, 3vw, 44px);
   z-index: 25;
+  max-width: calc(100% - 48px);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -13407,7 +13404,8 @@ onUnmounted(() => {
 
   .drawer-fab {
     top: 42%;
-    right: 10px;
+    right: 16px;
+    max-width: calc(100% - 32px);
     padding: 9px 11px;
   }
 
@@ -13859,11 +13857,6 @@ onUnmounted(() => {
   }
 
   .stage-actions-secondary::-webkit-scrollbar {
-    display: none;
-  }
-
-  .stage-actions-secondary .stage-plan-btn,
-  .stage-actions-secondary .stage-generate-btn {
     display: none;
   }
 

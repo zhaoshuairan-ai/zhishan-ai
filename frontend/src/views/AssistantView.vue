@@ -1985,7 +1985,7 @@ onUnmounted(() => {
                     <span>按当前库存、临期、天气和健康画像，生成完整三餐与购物清单。</span>
                   </div>
                   <button type="button" class="answer-plan-btn" @click="requestOneClickPlan">
-                    ✨ 一键生成食谱
+                    ✨ 去食谱规划
                   </button>
                 </div>
 
