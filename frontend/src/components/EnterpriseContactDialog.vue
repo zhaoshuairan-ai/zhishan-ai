@@ -14,7 +14,7 @@ import {
 import { supplyApi } from '@/api'
 import { ApiError } from '@/api/client'
 import { useSupplyPortalStore } from '@/stores/supplyPortal'
-import type { SupplySession } from '@/api/types'
+import type { SupplyBindingRequest, SupplySession } from '@/api/types'
 import { formatSupplyTime } from '@/utils/supply'
 
 const props = defineProps<{ modelValue: boolean; identity?: SupplySession | null }>()
@@ -27,6 +27,9 @@ const visible = computed({
 })
 const saving = ref(false)
 const releaseLoading = ref(false)
+const requestLoading = ref(false)
+const releaseReason = ref('')
+const bindingRequests = ref<SupplyBindingRequest[]>([])
 const form = reactive({
   contact_name: '',
   phone: '',
@@ -42,7 +45,21 @@ const role = computed(() => props.identity?.role || portal.role)
 const isAdmin = computed(() => role.value === 'admin')
 const isStore = computed(() => role.value === 'store')
 const isSupplier = computed(() => role.value === 'supplier')
-const unbindPending = computed(() => Boolean(props.identity?.unbind_requested_at))
+const latestRequest = computed<SupplyBindingRequest | null>(() => {
+  const local = bindingRequests.value[0]
+  if (local) return local
+  return props.identity?.latest_binding_request || null
+})
+const pendingRequest = computed(
+  () => bindingRequests.value.find((item) => item.status === 'pending') || null,
+)
+const historyRequests = computed(() => bindingRequests.value.slice(0, 6))
+const unbindPending = computed(() => Boolean(pendingRequest.value))
+const latestResult = computed(() => {
+  const item = latestRequest.value
+  if (!item || item.status === 'pending') return null
+  return item
+})
 
 const roleTitle = computed(() => {
   if (isAdmin.value) return '指挥台联系资料'
@@ -79,9 +96,41 @@ function fillForm() {
   form.supply_note = contact.supply_note || ''
 }
 
+async function loadBindingRequests() {
+  if (isAdmin.value) return
+  requestLoading.value = true
+  try {
+    const data = await supplyApi.bindingRequests({})
+    bindingRequests.value = data.items
+    portal.pendingBindingCount = data.summary.pending_count
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '申请状态加载失败')
+  } finally {
+    requestLoading.value = false
+  }
+}
+
 watch(visible, (open) => {
-  if (open) fillForm()
+  if (open) {
+    fillForm()
+    releaseReason.value = ''
+    void loadBindingRequests()
+  }
 })
+
+function maskPhone(value?: string | null): string {
+  const phone = String(value || '')
+  if (phone.length < 7) return phone || '电话待补充'
+  return `${phone.slice(0, 3)}****${phone.slice(-4)}`
+}
+
+function requestTone(status: string): string {
+  return `tone-${status}`
+}
+
+function requestTime(item: SupplyBindingRequest | null): string {
+  return item?.created_at ? formatSupplyTime(item.created_at) : '待同步'
+}
 
 function validate(): string {
   if (!form.contact_name.trim()) return '联系人不能为空'
@@ -129,36 +178,62 @@ async function save() {
 
 async function requestUnbind() {
   if (unbindPending.value) {
-    ElMessage.info('解绑/调整申请已提交，请等待供货商或指挥台处理')
+    ElMessage.info('解绑/调整申请正在总部审批，审批前绑定关系保持不变')
     return
   }
-  let reason = ''
+  if (releaseReason.value.length > 300) {
+    ElMessage.warning('申请原因不能超过 300 字')
+    return
+  }
   try {
-    const result = await ElMessageBox.prompt(
+    await ElMessageBox.confirm(
       isStore.value
-        ? '提交后将通知供货商 Owner 与指挥台审批。审批前门店仍保持绑定关系，是否继续？'
-        : '提交后将通知指挥台处理，处理前供货网络与门店绑定关系不变。是否继续？',
-      isStore.value ? '申请解绑 / 调整供货网络' : '申请调整绑定关系',
-      {
-        confirmButtonText: '提交申请',
-        cancelButtonText: '取消',
-        inputPlaceholder: '填写申请原因（选填，最多 300 字）',
-        inputType: 'textarea',
-        inputValidator: (value: string) => (value || '').length <= 300 || '原因不能超过 300 字',
-      },
+        ? `将向总部提交「${props.identity?.store_name || '本店'}」的解绑/调整申请。审批前绑定关系、订单、库存与审计记录均保持不变；审批通过后需使用新的 ST 邀请码或由总部重新分配。`
+        : '将向总部提交供货网络调整申请。审批前供货网络与门店绑定关系保持不变；最终审批权在总部。',
+      isStore.value ? '发起解绑 / 调整绑定申请' : '申请总部调整绑定关系',
+      { confirmButtonText: '提交总部审批', cancelButtonText: '取消', type: 'warning' },
     )
-    reason = String(result.value || '')
   } catch {
     return
   }
   releaseLoading.value = true
   try {
-    const data = await supplyApi.requestUnbind(reason)
+    const data = await supplyApi.requestUnbind(
+      releaseReason.value.trim(),
+      isStore.value ? 'unbind' : 'adjust',
+    )
     portal.applyIdentity(data.session)
+    releaseReason.value = ''
+    await loadBindingRequests()
     ElMessage.success(data.message)
     emit('saved')
   } catch (error) {
     ElMessage.error(error instanceof ApiError ? error.message : '解绑申请提交失败')
+  } finally {
+    releaseLoading.value = false
+  }
+}
+
+async function withdrawRequest() {
+  const item = pendingRequest.value
+  if (!item) return
+  try {
+    await ElMessageBox.confirm(
+      '撤回后本次申请作废，绑定关系保持不变；可修改原因后重新提交。',
+      '撤回解绑/调整申请',
+      { confirmButtonText: '确认撤回', cancelButtonText: '保留申请', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  releaseLoading.value = true
+  try {
+    const data = await supplyApi.withdrawBindingRequest(item.id)
+    await loadBindingRequests()
+    ElMessage.success(data.message)
+    emit('saved')
+  } catch (error) {
+    ElMessage.error(error instanceof ApiError ? error.message : '撤回失败，请稍后重试')
   } finally {
     releaseLoading.value = false
   }
@@ -191,8 +266,10 @@ async function requestUnbind() {
           <span class="binding-kicker"><el-icon><Connection /></el-icon> 当前绑定关系</span>
           <strong>{{ bindingTitle }}</strong>
           <template v-if="isStore">
-            <p>门店码 {{ storeCode }} · 绑定供货商 {{ identity?.supplier_name || '未绑定供货网络' }}</p>
-            <p>绑定时间 {{ boundAt }} · 联系人 {{ form.contact_name || identity?.account_name || '—' }} · {{ form.phone || '电话待补充' }}</p>
+            <p v-if="identity?.is_bound">门店码 {{ storeCode }} · 绑定供货商 {{ identity?.supplier_name || '未绑定供货网络' }}</p>
+            <p v-else>门店码 {{ storeCode }} · 当前未绑定供货网络，可凭新 ST 邀请码重新绑定</p>
+            <p v-if="identity?.is_bound">绑定时间 {{ boundAt }} · 联系人 {{ form.contact_name || identity?.account_name || '—' }} · {{ maskPhone(form.phone) }}</p>
+            <p v-else>联系人 {{ form.contact_name || identity?.account_name || '—' }} · {{ maskPhone(form.phone) }}</p>
             <p>收货时间 {{ form.business_hours || '未设置' }} · 数据范围仅本店，不展示其他门店与供货商库存。</p>
           </template>
           <p v-else-if="isSupplier">
@@ -200,7 +277,10 @@ async function requestUnbind() {
           </p>
           <p v-else>管理员角色不可在此切换；账号权限由后台统一维护。</p>
         </div>
-        <span class="binding-lock"><el-icon><Lock /></el-icon> 只读</span>
+        <span class="binding-lock" :class="{ unbound: isStore && !identity?.is_bound }">
+          <el-icon><Lock /></el-icon>
+          {{ isStore && !identity?.is_bound ? '已解绑' : '只读' }}
+        </span>
       </section>
 
       <div v-if="identity?.binding_notice" class="bound-hint">
@@ -269,31 +349,123 @@ async function requestUnbind() {
       </section>
 
       <section
-        v-if="canRequestUnbind"
+        v-if="!isAdmin && (canRequestUnbind || latestRequest)"
         class="release-card"
-        :class="{ pending: unbindPending }"
+        :class="{ pending: unbindPending, approved: latestResult?.status === 'approved', rejected: latestResult?.status === 'rejected' }"
       >
-        <div>
-          <strong>
-            <el-icon><Warning /></el-icon>
-            {{ unbindPending ? '解绑 / 调整申请已提交' : '需要更换绑定关系？' }}
-          </strong>
-          <p v-if="unbindPending">
-            申请时间：{{ identity?.unbind_requested_at ? formatSupplyTime(identity.unbind_requested_at) : '已提交' }}。审批前不会自动解除绑定，也不会清空历史审计。
-          </p>
-          <p v-else>
-            {{ isStore ? '可申请解绑当前供货网络，或请供货商调整协同范围。' : '可申请指挥台调整供货网络与门店绑定关系。' }}
-          </p>
+        <div class="release-head">
+          <div>
+            <strong>
+              <el-icon><Warning /></el-icon>
+              {{ unbindPending ? '解绑 / 调整申请 · 待总部审批' : '需要更换绑定关系？' }}
+            </strong>
+            <p>
+              这里与「保存联系资料」是两件事：保存只更新联系人信息，不会改变绑定；解绑/调整必须提交总部审批。
+            </p>
+          </div>
+          <span class="release-status-chip" :class="requestTone(latestRequest?.status || 'none')">
+            {{ latestRequest?.status_label || '未提交申请' }}
+          </span>
         </div>
-        <el-button :loading="releaseLoading" plain @click="requestUnbind">
-          {{ unbindPending ? '查看申请状态' : isStore ? '申请解绑 / 联系供货商调整' : '申请调整绑定关系' }}
-        </el-button>
+
+        <div v-if="requestLoading" class="release-loading">
+          <el-icon class="is-loading"><Loading /></el-icon> 正在读取总部审批状态…
+        </div>
+
+        <template v-else-if="unbindPending && pendingRequest">
+          <div class="pending-request">
+            <div>
+              <span>申请单号</span>
+              <b class="mono">{{ pendingRequest.request_no }}</b>
+            </div>
+            <div>
+              <span>提交时间</span>
+              <b>{{ requestTime(pendingRequest) }}</b>
+            </div>
+            <div>
+              <span>申请原因</span>
+              <b>{{ pendingRequest.reason || '未填写原因' }}</b>
+            </div>
+            <div>
+              <span>当前绑定</span>
+              <b>{{ pendingRequest.before_binding || '绑定关系待同步' }}</b>
+            </div>
+          </div>
+          <div class="release-actions">
+            <span class="release-hint">
+              <el-icon><Lock /></el-icon>
+              总部终审前不会自动解绑，也不会清空历史订单、库存与审计。
+            </span>
+            <div>
+              <el-button :loading="requestLoading" @click="loadBindingRequests">刷新状态</el-button>
+              <el-button :loading="releaseLoading" plain type="danger" @click="withdrawRequest">撤回申请</el-button>
+            </div>
+          </div>
+        </template>
+
+        <template v-else>
+          <div v-if="latestResult" class="latest-result" :class="requestTone(latestResult.status)">
+            <div>
+              <strong>
+                {{ latestResult.status === 'approved' ? '总部已通过申请' : latestResult.status === 'rejected' ? '总部已驳回申请' : '申请已撤回' }}
+              </strong>
+              <p v-if="latestResult.status === 'approved' && isStore">
+                绑定已解除。请使用总部新生成的 ST 邀请码重新绑定，或联系总部在「供货网络绑定」中重新分配。历史订单、库存、审计全部保留。
+              </p>
+              <p v-else-if="latestResult.status === 'approved'">
+                总部已受理调整。具体门店绑定由总部重新分配，历史订单、库存与审计不受影响。
+              </p>
+              <p v-else-if="latestResult.status === 'rejected'">
+                驳回原因：{{ latestResult.review_note || '未填写' }}。可修改申请原因后重新提交。
+              </p>
+              <p v-else>申请已撤回，绑定关系保持不变；可修改原因后重新提交。</p>
+              <small>审批人：{{ latestResult.reviewer_name || '总部' }} · {{ latestResult.reviewed_at ? formatSupplyTime(latestResult.reviewed_at) : '时间待同步' }}</small>
+            </div>
+            <span class="status-badge" :class="requestTone(latestResult.status)">{{ latestResult.status_label }}</span>
+          </div>
+
+          <div v-if="canRequestUnbind" class="release-form">
+            <label>
+              <span>申请原因 / 备注</span>
+              <el-input
+                v-model="releaseReason"
+                type="textarea"
+                :rows="2"
+                maxlength="300"
+                show-word-limit
+                placeholder="例如：门店搬迁后供货范围变化，申请调整供货网络"
+              />
+            </label>
+            <div class="release-actions">
+              <span class="release-hint">
+                <el-icon><InfoFilled /></el-icon>
+                提交后总部指挥台立即出现待办；门店/供货商不能单方面解绑。
+              </span>
+              <el-button type="primary" plain :loading="releaseLoading" @click="requestUnbind">
+                {{ isStore ? '发起解绑 / 调整绑定申请' : '发起总部调整申请' }}
+              </el-button>
+            </div>
+          </div>
+          <div v-else class="rebind-only">
+            <el-icon><InfoFilled /></el-icon>
+            当前未绑定供货网络，暂不能提交解绑申请。请使用总部/供货商生成的 ST 邀请码重新绑定。
+          </div>
+        </template>
+
+        <div v-if="historyRequests.length > 1 || (historyRequests.length === 1 && !unbindPending)" class="request-history">
+          <span class="history-label">申请记录</span>
+          <div v-for="item in historyRequests" :key="item.id" class="history-row">
+            <b class="mono">{{ item.request_no }}</b>
+            <span>{{ requestTime(item) }}</span>
+            <em :class="requestTone(item.status)">{{ item.status_label }}</em>
+          </div>
+        </div>
       </section>
     </div>
 
     <template #footer>
       <div class="contact-footer">
-        <span>资料保存后会写入审计日志，历史审计操作人保留当时姓名。</span>
+        <span>「保存联系资料」只更新联系人/电话并写审计，不改变绑定关系；解绑/调整请单独发起总部审批。</span>
         <div>
           <el-button @click="visible = false">取消</el-button>
           <el-button type="primary" :loading="saving" @click="save">保存联系资料</el-button>
@@ -379,6 +551,10 @@ export default { name: 'EnterpriseContactDialog' }
   font-size: 11px;
   line-height: 1.65;
 }
+.binding-lock.unbound {
+  color: #9a6a2a;
+  background: #fff4df;
+}
 .binding-lock {
   display: inline-flex;
   align-items: center;
@@ -456,10 +632,9 @@ export default { name: 'EnterpriseContactDialog' }
 }
 .release-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 12px 14px;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 15px;
   border: 1px dashed rgba(215, 196, 164, 0.86);
   border-radius: 14px;
   background: rgba(255, 252, 244, 0.85);
@@ -468,22 +643,140 @@ export default { name: 'EnterpriseContactDialog' }
   border-color: rgba(158, 202, 180, 0.9);
   background: rgba(243, 252, 247, 0.85);
 }
-.release-card strong {
+.release-card.approved {
+  border-color: rgba(121, 187, 153, 0.75);
+  background: rgba(244, 252, 247, 0.9);
+}
+.release-card.rejected {
+  border-color: rgba(217, 164, 147, 0.75);
+  background: rgba(255, 249, 246, 0.9);
+}
+.release-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.release-head strong {
   display: flex;
   align-items: center;
   gap: 5px;
   color: #6d5a3b;
   font-size: 11.5px;
 }
-.release-card.pending strong {
+.release-card.pending .release-head strong {
   color: #2e6b51;
 }
-.release-card p {
+.release-head p {
   margin: 3px 0 0;
   color: #95856f;
   font-size: 10.5px;
   line-height: 1.6;
 }
+.release-status-chip {
+  flex: none;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #f0f4f1;
+  color: #75877d;
+  font-size: 9px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.release-status-chip.tone-pending { background: #fff2d8; color: #976116; }
+.release-status-chip.tone-approved { background: #e4f7ec; color: #257a58; }
+.release-status-chip.tone-rejected { background: #fcebe7; color: #a34f3a; }
+.release-status-chip.tone-withdrawn { background: #edf1ee; color: #687a70; }
+
+.release-loading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 0;
+  color: #7e9187;
+  font-size: 10px;
+}
+
+.pending-request {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  padding: 10px 11px;
+  border: 1px solid rgba(174, 198, 186, 0.45);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.66);
+}
+.pending-request > div { min-width: 0; }
+.pending-request span { display: block; margin-bottom: 2px; color: #8ea097; font-size: 8.5px; }
+.pending-request b { display: block; color: #345c48; font-size: 10px; line-height: 1.5; word-break: break-word; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+.release-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.release-actions > div { display: flex; align-items: center; gap: 6px; flex: none; }
+.release-actions :deep(.el-button) { margin-left: 0; }
+.release-hint {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  color: #8c9d94;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.release-hint .el-icon { margin-top: 1px; flex: none; }
+
+.latest-result {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  background: #f4faf6;
+}
+.latest-result.tone-rejected { background: #fff4f0; }
+.latest-result.tone-withdrawn { background: #f4f6f4; }
+.latest-result strong { color: #2c6b50; font-size: 11px; }
+.latest-result.tone-rejected strong { color: #a14f3a; }
+.latest-result.tone-withdrawn strong { color: #6f8177; }
+.latest-result p { margin: 3px 0; color: #6f8377; font-size: 9.5px; line-height: 1.6; }
+.latest-result small { color: #95a49c; font-size: 8.5px; }
+.status-badge {
+  flex: none;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: #e5f6ec;
+  color: #267a58;
+  font-size: 8.5px;
+  font-weight: 750;
+}
+.status-badge.tone-rejected { background: #fbe9e3; color: #a44e38; }
+.status-badge.tone-withdrawn { background: #e9eeeb; color: #6a7c72; }
+
+.rebind-only { display: flex; align-items: flex-start; gap: 5px; padding: 8px 10px; border-radius: 8px; background: #f3f8f5; color: #71867a; font-size: 9.5px; line-height: 1.55; }
+.rebind-only .el-icon { margin-top: 1px; flex: none; }
+.release-form { display: flex; flex-direction: column; gap: 8px; }
+.release-form label { display: flex; flex-direction: column; gap: 4px; }
+.release-form label > span { color: #6a7c72; font-size: 10px; font-weight: 700; }
+
+.request-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(115, 145, 129, 0.25);
+}
+.history-label { color: #92a29a; font-size: 8.5px; font-weight: 700; letter-spacing: 0.05em; }
+.history-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; color: #899b91; font-size: 8.5px; }
+.history-row b { color: #5e776a; font-size: 8.5px; font-weight: 600; }
+.history-row em { padding: 2px 6px; border-radius: 999px; background: #eef3f0; color: #6d8075; font-style: normal; }
+.history-row em.tone-pending { background: #fff2d8; color: #956016; }
+.history-row em.tone-approved { background: #e5f7ed; color: #247958; }
+.history-row em.tone-rejected { background: #fcebe6; color: #a34f3a; }
 .contact-footer {
   display: flex;
   align-items: center;
@@ -523,8 +816,16 @@ export default { name: 'EnterpriseContactDialog' }
   }
   .release-card,
   .contact-footer {
-    align-items: flex-end;
+    align-items: stretch;
     flex-direction: column;
+  }
+  .release-head,
+  .release-actions {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .pending-request {
+    grid-template-columns: 1fr;
   }
   .contact-footer > span {
     display: none;

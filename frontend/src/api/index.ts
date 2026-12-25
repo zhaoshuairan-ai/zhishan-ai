@@ -38,6 +38,9 @@ import type {
   SupplyBatchAcceptResult,
   SupplyBatchAllocateResult,
   SupplyBatchShipResult,
+  SupplyBindingRequest,
+  SupplyBindingRequestList,
+  SupplyBindingRequestSummary,
   SupplyCreateRequestPayload,
   SupplyCollaborationPayload,
   SupplyDashboard,
@@ -377,10 +380,48 @@ export const supplyApi = {
       '/supply/profile/contact',
       payload,
     ),
-  requestUnbind: (reason: string) =>
-    api.post<{ message: string; session: SupplySession }>(
+  requestUnbind: (reason: string, requestType?: 'unbind' | 'adjust') =>
+    api.post<{ message: string; request: SupplyBindingRequest; session: SupplySession }>(
       '/supply/binding/request-unbind',
-      { reason },
+      { reason, ...(requestType ? { request_type: requestType } : {}) },
+    ),
+  bindingRequests: (
+    params: { status?: string } = {},
+    scope?: SupplyScopeParams,
+  ) =>
+    api.get<SupplyBindingRequestList>('/supply/binding/requests', {
+      ...supplyScopeParams(scope),
+      ...Object.fromEntries(Object.entries(params).filter(([, value]) => value)),
+    }),
+  withdrawBindingRequest: (requestId: number, scope?: SupplyScopeParams) =>
+    api.post<{
+      message: string
+      request: SupplyBindingRequest
+      summary: SupplyBindingRequestSummary
+    }>(`/supply/binding/requests/${requestId}/withdraw${supplyScopeQuery(scope)}`, {}),
+  reviewBindingRequest: (
+    requestId: number,
+    decision: 'approve' | 'reject',
+    reviewNote = '',
+    scope?: SupplyScopeParams,
+  ) =>
+    api.post<{
+      message: string
+      request: SupplyBindingRequest
+      summary: SupplyBindingRequestSummary
+    }>(`/supply/binding/requests/${requestId}/review${supplyScopeQuery(scope)}`, {
+      decision,
+      review_note: reviewNote,
+    }),
+  reviewCustomIngredient: (
+    requestId: number,
+    decision: 'approve' | 'reject',
+    reviewNote = '',
+    scope?: SupplyScopeParams,
+  ) =>
+    api.post<{ message: string; request: SupplyRequest }>(
+      `/supply/requests/${requestId}/ingredient-review${supplyScopeQuery(scope)}`,
+      { decision, review_note: reviewNote },
     ),
   searchSuppliers: (keyword: string) =>
     api.get<{ items: SupplySupplierSearchItem[] }>('/supply/suppliers/search', {

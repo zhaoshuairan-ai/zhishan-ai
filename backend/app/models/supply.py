@@ -36,6 +36,18 @@ INVITE_TYPES = {
     "supplier": "供货商邀请码",
 }
 
+BINDING_REQUEST_STATUS = {
+    "pending": "待总部审批",
+    "approved": "已通过",
+    "rejected": "已驳回",
+    "withdrawn": "已撤回",
+}
+
+BINDING_REQUEST_TYPES = {
+    "unbind": "解绑当前供货网络",
+    "adjust": "调整绑定关系",
+}
+
 AUDIT_ACTIONS = {
     "login": "登录",
     "view_dashboard": "查看看板",
@@ -51,6 +63,11 @@ AUDIT_ACTIONS = {
     "bind_enterprise": "账号绑定企业",
     "assign_enterprise": "指挥台分配企业身份",
     "request_unbind": "申请解绑",
+    "withdraw_unbind_request": "撤回解绑申请",
+    "approve_unbind_request": "通过解绑申请",
+    "reject_unbind_request": "驳回解绑申请",
+    "force_unbind": "总部强制解绑",
+    "review_custom_ingredient": "审核自定义食材",
     "update_profile": "更新个人资料",
     "update_contact": "更新联系资料",
     "apply_store_binding": "申请门店绑定",
@@ -470,6 +487,82 @@ class SupplyStoreApplication(db.Model):
         }
 
 
+class SupplyBindingRequest(db.Model):
+    """门店 / 供货商发起的解绑或调整绑定申请，只能由总部审批。
+
+    门店与供货商都没有单方面解绑权限；提交申请只写入本表，不改变
+    stores.supplier_id，历史订单、库存与审计也不随申请清空。
+    """
+
+    __tablename__ = "supply_binding_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_no: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
+    requester_role: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    requester_user_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
+    requester_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    requester_phone: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    store_id: Mapped[int | None] = mapped_column(
+        ForeignKey("stores.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    supplier_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supply_suppliers.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    request_type: Mapped[str] = mapped_column(String(20), nullable=False, default="unbind")
+    reason: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    review_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
+    reviewer_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    before_binding: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    after_binding: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    store = relationship("Store", lazy="joined")
+    supplier = relationship("SupplySupplier", lazy="joined")
+
+    @property
+    def status_label(self) -> str:
+        return BINDING_REQUEST_STATUS.get(self.status, self.status)
+
+    @property
+    def request_type_label(self) -> str:
+        return BINDING_REQUEST_TYPES.get(self.request_type, self.request_type)
+
+    def to_public(self) -> dict:
+        phone = self.requester_phone or ""
+        masked_phone = f"{phone[:3]}****{phone[-4:]}" if len(phone) >= 7 else phone
+        return {
+            "id": self.id,
+            "request_no": self.request_no,
+            "requester_role": self.requester_role,
+            "requester_role_label": "门店" if self.requester_role == "store" else "供货商",
+            "requester_user_id": self.requester_user_id,
+            "requester_name": self.requester_name,
+            "requester_phone_masked": masked_phone,
+            "store_id": self.store_id,
+            "store_name": self.store.name if self.store else "",
+            "store_code": self.store.code if self.store else "",
+            "supplier_id": self.supplier_id,
+            "supplier_name": self.supplier.name if self.supplier else "",
+            "request_type": self.request_type,
+            "request_type_label": self.request_type_label,
+            "reason": self.reason,
+            "status": self.status,
+            "status_label": self.status_label,
+            "review_note": self.review_note,
+            "reviewed_by_user_id": self.reviewed_by_user_id,
+            "reviewer_name": self.reviewer_name,
+            "before_binding": self.before_binding,
+            "after_binding": self.after_binding,
+            "created_at": _iso(self.created_at),
+            "reviewed_at": _iso(self.reviewed_at),
+            "updated_at": _iso(self.updated_at),
+        }
+
+
 class SupplyInventory(db.Model):
     """供货商在门店侧的可配货库存。"""
 
@@ -575,6 +668,14 @@ class SupplyRequest(db.Model):
     )
     ingredient_name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     category: Mapped[str] = mapped_column(String(30), nullable=False, default="other")
+    # 标准食材库 vs 门店自定义录入；自定义必须标记待审核，不能伪装成标准 SKU。
+    ingredient_source: Mapped[str] = mapped_column(String(20), nullable=False, default="standard", index=True)
+    ingredient_review_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="approved", index=True
+    )
+    ingredient_review_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    ingredient_reviewed_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
+    ingredient_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     quantity: Mapped[float] = mapped_column(Float, nullable=False, default=1)
     unit: Mapped[str] = mapped_column(String(20), nullable=False, default="kg")
     expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
@@ -620,6 +721,16 @@ class SupplyRequest(db.Model):
             "ingredient_name": self.ingredient_name,
             "category": self.category,
             "category_label": SUPPLY_CATEGORIES.get(self.category, self.category),
+            "ingredient_source": self.ingredient_source or "standard",
+            "ingredient_source_label": "自定义录入" if self.ingredient_source == "custom" else "标准食材库",
+            "ingredient_review_status": self.ingredient_review_status or "approved",
+            "ingredient_review_status_label": {
+                "pending": "待总部审核",
+                "approved": "已通过",
+                "rejected": "已驳回",
+            }.get(self.ingredient_review_status or "approved", self.ingredient_review_status),
+            "ingredient_review_note": self.ingredient_review_note or "",
+            "ingredient_reviewed_at": _iso(self.ingredient_reviewed_at),
             "quantity": round(self.quantity, 2),
             "unit": self.unit,
             "expected_at": _iso(self.expected_at),

@@ -20,6 +20,8 @@ export type SupplyPortalView =
   | 'supplier-network'
   | 'command-invites'
   | 'command-network'
+  | 'command-approvals'
+  | 'supplier-requests'
   | 'audit'
   | 'trace'
   | 'receipt'
@@ -46,6 +48,7 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
   const identity = ref<SupplySession | null>(null)
   const updatedAt = ref('')
   const contactOpen = ref(false)
+  const pendingBindingCount = ref(0)
 
   const currentStore = computed<SupplyStoreOption | null>(() =>
     storeId.value === 'all'
@@ -75,6 +78,7 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
     scope.value = null
     updatedAt.value = ''
     contactOpen.value = false
+    pendingBindingCount.value = 0
     activeView.value = 'overview'
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(LEGACY_ROLE_KEY)
@@ -112,6 +116,7 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
     scope.value = dashboard?.scope ?? null
     supplierId.value = dashboard?.scope?.supplier_id ?? dashboard?.collaboration?.supplier?.id ?? null
     updatedAt.value = dashboard?.metrics?.updated_at ?? ''
+    pendingBindingCount.value = dashboard?.binding_request_summary?.pending_count ?? 0
     if (storeId.value !== 'all' && !storeOptions.value.some((item) => item.id === storeId.value)) {
       storeId.value = storeOptions.value[0]?.id ?? 'all'
     }
@@ -130,6 +135,7 @@ export const useSupplyPortalStore = defineStore('supplyPortal', () => {
     identity,
     updatedAt,
     contactOpen,
+    pendingBindingCount,
     currentStore,
     applyIdentity,
     clearSession,

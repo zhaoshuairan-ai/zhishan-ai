@@ -12,6 +12,7 @@ from ..models import (
     AUDIT_ACTIONS,
     Store,
     SupplyAuditLog,
+    SupplyBindingRequest,
     SupplyInventory,
     SupplyInvite,
     SupplyInviteUse,
@@ -289,6 +290,16 @@ def seed_supply_demo(*, force: bool = False) -> dict:
                     if demo_store_ids
                     else False,
                     SupplyStoreApplication.supplier_id.in_(demo_supplier_ids)
+                    if demo_supplier_ids
+                    else False,
+                )
+            ).delete(synchronize_session=False)
+            SupplyBindingRequest.query.filter(
+                or_(
+                    SupplyBindingRequest.store_id.in_(demo_store_ids)
+                    if demo_store_ids
+                    else False,
+                    SupplyBindingRequest.supplier_id.in_(demo_supplier_ids)
                     if demo_supplier_ids
                     else False,
                 )
@@ -1083,6 +1094,11 @@ def _ensure_supply_columns() -> None:
             ("tracking_no", "VARCHAR(80) NOT NULL DEFAULT ''"),
             ("estimated_arrival_at", "DATETIME"),
             ("shipping_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
+            ("ingredient_source", "VARCHAR(20) NOT NULL DEFAULT 'standard'"),
+            ("ingredient_review_status", "VARCHAR(20) NOT NULL DEFAULT 'approved'"),
+            ("ingredient_review_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
+            ("ingredient_reviewed_by_user_id", "INTEGER"),
+            ("ingredient_reviewed_at", "DATETIME"),
         ):
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE supply_requests ADD COLUMN {name} {ddl}"))
@@ -1177,10 +1193,74 @@ def _ensure_demo_invites(supplier: SupplySupplier) -> None:
     logger.info("企业版供应链：已补种门店/供货商双邀请码")
 
 
+def _migrate_legacy_unbind_requests() -> None:
+    """把旧版本仅写时间戳的解绑申请迁移为可审批的申请单，避免死链。
+
+    旧字段 stores/suppliers.unbind_requested_at 仍保留用于兼容；迁移只补齐
+    没有对应申请单的历史记录，重复启动不会重复生成。
+    """
+    created = 0
+    for store in Store.query.filter(Store.unbind_requested_at.is_not(None)).all():
+        pending = SupplyBindingRequest.query.filter_by(
+            store_id=store.id, status="pending"
+        ).first()
+        if pending or not store.supplier_id:
+            continue
+        request_no = f"BND-LS{store.id:04d}"
+        if SupplyBindingRequest.query.filter_by(request_no=request_no).first():
+            continue
+        db.session.add(
+            SupplyBindingRequest(
+                request_no=request_no,
+                requester_role="store",
+                requester_user_id=None,
+                requester_name=store.manager or store.name,
+                requester_phone=store.phone or "",
+                store_id=store.id,
+                supplier_id=store.supplier_id,
+                request_type="unbind",
+                reason=store.unbind_reason or "门店申请调整供货网络（历史申请迁移）",
+                status="pending",
+                before_binding=f"{store.name} → {store.supplier.name if store.supplier else '未绑定'}",
+                created_at=store.unbind_requested_at or utcnow(),
+            )
+        )
+        created += 1
+    for supplier in SupplySupplier.query.filter(SupplySupplier.unbind_requested_at.is_not(None)).all():
+        pending = SupplyBindingRequest.query.filter_by(
+            supplier_id=supplier.id, requester_role="supplier", status="pending"
+        ).first()
+        if pending:
+            continue
+        request_no = f"BND-LP{supplier.id:04d}"
+        if SupplyBindingRequest.query.filter_by(request_no=request_no).first():
+            continue
+        db.session.add(
+            SupplyBindingRequest(
+                request_no=request_no,
+                requester_role="supplier",
+                requester_user_id=None,
+                requester_name=supplier.contact_name or supplier.name,
+                requester_phone=supplier.phone or "",
+                supplier_id=supplier.id,
+                request_type="adjust",
+                reason=supplier.unbind_reason or "供货商申请调整绑定关系（历史申请迁移）",
+                status="pending",
+                before_binding=f"{supplier.name} · 供货网络绑定关系",
+                created_at=supplier.unbind_requested_at or utcnow(),
+            )
+        )
+        created += 1
+    if created:
+        db.session.commit()
+        logger.info("企业版供应链：已迁移 %s 条历史解绑申请", created)
+
+
 def ensure_supply_schema() -> dict:
     """启动时确保企业版表存在，并在空库时写入演示数据。"""
     db.create_all()
     _ensure_supply_columns()
+    _migrate_legacy_unbind_requests()
     if Store.query.count() == 0:
         return seed_supply_demo()
     supplier = _ensure_supply_supplier() or SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
