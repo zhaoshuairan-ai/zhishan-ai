@@ -1509,6 +1509,17 @@ async function handleInstall() {
     height: calc(100dvh - 56px - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
   }
 
+  /* 厨房抽屉打开时隐藏全局头/底部导航，把整个手机视口让给抽屉。 */
+  :global(body.kitchen-drawer-open .mobile-tabbar),
+  :global(body.kitchen-drawer-open .mobile-header) {
+    display: none !important;
+  }
+
+  :global(body.kitchen-drawer-open .app-main.app-main--kitchen) {
+    height: 100vh;
+    height: 100dvh;
+  }
+
   .app-shell.app-shell--health {
     height: 100vh;
     height: 100dvh;

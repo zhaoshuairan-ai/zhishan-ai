@@ -46,6 +46,7 @@ const props = withDefaults(
     bookPageTitle?: string
     bookPageSubtitle?: string
     bookPageLines?: string[]
+    compactLabels?: boolean
     cookMealIndex?: number
     cookIngredients?: string[]
     /** 用户主动选择“轻量 2D”时生效；手机端默认仍优先加载 3D。 */
@@ -73,6 +74,7 @@ const props = withDefaults(
     bookPageTitle: '智膳家庭菜谱',
     bookPageSubtitle: '',
     bookPageLines: () => [],
+    compactLabels: false,
     cookMealIndex: 0,
     cookIngredients: () => [],
     prefer2D: false,
@@ -352,6 +354,7 @@ defineExpose({
       :book-page-title="bookPageTitle"
       :book-page-subtitle="bookPageSubtitle"
       :book-page-lines="bookPageLines"
+      :compact-labels="compactLabels"
       :cook-meal-index="cookMealIndex"
       :cook-ingredients="cookIngredients"
       @select-chef="handleChefClick"
