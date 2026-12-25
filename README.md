@@ -548,15 +548,20 @@ SUPPLY_DEMO_MODE=0
 
 ### 7.5 前端高德地图
 
-“附近商超”使用高德 JS API 2.0 渲染真实地图，并通过高德 Web 服务获取周边 POI、逆地理编码和步行/骑行/驾车路线。Key 只放在前端环境变量中，不写死到组件：
+“附近商超”使用高德 JS API 2.0 渲染真实地图，并通过 JS API 的 `PlaceSearch`、`Geocoder`、`CitySearch` 与步行/骑行/驾车插件获取周边 POI、定位和真实路线。Key 只放在前端环境变量中，不写死到组件：
 
 ```ini
 # frontend/.env
-VITE_AMAP_KEY=你的高德Key
+# Web端(JS API) Key：地图、周边搜索、路线
+VITE_AMAP_KEY=你的高德JS API Key
 VITE_AMAP_SECURITY_CODE=你的高德安全密钥
+# Web服务 Key：天气等 REST 接口（可选）
+VITE_AMAP_REST_KEY=你的高德Web服务Key
 ```
 
-- 高德控制台需为 Key 配置 `localhost`、`127.0.0.1` 与正式部署域名白名单；
+- 高德 Key 分平台：地图/POI/路线使用 **Web端(JS API)** Key；天气等 REST 接口使用 **Web服务** Key，不要混用，否则会返回 `USERKEY_PLAT_NOMATCH`；
+- `VITE_AMAP_REST_KEY` 留空时天气接口回退使用 `VITE_AMAP_KEY`；纯 JS API Key 场景建议单独配置 Web 服务 Key；
+- 高德控制台需为 JS API Key 配置 `localhost`、`127.0.0.1` 与正式部署域名白名单；
 - 如果 Key 开启了“安全密钥”，必须同时配置 `VITE_AMAP_SECURITY_CODE`；未开启可留空；
 - 未配置 Key、Key 无效或高德返回错误时，页面只显示明确错误与“打开高德地图”入口，不会回退到演示门店；
 - 浏览器定位不可用时依次降级为高德 IP 定位、全局城市中心；定位城市与全局城市不一致时会显示提示，不会静默修改全局天气城市。

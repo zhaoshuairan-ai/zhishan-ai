@@ -42,7 +42,6 @@ interface RouteResult {
 
 const AMAP_KEY = String(import.meta.env.VITE_AMAP_KEY || '').trim()
 const AMAP_SECURITY_CODE = String(import.meta.env.VITE_AMAP_SECURITY_CODE || '').trim()
-const AMAP_REST = 'https://restapi.amap.com'
 const DEFAULT_RADIUS = 3000
 const MAX_RADIUS = 10000
 const DEFAULT_POI_KEYWORDS = ['超市', '生鲜超市', '生鲜店', '菜市场', '便利店']
@@ -118,10 +117,24 @@ function parseLocation(value: unknown): [number, number] | null {
   return [parts[0], parts[1]]
 }
 
+function parsePoint(value: any): [number, number] | null {
+  if (!value) return null
+  if (typeof value.getLng === 'function' && typeof value.getLat === 'function') {
+    const pair: [number, number] = [Number(value.getLng()), Number(value.getLat())]
+    return Number.isFinite(pair[0]) && Number.isFinite(pair[1]) ? pair : null
+  }
+  if (typeof value === 'object' && 'lng' in value && 'lat' in value) {
+    const pair: [number, number] = [Number(value.lng), Number(value.lat)]
+    return Number.isFinite(pair[0]) && Number.isFinite(pair[1]) ? pair : null
+  }
+  if (Array.isArray(value)) return parseLocation(value.join(','))
+  return parseLocation(value)
+}
+
 function parsePolyline(value: unknown): Array<[number, number]> {
   if (Array.isArray(value)) {
     return value
-      .map((point) => (Array.isArray(point) ? parseLocation(point.join(',')) : parseLocation(point)))
+      .map((point) => parsePoint(point))
       .filter((point): point is [number, number] => Boolean(point))
   }
   return String(value || '')
@@ -158,7 +171,7 @@ function amapErrorText(error: unknown): string {
     return '未配置高德 Key，无法获取真实商超。请在 frontend/.env 设置 VITE_AMAP_KEY。'
   }
   if (message === 'AMAP_KEY_INVALID') {
-    return '高德 Key 无效或未通过白名单校验，请检查 VITE_AMAP_KEY、VITE_AMAP_SECURITY_CODE 与域名白名单。'
+    return '高德 Key 无效、平台不匹配或未通过白名单校验，请确认 VITE_AMAP_KEY 是 Web端(JS API) Key，并检查 VITE_AMAP_SECURITY_CODE 与域名白名单。'
   }
   if (message === 'NETWORK_ERROR') return '网络异常，暂时无法连接高德服务，请检查网络后重试。'
   if (message === 'GEOLOCATION_UNSUPPORTED') return '当前浏览器不支持定位，请手动搜索地址或打开高德地图。'
@@ -384,105 +397,72 @@ async function copyStoreAddress(store: Store | null = selectedStore.value) {
 /* 高德 Web 服务：POI、逆地理编码、路线。Key 只来自 Vite 环境变量。      */
 /* ------------------------------------------------------------------ */
 
-async function amapRequest<T>(
-  path: string,
-  params: Record<string, string | undefined>,
-  timeout = 12000,
-): Promise<T> {
-  if (!AMAP_KEY) throw new Error('MISSING_AMAP_KEY')
-  const url = new URL(`${AMAP_REST}${path}`)
-  url.searchParams.set('key', AMAP_KEY)
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== '') url.searchParams.set(key, value)
-  })
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
-  try {
-    const response = await fetch(url.toString(), { signal: controller.signal })
-    if (!response.ok) throw new Error('NETWORK_ERROR')
-    const data = (await response.json()) as T & {
-      status?: string
-      info?: string
-      infocode?: string
-    }
-    if (String(data.status) !== '1') {
-      const info = String(data.info || '')
-      const code = String(data.infocode || '')
-      if (/INVALID_USER_(KEY|SCODE)/i.test(info) || ['10001', '10007', '10009'].includes(code)) {
-        throw new Error('AMAP_KEY_INVALID')
-      }
-      throw new Error(info ? `高德服务返回：${info}` : '高德服务返回异常，请稍后重试。')
-    }
-    return data
-  } catch (error) {
-    if ((error as { name?: string })?.name === 'AbortError') throw new Error('NETWORK_ERROR')
-    if (error instanceof TypeError) throw new Error('NETWORK_ERROR')
-    throw error
-  } finally {
-    clearTimeout(timer)
-  }
+function getAmap(): any {
+  const amap = (window as unknown as { AMap?: any }).AMap
+  if (!amap) throw new Error('高德地图尚未加载，请稍后重试。')
+  return amap
 }
 
-async function amapV4Request<T>(
-  path: string,
-  params: Record<string, string | undefined>,
-  timeout = 12000,
-): Promise<T> {
-  if (!AMAP_KEY) throw new Error('MISSING_AMAP_KEY')
-  const url = new URL(`${AMAP_REST}${path}`)
-  url.searchParams.set('key', AMAP_KEY)
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== '') url.searchParams.set(key, value)
-  })
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
-  try {
-    const response = await fetch(url.toString(), { signal: controller.signal })
-    if (!response.ok) throw new Error('NETWORK_ERROR')
-    const data = (await response.json()) as T & { errcode?: number; errmsg?: string }
-    if (Number(data.errcode) !== 0) {
-      const message = String(data.errmsg || '')
-      if (/INVALID_USER_(KEY|SCODE)/i.test(message)) throw new Error('AMAP_KEY_INVALID')
-      throw new Error(message ? `高德服务返回：${message}` : '高德服务返回异常，请稍后重试。')
-    }
-    return data
-  } catch (error) {
-    if ((error as { name?: string })?.name === 'AbortError') throw new Error('NETWORK_ERROR')
-    if (error instanceof TypeError) throw new Error('NETWORK_ERROR')
-    throw error
-  } finally {
-    clearTimeout(timer)
+function amapServiceError(info: unknown): Error {
+  const text = String(info || '').trim()
+  if (/INVALID_USER_(KEY|SCODE)|USERKEY_PLAT_NOMATCH|INVALID_USER_KEY|1000[179]/i.test(text)) {
+    return new Error('AMAP_KEY_INVALID')
   }
+  if (/NETWORK|TIMEOUT|超时|网络/i.test(text)) return new Error('NETWORK_ERROR')
+  return new Error(text ? `高德服务返回：${text}` : '高德服务返回异常，请稍后重试。')
+}
+
+function serviceCallback<T>(
+  runner: (callback: (status: string, result: any) => void) => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    runner((status, result) => {
+      if (status === 'complete' || status === 'no_data') resolve(result as T)
+      else reject(amapServiceError(result?.info))
+    })
+  })
 }
 
 async function geocodeAddress(address: string, cityHint?: string): Promise<GeoLocation> {
+  const amap = getAmap()
   const cityScope = cityHint ?? cityLabel.value
-  const data = await amapRequest<{ geocodes?: any[] }>('/v3/geocode/geo', {
-    address,
+  const geocoder = new amap.Geocoder({
     city: cityScope === '当前位置' ? undefined : cityScope,
+    radius: 1000,
+    extensions: 'base',
   })
+  const data = await serviceCallback<{ geocodes?: any[] }>((callback) =>
+    geocoder.getLocation(address, callback),
+  )
   const geocode = data.geocodes?.[0]
-  const location = parseLocation(geocode?.location)
+  const location = parsePoint(geocode?.location)
   if (!location) throw new Error(`高德未找到「${address}」的坐标，请换一个地址或地标。`)
+  const component = geocode?.addressComponent || {}
   return {
     location,
-    address: String(geocode?.formatted_address || address),
-    city: normalizeCity(geocode?.city) || normalizeCity(geocode?.province) || cityLabel.value,
-    district: String(geocode?.district || ''),
+    address: String(geocode?.formattedAddress || geocode?.formatted_address || address),
+    city:
+      normalizeCity(component.city) ||
+      normalizeCity(component.province) ||
+      normalizeCity(geocode?.city) ||
+      normalizeCity(geocode?.province) ||
+      cityLabel.value,
+    district: String(component.district || geocode?.district || ''),
   }
 }
 
 async function reverseGeocode(point: [number, number]): Promise<GeoLocation> {
-  const data = await amapRequest<{ regeocode?: any }>('/v3/geocode/regeo', {
-    location: point.join(','),
-    extensions: 'base',
-  })
+  const amap = getAmap()
+  const geocoder = new amap.Geocoder({ radius: 1000, extensions: 'base' })
+  const data = await serviceCallback<{ regeocode?: any }>((callback) =>
+    geocoder.getAddress(point, callback),
+  )
   const regeocode = data.regeocode
   if (!regeocode) throw new Error('高德未返回当前位置的地址，请重试。')
   const component = regeocode.addressComponent || {}
   return {
     location: point,
-    address: String(regeocode.formatted_address || ''),
+    address: String(regeocode.formattedAddress || regeocode.formatted_address || ''),
     city: normalizeCity(component.city) || normalizeCity(component.province),
     district: String(component.district || ''),
   }
@@ -506,7 +486,10 @@ function getBrowserPosition(): Promise<[number, number]> {
 }
 
 async function ipLocate(): Promise<GeoLocation> {
-  const data = await amapRequest<{ city?: string; province?: string; rectangle?: string }>('/v3/ip', {})
+  const amap = getAmap()
+  const data = await serviceCallback<{ city?: unknown; province?: unknown; bounds?: any }>(
+    (callback) => new amap.CitySearch().getLocalCity(callback),
+  )
   const city = normalizeCity(data.city) || normalizeCity(data.province)
   if (!city) throw new Error('高德 IP 定位未返回城市。')
   let location: [number, number] | null = null
@@ -516,16 +499,8 @@ async function ipLocate(): Promise<GeoLocation> {
     location = geocode.location
     address = geocode.address
   } catch {
-    const rectangle = String(data.rectangle || '')
-      .split(';')
-      .map((point) => parseLocation(point))
-      .filter((point): point is [number, number] => Boolean(point))
-    if (rectangle.length === 2) {
-      location = [
-        (rectangle[0][0] + rectangle[1][0]) / 2,
-        (rectangle[0][1] + rectangle[1][1]) / 2,
-      ]
-    }
+    const center = data.bounds?.getCenter?.()
+    location = parsePoint(center)
   }
   if (!location) throw new Error('高德 IP 定位未返回可用坐标。')
   return { location, address, city, district: '' }
@@ -590,7 +565,9 @@ async function loadAmap(): Promise<void> {
     amapLoader = new Promise<void>((resolve, reject) => {
       const script = document.createElement('script')
       script.async = true
-      script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(AMAP_KEY)}&plugin=AMap.Scale,AMap.ToolBar`
+      script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(
+        AMAP_KEY,
+      )}&plugin=AMap.Scale,AMap.ToolBar,AMap.PlaceSearch,AMap.Geocoder,AMap.Geolocation,AMap.CitySearch,AMap.Walking,AMap.Driving,AMap.Riding`
       const timer = setTimeout(() => {
         script.remove()
         reject(new Error('高德地图 JS API 加载超时，请检查网络、Key 与安全密钥配置。'))
@@ -862,41 +839,20 @@ function focusSearchInput() {
 
 async function requestRoute(store: Store, mode: TravelMode): Promise<RouteResult> {
   if (!userLocation.value) throw new Error('缺少当前位置，无法绘制路线；可直接打开高德导航。')
-  const origin = userLocation.value.join(',')
-  const destination = store.location.join(',')
-  if (mode === 'bike') {
-    const data = await amapV4Request<{ data?: { paths?: any[] } }>('/v4/direction/bicycling', {
-      origin,
-      destination,
-    })
-    const path = data.data?.paths?.[0]
-    if (!path) throw new Error('高德未返回骑行路线，请稍后重试或直接打开高德导航。')
-    const points = [
-      ...(path.steps || []).flatMap((step: any) => parsePolyline(step.polyline)),
-      ...parsePolyline(path.polyline),
-    ]
-    if (!points.length) throw new Error('高德未返回骑行路线轨迹，请直接打开高德导航。')
-    return {
-      distance: Number(path.distance) || 0,
-      duration: Number(path.duration) || 0,
-      mode,
-      points,
-    }
-  }
-  const data = await amapRequest<{ route?: { paths?: any[] } }>(
-    `/v3/direction/${mode === 'drive' ? 'driving' : 'walking'}`,
-    { origin, destination, extensions: 'base' },
+  const amap = getAmap()
+  const Service = mode === 'bike' ? amap.Riding : mode === 'drive' ? amap.Driving : amap.Walking
+  if (!Service) throw new Error('高德路线服务未加载，请稍后重试或直接打开高德导航。')
+  const data = await serviceCallback<{ routes?: any[] }>((callback) =>
+    new Service().search(userLocation.value, store.location, callback),
   )
-  const path = data.route?.paths?.[0]
-  if (!path) throw new Error('高德未返回路线，请稍后重试或直接打开高德导航。')
-  const points = [
-    ...(path.steps || []).flatMap((step: any) => parsePolyline(step.polyline)),
-    ...parsePolyline(path.polyline),
-  ]
+  const route = data.routes?.[0]
+  if (!route) throw new Error('高德未返回路线，请稍后重试或直接打开高德导航。')
+  const segments = route.rides || route.steps || []
+  const points = segments.flatMap((segment: any) => parsePolyline(segment?.path))
   if (!points.length) throw new Error('高德未返回路线轨迹，请直接打开高德导航。')
   return {
-    distance: Number(path.distance) || 0,
-    duration: Number(path.duration) || 0,
+    distance: Number(route.distance) || 0,
+    duration: Number(route.time) || 0,
     mode,
     points,
   }
@@ -969,30 +925,33 @@ function setTravelMode(mode: TravelMode) {
 }
 
 async function fetchAround(keyword: string, center: [number, number], searchRadius: number) {
-  const data = await amapRequest<{ pois?: any[] }>('/v3/place/around', {
-    location: center.join(','),
-    keywords: keyword,
-    radius: String(searchRadius),
-    offset: '10',
-    page: '1',
+  const amap = getAmap()
+  const service = new amap.PlaceSearch({
+    pageSize: 10,
+    pageIndex: 1,
     extensions: 'all',
-    sortrule: 'distance',
   })
-  return (data.pois || [])
+  const data = await serviceCallback<{ poiList?: { pois?: any[] } }>((callback) =>
+    service.searchNearBy(keyword, center, searchRadius, callback),
+  )
+  return (data.poiList?.pois || [])
     .map((poi) => normalizePoi(poi, center))
     .filter((poi): poi is Store => Boolean(poi))
 }
 
 async function fetchText(keyword: string, city: string) {
-  const data = await amapRequest<{ pois?: any[] }>('/v3/place/text', {
-    keywords: keyword,
+  const amap = getAmap()
+  const service = new amap.PlaceSearch({
     city,
-    citylimit: 'true',
-    offset: '20',
-    page: '1',
+    citylimit: true,
+    pageSize: 20,
+    pageIndex: 1,
     extensions: 'all',
   })
-  return (data.pois || [])
+  const data = await serviceCallback<{ poiList?: { pois?: any[] } }>((callback) =>
+    service.search(keyword, callback),
+  )
+  return (data.poiList?.pois || [])
     .map((poi) => normalizePoi(poi, userLocation.value))
     .filter((poi): poi is Store => Boolean(poi))
 }

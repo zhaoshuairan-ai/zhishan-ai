@@ -61,7 +61,9 @@ const SELECTION_KEY = 'fsai_weather_city_v1'
 const SNAPSHOT_KEY = 'fsai_weather_city_snapshots_v1'
 const LEGACY_CACHE_KEYS = ['fsai_system_weather_v2']
 const CACHE_TTL = 15 * 60 * 1000
-const AMAP_KEY = String(import.meta.env.VITE_AMAP_KEY || '').trim()
+const AMAP_KEY = String(
+  import.meta.env.VITE_AMAP_REST_KEY || import.meta.env.VITE_AMAP_KEY || '',
+).trim()
 const DEFAULT_CITY: WeatherCity = { name: '北京', adcode: '110000' }
 
 const PLACEHOLDER_WEATHER: SystemWeather = {
