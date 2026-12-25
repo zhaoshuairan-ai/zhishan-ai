@@ -4505,7 +4505,7 @@ defineExpose({
         @click.stop="emit('toggleBook')"
       >
         <span class="k3d-book-callout-icon" aria-hidden="true">📖</span>
-        <span>{{ bookHasPlan ? '点击翻开 3D 菜谱' : '点击生成今日食谱' }}</span>
+        <span>{{ bookHasPlan ? '点击翻开 3D 菜谱' : '点击翻开菜谱，去食谱规划' }}</span>
       </button>
     </div>
   </div>
