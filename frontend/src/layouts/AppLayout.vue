@@ -346,7 +346,11 @@ async function handleInstall() {
 
   <div
     class="app-shell"
-    :class="{ 'app-shell--kitchen': isPantryKitchen, 'app-shell--health': isHealthProfile }"
+    :class="{
+      'app-shell--kitchen': isPantryKitchen,
+      'app-shell--health': isHealthProfile,
+      'app-shell--consumer': !isHealthProfile,
+    }"
   >
 
     <!-- 桌面侧边导航 -->
@@ -355,7 +359,7 @@ async function handleInstall() {
 
       <div class="brand-area">
 
-        <BrandMark />
+        <BrandMark :tone="isHealthProfile ? 'brand' : 'consumer'" />
 
       </div>
 
@@ -660,7 +664,7 @@ async function handleInstall() {
 
         <div class="drawer-brand">
 
-          <BrandMark compact />
+          <BrandMark compact :tone="isHealthProfile ? 'brand' : 'consumer'" />
 
         </div>
 
@@ -2048,5 +2052,288 @@ async function handleInstall() {
 
 .app-sidebar .avatar {
   background: var(--sidebar-active);
+}
+
+/* =========================================================
+   C 端家庭空间：暖杏蜜桃侧栏与奶油玻璃顶栏
+   只作用于 app-shell--consumer，健康画像 / B 端不受影响
+   ========================================================= */
+.app-shell--consumer .app-sidebar {
+  background: linear-gradient(180deg, #fff8f1 0%, #ffebdd 100%);
+  border-right: 1px solid rgba(255, 138, 91, 0.22);
+  box-shadow: 8px 0 30px rgba(150, 70, 35, 0.06);
+  color: #6b4f42;
+  backdrop-filter: blur(20px) saturate(1.05);
+  -webkit-backdrop-filter: blur(20px) saturate(1.05);
+}
+
+.app-shell--consumer .app-sidebar .side-top {
+  border-bottom: 1px solid rgba(150, 90, 60, 0.1);
+}
+
+.app-shell--consumer .app-sidebar .brand-area :deep(.brand-name) {
+  color: #2b1d16;
+}
+
+.app-shell--consumer .app-sidebar .brand-area :deep(.brand-name span) {
+  color: #c2410c;
+  background: #ffeadf;
+}
+
+.app-shell--consumer .app-sidebar .brand-area :deep(.brand-sub) {
+  color: #9a7e70;
+}
+
+.app-shell--consumer .app-sidebar .nav-item {
+  color: #6b4f42;
+  font-weight: 600;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.app-shell--consumer .app-sidebar .nav-item .el-icon {
+  color: #d9774a;
+  transition: color 0.18s ease;
+}
+
+.app-shell--consumer .app-sidebar .nav-item:hover {
+  background: rgba(255, 122, 69, 0.09);
+  color: #a93618;
+}
+
+.app-shell--consumer .app-sidebar .nav-item.active {
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 9px 20px rgba(242, 84, 45, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.app-shell--consumer .app-sidebar .nav-item.active .el-icon {
+  color: #ffffff;
+}
+
+.app-shell--consumer .app-sidebar .nav-badge {
+  color: #ffffff;
+  background: #6366f1;
+  box-shadow: 0 4px 10px rgba(99, 102, 241, 0.28);
+}
+
+.app-shell--consumer .app-sidebar .nav-item.active .nav-badge {
+  color: #f2542d;
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.app-shell--consumer .app-sidebar .enterprise-entry {
+  border: 1px solid rgba(255, 138, 91, 0.3);
+  color: #fff3ea;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(255, 122, 69, 0.28), transparent 55%),
+    linear-gradient(135deg, rgba(74, 43, 35, 0.97), rgba(43, 29, 22, 0.97));
+  box-shadow: 0 8px 20px rgba(92, 48, 30, 0.14);
+}
+
+.app-shell--consumer .app-sidebar .enterprise-entry:hover {
+  border-color: rgba(255, 154, 98, 0.6);
+  box-shadow: 0 12px 26px rgba(92, 48, 30, 0.2);
+}
+
+.app-shell--consumer .app-sidebar .enterprise-entry-icon {
+  border: 1px solid rgba(255, 173, 124, 0.26);
+  color: #ffd7c2;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.app-shell--consumer .app-sidebar .enterprise-entry-title {
+  color: #fff8f2;
+}
+
+.app-shell--consumer .app-sidebar .enterprise-entry-title em {
+  border: 1px solid rgba(165, 180, 252, 0.3);
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.25);
+}
+
+.app-shell--consumer .app-sidebar .enterprise-entry small {
+  color: rgba(255, 236, 224, 0.62);
+}
+
+.app-shell--consumer .app-sidebar .enterprise-entry-arrow {
+  color: rgba(255, 215, 194, 0.7);
+}
+
+.app-shell--consumer .app-sidebar .side-footer {
+  border-top-color: rgba(150, 90, 60, 0.12);
+}
+
+.app-shell--consumer .app-sidebar .service-chip {
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.app-shell--consumer .app-sidebar .version {
+  color: #9a8175;
+}
+
+.app-shell--consumer .app-sidebar .user-trigger {
+  border: 1px solid rgba(255, 138, 91, 0.18);
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.app-shell--consumer .app-sidebar .user-name {
+  color: #2b1d16;
+}
+
+.app-shell--consumer .app-sidebar .user-role {
+  color: #9a8175;
+}
+
+.app-shell--consumer .app-sidebar .caret {
+  color: #b07d68;
+}
+
+.app-shell--consumer .app-sidebar .avatar {
+  color: #a93618;
+  background: #ffe4d7;
+}
+
+.app-shell--consumer .app-header {
+  border-color: rgba(255, 138, 91, 0.18) !important;
+  border-bottom: 1px solid rgba(255, 138, 91, 0.18) !important;
+  background: rgba(255, 249, 244, 0.82) !important;
+  box-shadow: 0 8px 30px rgba(150, 70, 35, 0.05);
+  backdrop-filter: blur(18px) saturate(1.05);
+  -webkit-backdrop-filter: blur(18px) saturate(1.05);
+}
+
+.app-shell--consumer .header-title .crumb {
+  color: #b07d68;
+}
+
+.app-shell--consumer .header-title .current {
+  color: #2b1d16;
+}
+
+.app-shell--consumer .header-title .crumb-sep {
+  color: #d9a58e;
+}
+
+.app-shell--consumer .header-actions :deep(.el-button.is-text) {
+  color: #6b4f42;
+}
+
+.app-shell--consumer .header-actions :deep(.el-button.is-text:hover) {
+  color: #c2410c;
+  background: #fff0e6;
+}
+
+.app-shell--consumer .header-actions :deep(.demo-mode-btn) {
+  border-color: rgba(255, 138, 91, 0.24) !important;
+  color: #b8451f !important;
+  background: #fff3ea !important;
+}
+
+.app-shell--consumer .header-actions :deep(.demo-mode-btn:hover) {
+  border-color: rgba(255, 122, 69, 0.46) !important;
+  color: #a93618 !important;
+  background: #ffe9dc !important;
+}
+
+.app-shell--consumer .header-profile {
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.app-shell--consumer .header-profile:hover {
+  border-color: rgba(255, 122, 69, 0.4);
+  background: #fff3ea;
+  color: #a93618;
+}
+
+.app-shell--consumer .back-btn {
+  color: #7a655b;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.app-shell--consumer .back-btn:hover {
+  color: #c2410c;
+  background: #fff0e6;
+}
+
+.app-shell--consumer .mobile-header {
+  border-color: rgba(255, 138, 91, 0.18) !important;
+  border-bottom: 1px solid rgba(255, 138, 91, 0.18) !important;
+  background: rgba(255, 249, 244, 0.92) !important;
+  color: #2b1d16;
+  backdrop-filter: blur(16px);
+}
+
+.app-shell--consumer .mobile-header .mobile-title,
+.app-shell--consumer .mobile-header .icon-btn {
+  color: #2b1d16;
+}
+
+.app-shell--consumer .mobile-tabbar {
+  border-color: rgba(255, 138, 91, 0.2) !important;
+  border-top: 1px solid rgba(255, 138, 91, 0.2) !important;
+  background: rgba(255, 248, 241, 0.94) !important;
+  box-shadow: 0 -10px 30px rgba(150, 70, 35, 0.08);
+  backdrop-filter: blur(18px);
+}
+
+.app-shell--consumer .mobile-tabbar .tab-item {
+  color: #9a8175;
+}
+
+.app-shell--consumer .mobile-tabbar .tab-item .el-icon {
+  color: #b58973;
+}
+
+.app-shell--consumer .mobile-tabbar .tab-item.active {
+  color: #e84820;
+}
+
+.app-shell--consumer .mobile-tabbar .tab-item.active .el-icon {
+  color: #f2542d;
+}
+
+.app-shell--consumer .mobile-tabbar .tab-item.active::after {
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+}
+
+.app-shell--consumer .drawer-item {
+  color: #6b4f42;
+}
+
+.app-shell--consumer .drawer-item .el-icon {
+  color: #d9774a;
+}
+
+.app-shell--consumer .drawer-item.active {
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  box-shadow: 0 8px 18px rgba(242, 84, 45, 0.22);
+}
+
+.app-shell--consumer .drawer-item.active .el-icon {
+  color: #ffffff;
+}
+
+.app-shell--consumer .drawer-item.active .arrow {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.app-shell--consumer .drawer-profile-btn {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #6b4f42;
+  background: #fff3ea;
+}
+
+.app-shell--consumer .drawer-user .user-name {
+  color: #2b1d16;
+}
+
+.app-shell--consumer .drawer-user .user-role {
+  color: #9a8175;
 }
 </style>

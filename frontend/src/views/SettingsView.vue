@@ -2455,4 +2455,30 @@ onMounted(async () => {
 .pwd-eye:hover {
   color: #10b981;
 }
+
+/* C 端暖杏主题：设置行文字回到暖棕，避免继承旧绿色 */
+.settings-row {
+  color: #3e2a20;
+}
+
+.row-label {
+  color: #3e2a20 !important;
+}
+
+.settings-row:hover,
+.settings-row:active {
+  background: #fff7f0;
+}
+
+.row-icon {
+  color: #d9774a;
+}
+
+.pwd-eye {
+  color: #9a8175;
+}
+
+.pwd-eye:hover {
+  color: #f2542d;
+}
 </style>

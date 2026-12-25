@@ -1719,5 +1719,250 @@ onMounted(load)
     font-size: 9pt !important;
   }
 }
+
+/* =========================================================
+   C 端分析报告 · 奶油纸张 + 杏橙章节标识
+   ========================================================= */
+.report-page {
+  background:
+    radial-gradient(circle at 8% 0%, rgba(255, 200, 166, 0.18), transparent 34%),
+    linear-gradient(135deg, #fff9f4 0%, #fff2e8 100%);
+}
+
+.report-toolbar {
+  border-bottom-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 251, 246, 0.92);
+  box-shadow: 0 8px 24px rgba(150, 70, 35, 0.05);
+}
+
+.toolbar-title {
+  color: #3e2a20;
+}
+
+.report-shell {
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  background: #fffdf9;
+  box-shadow: 0 16px 40px rgba(150, 70, 35, 0.1);
+}
+
+.report-head {
+  border-bottom-color: #f2542d;
+}
+
+.head-title h1 {
+  color: #2b1d16;
+}
+
+.head-title p,
+.head-right {
+  color: #8a7062;
+}
+
+.report-no {
+  color: #3e2a20;
+}
+
+.report-section h2 {
+  border-left-color: #f2542d;
+  color: #3e2a20;
+}
+
+.report-section h3 {
+  color: #5c4337;
+}
+
+.info-grid {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 138, 91, 0.16);
+}
+
+.info-cell {
+  background: #fffdf9;
+}
+
+.info-k {
+  color: #9a8175;
+}
+
+.info-v {
+  color: #3e2a20;
+}
+
+.info-table th,
+.info-table td,
+.field-table th,
+.field-table td,
+.ingredient-table th,
+.ingredient-table td {
+  border-color: rgba(255, 138, 91, 0.18);
+}
+
+.info-table th,
+.field-table th,
+.ingredient-table th {
+  color: #5c4337;
+  background: #fff6ef;
+}
+
+.section-note,
+.summary-line,
+.disclaimer-line,
+.health-finding-detail,
+.health-finding-basis {
+  color: #8a7062;
+}
+
+.health-score {
+  border-color: #f2542d;
+  background: #fff7f1;
+}
+
+.health-score strong,
+.health-grade {
+  color: #b8451f;
+}
+
+.health-score span,
+.health-finding-summary {
+  color: #5c4337;
+}
+
+.health-level {
+  border-color: rgba(255, 138, 91, 0.24);
+  color: #7a5a49;
+}
+
+.health-disclaimer {
+  border-color: rgba(245, 158, 11, 0.28);
+  color: #a16207;
+  background: #fff8e9;
+}
+
+.raw-details summary {
+  color: #b8451f;
+}
+
+.raw-details[open] summary {
+  border-bottom-color: rgba(255, 138, 91, 0.16);
+}
+
+.text-block pre,
+.dish-estimate-card {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: #fff8f2;
+  color: #5c4337;
+}
+
+.dish-estimate-icon {
+  color: #d9774a;
+}
+
+.report-footer {
+  border-top-color: rgba(255, 138, 91, 0.2);
+  color: #9a8175;
+}
+</style>
+
+<style scoped>
+/* 报告正文的 scoped 基础规则优先级更高，这里用同作用域覆盖关键底色 */
+.report-page {
+  background:
+    radial-gradient(circle at 8% 0%, rgba(255, 200, 166, 0.18), transparent 34%),
+    linear-gradient(135deg, #fff9f4 0%, #fff2e8 100%);
+}
+
+.report-toolbar {
+  border-bottom-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 251, 246, 0.92);
+  box-shadow: 0 8px 24px rgba(150, 70, 35, 0.05);
+}
+
+.toolbar-title,
+.report-no {
+  color: #3e2a20;
+}
+
+.report-shell {
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  background: #fffdf9;
+  box-shadow: 0 16px 40px rgba(150, 70, 35, 0.1);
+}
+
+.report-head {
+  border-bottom-color: #f2542d;
+}
+
+.head-title h1 {
+  color: #2b1d16;
+}
+
+.head-title p,
+.head-right {
+  color: #8a7062;
+}
+
+.report-section h2 {
+  border-left-color: #f2542d;
+  color: #3e2a20;
+}
+
+.report-section h3 {
+  color: #5c4337;
+}
+
+.info-grid {
+  border-color: rgba(255, 138, 91, 0.2);
+  background: rgba(255, 138, 91, 0.16);
+}
+
+.info-cell {
+  background: #fffdf9;
+}
+
+.info-k {
+  color: #9a8175;
+}
+
+.info-v {
+  color: #3e2a20;
+}
+
+.info-table th,
+.info-table td,
+.field-table th,
+.field-table td,
+.ingredient-table th,
+.ingredient-table td {
+  border-color: rgba(255, 138, 91, 0.18);
+}
+
+.info-table th,
+.field-table th,
+.ingredient-table th {
+  color: #5c4337;
+  background: #fff6ef;
+}
+
+.health-score {
+  border-color: #f2542d;
+  background: #fff7f1;
+}
+
+.health-score strong,
+.health-grade {
+  color: #b8451f;
+}
+
+.health-score span,
+.health-finding-summary {
+  color: #5c4337;
+}
+
+.text-block pre,
+.dish-estimate-card {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: #fff8f2;
+  color: #5c4337;
+}
 </style>
 

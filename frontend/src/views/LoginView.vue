@@ -130,7 +130,7 @@ async function handleRegister() {
   <div class="login-page">
     <section class="intro">
       <div class="intro-inner">
-        <BrandMark />
+        <BrandMark tone="consumer" />
         <h1 class="intro-title">智膳 AI</h1>
         <p class="intro-tagline"><span>全场景膳食管家</span></p>
         <p class="intro-sub">
@@ -173,7 +173,7 @@ async function handleRegister() {
       <div class="intro-art intro-art--right" aria-hidden="true">
         <span class="art-item">🍅</span>
         <span class="art-item">🥦</span>
-        <span class="art-item art-item--heart">💚</span>
+        <span class="art-item art-item--heart">🧡</span>
       </div>
     </section>
 
@@ -1253,5 +1253,183 @@ async function handleRegister() {
   font-size: 17px;
   font-weight: 700;
   line-height: 1;
+}
+
+/* =========================================================
+   C 端登录 / 注册 · 暖杏蜜桃 + 奶油白玻璃
+   ========================================================= */
+.login-page {
+  background: linear-gradient(135deg, #fff9f4 0%, #fff1e6 60%, #ffe9dc 100%);
+}
+
+.intro {
+  background:
+    radial-gradient(circle at 12% 18%, rgba(255, 205, 175, 0.5), transparent 34%),
+    radial-gradient(circle at 88% 18%, rgba(255, 232, 194, 0.48), transparent 30%),
+    radial-gradient(circle at 72% 88%, rgba(255, 222, 199, 0.46), transparent 34%),
+    linear-gradient(135deg, #fffaf5 0%, #fff2e8 52%, #ffe9dc 100%);
+}
+
+.intro :deep(.brand-name) {
+  color: #2b1d16;
+}
+
+.intro :deep(.brand-name span) {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.intro :deep(.brand-sub) {
+  color: #8a7062;
+}
+
+.intro-title,
+.intro-title span {
+  color: #2b1d16;
+}
+
+.intro-sub {
+  color: #7a655b;
+}
+
+.intro-tagline span {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.feature-pill {
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  background: rgba(255, 255, 255, 0.8);
+  color: #5c4337;
+  box-shadow: 0 4px 14px rgba(150, 70, 35, 0.05);
+}
+
+.feature-icon {
+  color: #d9774a;
+  background: #fff0e6;
+}
+
+.intro-note {
+  border-top-color: rgba(150, 90, 60, 0.16);
+  color: #a89a92;
+}
+
+.form-side {
+  background: rgba(255, 249, 244, 0.7);
+}
+
+.form-card {
+  border-color: rgba(255, 138, 91, 0.22);
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 18px 50px rgba(150, 70, 35, 0.1);
+  backdrop-filter: blur(18px);
+}
+
+.edition-switch {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: #fff6ef;
+}
+
+.edition-switch button {
+  color: #8a7062;
+}
+
+.edition-switch button.active {
+  color: #b8451f;
+  background: #ffffff;
+  box-shadow: 0 3px 10px rgba(150, 70, 35, 0.1);
+}
+
+.edition-switch button:not(.active):hover {
+  color: #b8451f;
+  background: rgba(255, 255, 255, 0.66);
+}
+
+.edition-switch button em {
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.edition-hint {
+  color: #9a8175;
+}
+
+.form-head h2 {
+  color: #2b1d16;
+}
+
+.form-sub {
+  color: #8a7062;
+}
+
+.tab-switch {
+  background: #fff6ef;
+}
+
+.tab-switch button {
+  color: #9a8175;
+}
+
+.tab-switch button.active {
+  color: #b8451f;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(150, 70, 35, 0.08);
+}
+
+.form-card :deep(.el-input__wrapper) {
+  background: #fffdf9;
+  box-shadow: 0 0 0 1px rgba(255, 138, 91, 0.24) inset;
+}
+
+.form-card :deep(.el-input__wrapper.is-focus),
+.form-card :deep(.el-input__wrapper:focus-within) {
+  box-shadow:
+    0 0 0 2px rgba(255, 122, 69, 0.32),
+    inset 0 0 0 1px #f97316 !important;
+}
+
+.form-card :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.4) inset;
+}
+
+.submit-btn {
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+  border-color: transparent;
+  box-shadow: 0 9px 22px rgba(242, 84, 45, 0.24);
+}
+
+.demo-box {
+  border-color: rgba(255, 138, 91, 0.26);
+  background: #fff8f2;
+}
+
+.demo-text {
+  color: #8a7062;
+}
+
+.demo-text strong {
+  color: #3e2a20;
+}
+
+.demo-fill-btn {
+  color: #b8451f;
+  background: #ffffff;
+  border: 1px solid #f97316;
+}
+
+.demo-fill-btn:hover,
+.demo-fill-btn:focus {
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.privacy-note {
+  color: #a89a92;
+}
+
+.form-card :deep(.refresh-icon) {
+  color: #d9774a;
+  background: #fff4ec;
 }
 </style>

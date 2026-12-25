@@ -51,7 +51,7 @@ export function macroTargetsFor(
       unit: 'g',
       ratio: ratios.carbs,
       target: Math.round(((calorieTarget * ratios.carbs) / 4) * 10) / 10,
-      color: '#e7b95f',
+      color: '#f6c46a',
     },
     {
       key: 'protein',
@@ -59,7 +59,7 @@ export function macroTargetsFor(
       unit: 'g',
       ratio: ratios.protein,
       target: Math.round(((calorieTarget * ratios.protein) / 4) * 10) / 10,
-      color: '#5aa9c9',
+      color: '#6366f1',
     },
     {
       key: 'fat',
@@ -67,7 +67,7 @@ export function macroTargetsFor(
       unit: 'g',
       ratio: ratios.fat,
       target: Math.round(((calorieTarget * ratios.fat) / 9) * 10) / 10,
-      color: '#df8d7e',
+      color: '#d9774a',
     },
   ]
 }

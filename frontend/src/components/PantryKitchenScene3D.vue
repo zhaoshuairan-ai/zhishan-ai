@@ -4775,4 +4775,84 @@ defineExpose({
 .k3d-label-layer.is-immersive .k3d-label-name {
   max-width: 78px;
 }
+
+/* C 端暖杏主题：只给 3D 场景上的 2D 标签换暖色，Three.js 场景灯光不动 */
+.k3d-item-label,
+.k3d-summary-label,
+.k3d-book-callout,
+.k3d-overflow-label {
+  border-color: rgba(255, 205, 176, 0.72);
+  color: #5c3a28;
+  box-shadow: 0 6px 16px rgba(43, 24, 14, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.k3d-item-label {
+  background: linear-gradient(145deg, rgba(255, 253, 248, 0.96), rgba(255, 235, 221, 0.94));
+}
+
+.k3d-item-label.fresh {
+  border-color: rgba(255, 184, 145, 0.68);
+  color: #5c3a28;
+}
+
+.k3d-item-label.is-selected {
+  border-color: rgba(255, 255, 255, 0.98);
+  background: linear-gradient(145deg, #fffdf7, #ffd9c1);
+  color: #3e2116;
+  box-shadow:
+    0 0 0 3px rgba(255, 145, 94, 0.24),
+    0 10px 25px rgba(43, 24, 14, 0.36),
+    inset 0 1px 0 #fff;
+}
+
+.k3d-item-label.is-selected .k3d-label-qty {
+  color: #a93618;
+}
+
+.k3d-item-label:hover,
+.k3d-summary-label:hover,
+.k3d-book-callout:hover {
+  border-color: rgba(255, 255, 255, 0.98);
+  background: linear-gradient(145deg, #fffdf8, #ffe3d1);
+  box-shadow: 0 9px 22px rgba(43, 24, 14, 0.34), inset 0 1px 0 #fff;
+}
+
+.k3d-item-label.is-compact {
+  border-color: rgba(255, 255, 255, 0.66);
+  background: rgba(255, 249, 243, 0.88);
+}
+
+.k3d-summary-label {
+  background: linear-gradient(145deg, rgba(255, 252, 247, 0.96), rgba(255, 235, 221, 0.94));
+}
+
+.k3d-book-callout {
+  border-color: rgba(255, 205, 176, 0.86);
+  background: linear-gradient(145deg, rgba(255, 252, 246, 0.98), rgba(255, 224, 204, 0.95));
+  color: #6b3a24;
+  box-shadow: 0 9px 22px rgba(43, 24, 14, 0.34), 0 0 0 3px rgba(255, 168, 114, 0.14);
+}
+
+.k3d-book-callout.is-empty {
+  background: linear-gradient(145deg, rgba(255, 250, 240, 0.98), rgba(255, 220, 190, 0.96));
+  color: #7a3f22;
+}
+
+.k3d-label-dot {
+  background: #22c55e;
+}
+
+.k3d-item-label.expiring .k3d-label-dot,
+.k3d-summary-label.is-expiring .k3d-label-dot {
+  background: #f59e0b;
+}
+
+.k3d-item-label.expired .k3d-label-dot,
+.k3d-summary-label.is-expired .k3d-label-dot {
+  background: #ef4444;
+}
+
+.k3d-label-qty {
+  color: #9a6a4e;
+}
 </style>

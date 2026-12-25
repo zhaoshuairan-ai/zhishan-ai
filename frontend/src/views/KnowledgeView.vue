@@ -1841,14 +1841,14 @@ function openRelatedEntry(id: number) {
 <style scoped>
 
 .knowledge-page {
-  --kp-ink: #173d31;
-  --kp-muted: #6b8378;
-  --kp-line: #e0efe8;
-  --kp-mint: #179b78;
-  --kp-mint-deep: #0d7a5f;
-  --kp-mint-soft: #eaf8f2;
-  --kp-sky: #2a8fae;
-  --kp-orange: #d08a3e;
+  --kp-ink: #2b1d16;
+  --kp-muted: #7a655b;
+  --kp-line: rgba(255, 138, 91, 0.2);
+  --kp-mint: #f2542d;
+  --kp-mint-deep: #b8451f;
+  --kp-mint-soft: #fff0e6;
+  --kp-sky: #6366f1;
+  --kp-orange: #d9774a;
   padding-bottom: 96px;
   color: var(--kp-ink);
 }
@@ -3336,9 +3336,9 @@ function openRelatedEntry(id: number) {
    ========================================================================== */
 
 .knowledge-page {
-  --kp-ink: #173d31;
-  --kp-muted: #6f867b;
-  --kp-line: #e2efe8;
+  --kp-ink: #2b1d16;
+  --kp-muted: #7a655b;
+  --kp-line: rgba(255, 138, 91, 0.2);
   padding: 0 0 68px;
   color: var(--kp-ink);
 }
@@ -4448,4 +4448,304 @@ function openRelatedEntry(id: number) {
 
 }
 
+/* =========================================================
+   C 端智膳智库 · 暖杏奶油知识中枢
+   ========================================================= */
+.kp-hub {
+  border-color: rgba(255, 138, 91, 0.22);
+  background:
+    radial-gradient(circle at 8% -20%, rgba(255, 196, 160, 0.26), transparent 38%),
+    linear-gradient(135deg, rgba(255, 253, 249, 0.97), rgba(255, 243, 233, 0.94));
+  box-shadow:
+    0 18px 42px -34px rgba(150, 70, 35, 0.45),
+    0 1px 0 rgba(255, 255, 255, 0.9) inset;
+}
+
+.kp-eyebrow {
+  color: #b8451f;
+}
+
+.kp-hub-title {
+  color: #2b1d16;
+}
+
+.kp-published-badge {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.kp-published-badge strong {
+  color: #b45309;
+}
+
+.kp-sync-pill {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #8a7062;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.kp-sync-pill i {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.1);
+}
+
+.kp-hub-sub {
+  color: #8a7062;
+}
+
+.kp-search-input :deep(.el-input__wrapper) {
+  background: rgba(255, 255, 255, 0.84);
+  box-shadow: 0 0 0 1px rgba(255, 138, 91, 0.22) inset !important;
+}
+
+.kp-search-input :deep(.el-input__wrapper:hover) {
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.38) inset !important;
+}
+
+.kp-search-input :deep(.el-input__wrapper.is-focus) {
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 122, 69, 0.22) inset !important;
+}
+
+.kp-search-input :deep(.el-input__inner) {
+  color: #3e2a20;
+}
+
+.kp-search-input :deep(.el-input__inner::placeholder) {
+  color: #b09a8d;
+}
+
+.kp-search-input :deep(.el-input__prefix) {
+  color: #c08a70;
+}
+
+.kp-rag-pill {
+  border-color: rgba(255, 138, 91, 0.2);
+  color: #b8451f;
+  background: #fff3ea;
+}
+
+.kp-rag-pill small {
+  color: #9a7462;
+}
+
+.kp-rag-dot {
+  color: #f2542d;
+  background: #ff7a45;
+}
+
+.kp-count-note,
+.kp-search-hit,
+.kp-count-rule {
+  color: #9a8175;
+}
+
+.kp-count-note strong,
+.kp-search-hit strong {
+  color: #b8451f;
+}
+
+.kp-search-hit {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #7a5a49;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.kp-tabs {
+  border-color: rgba(255, 138, 91, 0.18);
+  background: rgba(255, 248, 242, 0.86);
+}
+
+.kp-tab {
+  color: #8a7062;
+}
+
+.kp-tab:hover {
+  color: #a93618;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.kp-tab.is-all.is-active {
+  color: #ffffff;
+  background: linear-gradient(135deg, #ff7a45, #f2542d);
+}
+
+.kp-tab.is-all.is-active em {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.kp-tab em {
+  color: #a37a67;
+  background: rgba(150, 90, 60, 0.06);
+}
+
+.kp-tab.is-active {
+  box-shadow: 0 6px 14px -12px rgba(150, 70, 35, 0.42);
+}
+
+.kp-tab--dish {
+  --tab-soft: #fff0e6;
+  --tab-ink: #b8451f;
+}
+
+.kp-collection {
+  --section: #ff7a45;
+  --section-soft: #fff0e6;
+  --section-ink: #b8451f;
+}
+
+.kp-collection--dish {
+  --section: #ff7a45;
+  --section-soft: #fff0e6;
+  --section-ink: #b8451f;
+}
+
+.kp-collection + .kp-collection {
+  border-top-color: rgba(255, 138, 91, 0.14);
+}
+
+.kp-collection-count {
+  border-color: rgba(255, 138, 91, 0.18);
+  color: #9a8175;
+  background: #fff8f2;
+}
+
+.kp-collection h2 {
+  color: #3e2a20;
+}
+
+.kp-kb-card {
+  --accent: #ff7a45;
+  --tint: #fff0e6;
+  --ink: #b8451f;
+  border-color: rgba(255, 138, 91, 0.2);
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.97) 0%, rgba(255, 250, 246, 0.92) 68%, rgba(255, 244, 234, 0.9) 100%);
+  box-shadow:
+    0 14px 30px -27px rgba(150, 70, 35, 0.45),
+    0 1px 0 rgba(255, 255, 255, 0.95) inset;
+}
+
+.kp-kb-card:hover {
+  border-color: rgba(255, 122, 69, 0.4);
+  box-shadow:
+    0 22px 40px -31px rgba(150, 70, 35, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.98) inset;
+}
+
+.kp-kb-card--dish {
+  --accent: #ff7a45;
+  --tint: #fff0e6;
+  --ink: #b8451f;
+}
+
+.kp-kb-accent {
+  background: var(--accent);
+}
+
+.kp-kb-source {
+  border-color: rgba(255, 138, 91, 0.16);
+  color: #9a8175;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.kp-kb-title {
+  color: #3e2a20;
+}
+
+.kp-kb-energy > span,
+.kp-kb-energy small,
+.kp-kb-summary {
+  color: #9a8175;
+}
+
+.kp-kb-action {
+  border-color: rgba(255, 138, 91, 0.34);
+  color: #b8451f;
+  background: #fff8f2;
+}
+
+.kp-kb-action:hover {
+  border-color: rgba(242, 84, 45, 0.52);
+  color: #a93618;
+  background: #fff0e6;
+}
+
+.kp-overview-foot,
+.kp-footnote {
+  color: #9a8175;
+}
+
+.kp-kb-macro--carbs {
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.kp-kb-macro--protein {
+  color: #4338ca;
+  background: #eef0ff;
+}
+
+.kp-kb-macro--fat {
+  color: #b8451f;
+  background: #fff0e6;
+}
+
+.kp-kb-energy small {
+  color: #b09a8d;
+}
+
+.kp-kb-scope {
+  border-color: rgba(255, 138, 91, 0.14);
+  background: rgba(255, 250, 245, 0.86);
+}
+
+.kp-kb-scope span,
+.kp-kb-macros-empty {
+  color: #b09a8d;
+}
+
+.kp-kb-scope b {
+  color: #7a5a49;
+}
+
+.kp-kb-keywords span {
+  border-color: rgba(255, 138, 91, 0.16);
+  color: #8a7062;
+  background: #fff8f2;
+}
+
+.kp-kb-meta {
+  border-top-color: rgba(255, 138, 91, 0.16);
+  color: #9a8175;
+}
+
+.kp-kb-source-type b {
+  color: #7a5a49;
+}
+
+.kp-kb-verified {
+  color: #15803d;
+}
+
+.kp-kb-foot {
+  border-top-color: rgba(255, 138, 91, 0.14);
+}
+
+.kp-overview-foot {
+  border-top-color: rgba(255, 138, 91, 0.16);
+}
+
+.kp-overview-foot span:last-child {
+  color: #7a5a49;
+}
+
+.kp-card-skeleton {
+  border-color: rgba(255, 138, 91, 0.14);
+  background: linear-gradient(100deg, #fff8f2 20%, #ffeede 40%, #fff8f2 60%);
+  background-size: 220% 100%;
+}
 </style>

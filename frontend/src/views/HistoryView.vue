@@ -948,4 +948,42 @@ onMounted(load)
   }
 }
 
+/* C 端暖杏主题：历史卡片次要信息用暖灰棕 */
+.history-card-meta {
+  color: #9a8175;
+}
+
+.history-card-meta span {
+  color: #9a8175;
+}
+
+.history-pill {
+  border-color: rgba(255, 138, 91, 0.22);
+  color: #7a5a49;
+  background: #fff8f2;
+}
+
+.history-pill.is-ok {
+  border-color: rgba(34, 197, 94, 0.22);
+  color: #15803d;
+  background: #f0fdf4;
+}
+
+.history-pill.is-warn {
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #a16207;
+  background: #fff7e6;
+}
+
+.history-pill.is-danger {
+  border-color: rgba(239, 68, 68, 0.22);
+  color: #b91c1c;
+  background: #fff0ee;
+}
+
+.history-empty,
+.history-card h3,
+.history-card strong {
+  color: #3e2a20;
+}
 </style>

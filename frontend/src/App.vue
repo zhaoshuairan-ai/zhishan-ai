@@ -25,6 +25,27 @@ const isBlank = computed(() => route.meta.layout === 'blank')
 const isAdminArea = computed(() => route.path.startsWith('/admin'))
 const isSupplyArea = computed(() => route.name === 'supply')
 
+/**
+ * C 端暖杏蜜桃主题只作用于家庭/个人空间：
+ * - 健康画像保持深蓝 HUD，不挂载主题类；
+ * - B 端企业云供、管理后台、企业登录保持原深绿/专业工作台；
+ * - 3D 厨房只给外框和抽屉换肤，场景暖光由组件自身保持。
+ */
+const isConsumerTheme = computed(() => {
+  if (isAdminArea.value || isSupplyArea.value) return false
+  if (route.name === 'health-profile') return false
+  if (route.name === 'admin-login' || route.name === 'supply-login') return false
+  return true
+})
+
+function syncConsumerTheme(active: boolean) {
+  if (typeof document === 'undefined') return
+  document.body.classList.toggle('c-theme', active)
+  document.documentElement.classList.toggle('c-theme', active)
+}
+
+watch(isConsumerTheme, syncConsumerTheme, { immediate: true })
+
 const onVisibilityChange = () => refreshSession()
 const onWindowFocus = () => refreshSession()
 
@@ -73,11 +94,17 @@ onMounted(() => {
   }
   app.loadSettings().catch(() => undefined)
   // 天气只在这里初始化一次，所有页面共享同一份实时结果。
-  // refresh 会刷新当前选中的城市，而不是重新做 IP 定位覆盖用户选择。
-  void weatherStore.ensureLoaded()
-  weatherRefreshTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void weatherStore.refresh()
-  }, 15 * 60 * 1000)
+  // 登录页/企业端/管理端不预取天气：登录前没有账号城市，IP 定位结果会污染
+  // 演示账号固定的北京快照，导致不同页面/不同会话城市漂移。
+  const entryPath = typeof window === 'undefined' ? '' : window.location.pathname
+  const onEntryPage = /\/login\/?$/.test(entryPath)
+  const onBackoffice = entryPath.startsWith('/admin') || entryPath.startsWith('/supply')
+  if (!onEntryPage && !onBackoffice) {
+    void weatherStore.ensureLoaded()
+    weatherRefreshTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void weatherStore.refresh()
+    }, 15 * 60 * 1000)
+  }
 })
 
 // 页面切换时刷新一次角色：被管理员提升后无需重新登录即可看到入口
@@ -129,6 +156,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('focus', onWindowFocus)
   window.clearInterval(weatherRefreshTimer)
+  syncConsumerTheme(false)
 })
 </script>
 

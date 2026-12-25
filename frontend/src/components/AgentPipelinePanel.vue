@@ -314,4 +314,93 @@ const totalLabel = computed(() => `${Math.max(0, Number(props.elapsed || 0)).toF
     padding: 17px;
   }
 }
+
+/* C 端暖杏主题：AI 流水线用靛蓝标识 + 奶油白卡片 */
+.agent-panel {
+  border-color: rgba(99, 102, 241, 0.2);
+  background:
+    radial-gradient(circle at 100% 0%, rgba(129, 140, 248, 0.18), transparent 34%),
+    linear-gradient(160deg, #fffdf9, #f4f3ff);
+  box-shadow: 0 12px 32px rgba(79, 70, 229, 0.08);
+}
+
+.agent-panel-kicker {
+  color: #8a8175;
+}
+
+.agent-panel-kicker::before {
+  background: #6366f1;
+}
+
+.agent-panel-head h3 {
+  color: #2b1d16;
+}
+
+.agent-total-time {
+  color: #4338ca;
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.agent-stage {
+  border-color: rgba(99, 102, 241, 0.12);
+  background: rgba(255, 255, 255, 0.64);
+}
+
+.agent-stage.is-running {
+  border-color: rgba(99, 102, 241, 0.36);
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.agent-stage.is-running .agent-index {
+  color: #ffffff;
+  background: #6366f1;
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.13);
+}
+
+.agent-stage.is-done .agent-index {
+  color: #ffffff;
+  background: #22c55e;
+}
+
+.agent-index {
+  color: #a89a92;
+  background: #f7f0ea;
+}
+
+.agent-icon {
+  color: #6366f1;
+}
+
+.agent-stage-title strong {
+  color: #5c4337;
+}
+
+.agent-stage-title em {
+  color: #9a8175;
+}
+
+.agent-stage.is-running .agent-stage-title em {
+  color: #4f46e5;
+}
+
+.agent-stage-title small {
+  color: #b09a8d;
+}
+
+.agent-stage-body p {
+  color: #8a7062;
+}
+
+.agent-evidence {
+  color: #7a5a49;
+}
+
+.agent-evidence-label {
+  color: #4338ca;
+  background: #eef0ff;
+}
+
+.agent-panel-note {
+  color: #a89a92;
+}
 </style>
