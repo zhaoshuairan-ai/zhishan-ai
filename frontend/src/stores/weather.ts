@@ -203,9 +203,15 @@ function isDemoUser(): boolean {
   return Boolean(cachedUser<{ is_demo?: boolean }>()?.is_demo)
 }
 
+function hasCustomSelection(): boolean {
+  const selected = readSelection()
+  return Boolean(selected && selected.adcode !== DEFAULT_CITY.adcode)
+}
+
 function initialWeather(): SystemWeather {
   // 演示账号首帧就固定为北京 -1℃ 晴，避免先闪一下“上海/正在同步”再被覆盖。
-  if (isDemoUser()) return { ...DEMO_WEATHER, updatedAt: Date.now() }
+  // 但用户主动定位/选过其他城市后，必须尊重已保存的选择，刷新不能又跳回北京。
+  if (isDemoUser() && !hasCustomSelection()) return { ...DEMO_WEATHER, updatedAt: Date.now() }
   const cached = readCache()
   const selected = readSelection()
 
@@ -234,9 +240,9 @@ export const useWeatherStore = defineStore('weather', () => {
   const initialized = ref(Boolean(cached?.updatedAt))
   const errorMessage = ref('')
   const notice = ref<WeatherNotice | null>(null)
-  // 演示账号的评审天气快照：只用于 is_demo + 北京，保证 360 舱、首页、厨房
-  // 与移动端在大屏评审时显示同一份「北京 -1℃ 晴」；真实账号仍走高德实时。
-  const demoPinned = ref(isDemoUser())
+  // 演示账号的评审天气快照：仅作为首次进入的北京默认值，保证 360 舱、首页、
+  // 厨房和移动端口径一致；用户主动定位/选城后立即解除，之后走高德实时天气。
+  const demoPinned = ref(isDemoUser() && !hasCustomSelection())
 
   // 升级后不再读取旧版天气缓存，顺手清掉，避免旧城市/旧温度残留在 localStorage。
   if (typeof window !== 'undefined') {
@@ -359,8 +365,14 @@ export const useWeatherStore = defineStore('weather', () => {
     }
   }
 
-  /** 演示账号固定快照：与真实天气服务隔离，切换其他城市时自动解除。 */
+  /** 演示账号初始快照：只作为首屏默认，用户定位/选城后自动解除。 */
   function applyDemoWeather() {
+    // 已经保存了其他城市的主动选择时，不能用演示快照把用户定位结果盖回北京。
+    if (hasCustomSelection()) {
+      demoPinned.value = false
+      return
+    }
+    demoPinned.value = false
     applyWeather(
       {
         city: '北京',
@@ -472,6 +484,8 @@ export const useWeatherStore = defineStore('weather', () => {
   }
 
   async function selectCity(city: WeatherCity): Promise<boolean> {
+    // 用户主动选城必须解除演示快照，否则请求成功也会被 applyWeather 拦截。
+    clearDemoWeather()
     const target = setSelection(city)
     const requestId = ++requestSeq
     clearCurrentCache()
@@ -704,6 +718,8 @@ export const useWeatherStore = defineStore('weather', () => {
   /** 精确定位（城市选择器里的“定位当前城市”）。 */
   async function locate() {
     if (locating.value) return
+    // 精确定位是用户主动操作，先解除演示快照；否则后面的 setPending/applyWeather 都会被拦截。
+    clearDemoWeather()
     locating.value = true
     loading.value = true
     const requestId = ++requestSeq
@@ -711,7 +727,10 @@ export const useWeatherStore = defineStore('weather', () => {
       const resolved = (await locateByBrowser()) || (await resolveByIp())
       if (requestId !== requestSeq) return
       if (!resolved) {
-        await fallbackToDefault(`定位失败，已统一显示默认城市${DEFAULT_CITY.name}`)
+        // 定位失败时保留当前城市，不要静默把用户切回北京。
+        const message = '定位失败，请允许浏览器定位权限，或在城市列表手动选择唐山等城市'
+        errorMessage.value = message
+        pushNotice(message)
         return
       }
       const target = setSelection(resolved)
@@ -720,7 +739,9 @@ export const useWeatherStore = defineStore('weather', () => {
       await loadCity(target.adcode, target.name, { origin: 'auto', requestId })
     } catch {
       if (requestId === requestSeq) {
-        await fallbackToDefault(`定位失败，已统一显示默认城市${DEFAULT_CITY.name}`)
+        const message = '定位失败，请允许浏览器定位权限，或在城市列表手动选择城市'
+        errorMessage.value = message
+        pushNotice(message)
       }
     } finally {
       if (requestId === requestSeq) loading.value = false
