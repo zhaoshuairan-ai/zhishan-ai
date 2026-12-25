@@ -36,7 +36,7 @@ import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useDietLog } from '@/composables/useDietLog'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
-const { isMobile } = useBreakpoint()
+const { width, isMobile } = useBreakpoint()
 const { addMeal, totals: dietTotals } = useDietLog()
 const route = useRoute()
 const router = useRouter()
@@ -206,6 +206,7 @@ const kitchenSceneReady = ref(false)
 const kitchenSceneError = ref(false)
 /** 用户主动选择轻量 2D；默认 false，手机与桌面都优先加载 3D。 */
 const kitchenForce2D = ref(false)
+const sceneToolsOpen = ref(false)
 const kitchenStageRef = ref<InstanceType<typeof PantryKitchen3D> | null>(null)
 
 const kitchenModeLabel = computed(() => {
@@ -216,6 +217,11 @@ const kitchenModeLabel = computed(() => {
 
 const kitchenModeToggleLabel = computed(() =>
   kitchenForce2D.value || kitchenSceneError.value ? '切换3D' : '轻量2D',
+)
+
+/** 手机场景角标只保留模式，不再重复标题和“已规划 N 餐”。 */
+const kitchenSceneModeShort = computed(() =>
+  kitchenForce2D.value || kitchenSceneError.value ? '2D 模式' : '3D 模式',
 )
 
 async function toggleKitchen3D() {
@@ -1993,6 +1999,7 @@ function openRecipeBook(page = recipeBookPage.value, tab: BookTab = 'today') {
   recipeBookPage.value = target
   recipeBookOpen.value = true
   // 模态书、右侧抽屉、采购弹窗、离线备忘录、食材详情互斥：同一时刻只留一层。
+  sceneToolsOpen.value = false
   kitchenSelectedId.value = null
   drawerOpen.value = false
   shoppingOpen.value = false
@@ -3074,6 +3081,7 @@ function openDrawer(tab: KitchenTab = 'ai') {
     return
   }
   recipeBookOpen.value = false
+  sceneToolsOpen.value = false
   activeTab.value = tab
   drawerOpen.value = true
   // 每次普通切换先清空上一轮高亮；AI「去补购」会在打开后重新设置。
@@ -3855,6 +3863,16 @@ watch(kitchenImmersive, (value) => {
   }
 })
 
+/** 手机抽屉展开时隐藏底部五个导航，并把 3D 页高度还给抽屉；关闭后自动恢复。 */
+watch(
+  [drawerOpen, width],
+  () => {
+    if (typeof document === 'undefined') return
+    document.body.classList.toggle('kitchen-drawer-open', drawerOpen.value && isMobile())
+  },
+  { immediate: true, flush: 'post' },
+)
+
 function syncKitchenViewportLock(profilePage: boolean) {
   if (typeof document === 'undefined') return
   const kitchenLocked = !profilePage
@@ -3890,6 +3908,7 @@ onUnmounted(() => {
     document.body.style.overflow = previousBodyOverflow
     document.documentElement.classList.remove('kitchen-viewport-lock')
     document.body.classList.remove('kitchen-viewport-lock')
+    document.body.classList.remove('kitchen-drawer-open')
     document.documentElement.classList.remove('health-viewport-lock')
     document.body.classList.remove('health-viewport-lock')
   }
@@ -4171,19 +4190,35 @@ onUnmounted(() => {
       :style="{ '--kitchen-hud-height': `${kitchenHudHeight}px` }"
     >
       <header ref="kitchenHudRef" class="kitchen-hud">
-        <div class="hud-main">
-          <div class="hud-left">
-            <button type="button" class="hud-family" @click="familyDialogOpen = true">
-              <span class="hud-logo">🍳</span>
-              <span class="hud-family-copy">
-                <strong>{{ family?.family.name || '我的家庭' }}</strong>
-                <small>{{ family?.member_count || 1 }} 位家人 · 点击管理家庭</small>
-              </span>
+        <template v-if="isMobile()">
+          <div class="hud-compact-row">
+            <button type="button" class="hud-compact-family" @click="familyDialogOpen = true">
+              <span class="hud-compact-avatar" aria-hidden="true">{{ familyInitial }}</span>
+              <strong>{{ familyDisplayName }}</strong>
+            </button>
+            <div class="hud-stats-capsule hud-stats-compact" aria-label="家庭库存概况">
+              <span class="hud-stat fresh"><i></i><b>{{ stats.total }}</b> 库存</span>
+              <span class="hud-stat expiring" :class="{ alert: stats.expiring > 0 }"><i></i><b>{{ stats.expiring }}</b> 临期</span>
+              <span class="hud-stat expired" :class="{ alert: stats.expired > 0, 'is-zero': !stats.expired }"><i></i><b>{{ stats.expired }}</b> 过期</span>
+            </div>
+            <WeatherWidget class="hud-compact-weather" @loading="weatherLoading = $event" />
+          </div>
+
+          <div class="hud-compact-actions" aria-label="快捷操作与提醒">
+            <button
+              type="button"
+              class="hud-compact-chip is-add"
+              title="添加食材"
+              aria-label="添加食材"
+              @click="openCreate"
+            >
+              <span aria-hidden="true">＋</span>
+              <span class="hud-chip-label">添加</span>
             </button>
             <button
               v-if="family"
               type="button"
-              class="hud-invite"
+              class="hud-compact-chip is-invite"
               title="复制家庭邀请码"
               @click="copyFamilyInviteCode"
             >
@@ -4191,25 +4226,35 @@ onUnmounted(() => {
               <b>{{ family.family.invite_code }}</b>
               <em>复制</em>
             </button>
-          </div>
-
-          <div class="hud-center">
-            <div class="hud-stats-capsule">
-              <span class="hud-stat fresh"><i></i><b>{{ stats.total }}</b> 库存</span>
-              <span class="hud-stat expiring" :class="{ alert: stats.expiring > 0 }"><i></i><b>{{ stats.expiring }}</b> 临期</span>
-              <span class="hud-stat expired" :class="{ alert: stats.expired > 0, 'is-zero': !stats.expired }"><i></i><b>{{ stats.expired }}</b> 过期</span>
-            </div>
-            <WeatherWidget class="hud-weather-widget" @loading="weatherLoading = $event" />
-          </div>
-
-          <div class="hud-right">
-            <button type="button" class="hud-action extra" title="拍照 / 小票录入" @click="smartImport?.open('receipt')">📷 <span>拍照 / 小票</span></button>
-            <button type="button" class="hud-action extra" title="语音录入" @click="smartImport?.open('voice')">🎙 <span>语音录入</span></button>
-            <button type="button" class="hud-action ai" title="打开 AI 厨师助手" @click="openDrawer('ai')">👨‍🍳 <span>问 AI 厨师</span></button>
-            <button type="button" class="hud-action primary" title="添加食材" @click="openCreate">＋ <span>添加食材</span></button>
-            <button type="button" class="hud-action icon extra" aria-label="刷新库存" title="刷新库存" :disabled="loading" @click="load">↻</button>
-            <el-dropdown class="hud-more-wrap" trigger="click" placement="bottom-end" popper-class="hud-more-popper">
-              <button type="button" class="hud-action icon hud-more-btn" aria-label="更多厨房操作" title="更多厨房操作">⋯</button>
+            <button
+              type="button"
+              class="hud-compact-chip is-health"
+              :title="`${profileSummary} · 点击查看健康画像`"
+              @click="goHealthProfile"
+            >
+              <span aria-hidden="true">💚</span>
+              <span v-if="hudProfileVisible.length" class="hud-compact-tags">
+                <span
+                  v-for="tag in hudProfileVisible"
+                  :key="tag.text"
+                  class="hud-compact-tag"
+                  :class="`is-${tag.tone}`"
+                >{{ tag.text }}</span>
+                <span v-if="hudProfileMoreCount" class="hud-compact-tag is-more">+{{ hudProfileMoreCount }}</span>
+              </span>
+              <span v-else>健康画像</span>
+            </button>
+            <button
+              v-if="stats.expiring || stats.expired"
+              type="button"
+              class="hud-compact-chip is-reminder"
+              :title="`${stats.expiring} 项临期、${stats.expired} 项过期，点击查看库存`"
+              @click="openDrawer('inventory')"
+            >
+              <span aria-hidden="true">⏰</span> 提醒 {{ stats.expiring + stats.expired }}
+            </button>
+            <el-dropdown class="hud-compact-more" trigger="click" placement="bottom-end" popper-class="hud-more-popper">
+              <button type="button" class="hud-compact-chip is-more" aria-label="更多厨房操作" title="更多厨房操作">⋯</button>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item @click="smartImport?.open('receipt')">📷 拍照 / 小票录入</el-dropdown-item>
@@ -4219,81 +4264,114 @@ onUnmounted(() => {
               </template>
             </el-dropdown>
           </div>
-        </div>
+        </template>
 
-        <div class="hud-mobile-strip" aria-label="家庭、邀请码与天气">
-          <button type="button" class="hud-mobile-family" @click="familyDialogOpen = true">
-            <span class="hud-mobile-family-avatar" aria-hidden="true">{{ familyInitial }}</span>
-            <strong>{{ familyDisplayName }}</strong>
-          </button>
-          <button
-            v-if="family"
-            type="button"
-            class="hud-mobile-invite"
-            title="复制家庭邀请码"
-            @click="copyFamilyInviteCode"
-          >
-            <span>邀请码</span>
-            <b>{{ family.family.invite_code }}</b>
-            <em>复制</em>
-          </button>
-          <WeatherWidget class="hud-mobile-weather" @loading="weatherLoading = $event" />
-        </div>
-
-        <div class="hud-sub">
-          <button type="button" class="hud-profile" :title="`${profileSummary} · 点击查看健康画像`" @click="goHealthProfile">
-            <span class="hud-profile-icon" aria-hidden="true">💚</span>
-            <span v-if="hudProfileVisible.length" class="hud-profile-tags">
-              <span
-                v-for="tag in hudProfileVisible"
-                :key="tag.text"
-                class="hud-profile-tag"
-                :class="`is-${tag.tone}`"
-              >{{ tag.text }}</span>
-              <span v-if="hudProfileMoreCount" class="hud-profile-tag is-more">+{{ hudProfileMoreCount }}</span>
-            </span>
-            <span v-else class="hud-profile-tag is-empty">未设置健康画像</span>
-          </button>
-
-          <div
-            v-if="reminder && (reminder.counts.expiring || reminder.counts.expired)"
-            class="hud-reminder-inline"
-          >
-            <div class="kitchen-reminder-strip">
-              <span class="reminder-label">⏰ 临期</span>
-              <button
-                v-for="item in kitchenReminderPills"
-                :key="item.id"
-                type="button"
-                class="reminder-pill"
-                :class="item.status"
-                :title="`${item.name} · ${item.status_text}`"
-                @click="selectKitchenItem(item)"
-              >
-                {{ item.name }} · {{ item.status_text }}
+        <template v-else>
+          <div class="hud-main">
+            <div class="hud-left">
+              <button type="button" class="hud-family" @click="familyDialogOpen = true">
+                <span class="hud-logo">🍳</span>
+                <span class="hud-family-copy">
+                  <strong>{{ family?.family.name || '我的家庭' }}</strong>
+                  <small>{{ family?.member_count || 1 }} 位家人 · 点击管理家庭</small>
+                </span>
               </button>
               <button
-                v-if="kitchenReminderMore"
+                v-if="family"
                 type="button"
-                class="reminder-more"
-                :title="`还有 ${kitchenReminderMore} 项临期或过期食材`"
-                @click="openDrawer('inventory')"
+                class="hud-invite"
+                title="复制家庭邀请码"
+                @click="copyFamilyInviteCode"
               >
-                +更多 {{ kitchenReminderMore }}
-              </button>
-              <button
-                type="button"
-                class="reminder-digest-btn"
-                :disabled="notifySending"
-                title="发送今日摘要（模拟邮件）"
-                @click="sendDigest"
-              >
-                <span class="digest-full">{{ notifySending ? '发送中…' : '发送今日摘要（模拟邮件）' }}</span>
-                <span class="digest-short">{{ notifySending ? '发送中…' : '发送摘要' }}</span>
+                <span>邀请码</span>
+                <b>{{ family.family.invite_code }}</b>
+                <em>复制</em>
               </button>
             </div>
+
+            <div class="hud-center">
+              <div class="hud-stats-capsule">
+                <span class="hud-stat fresh"><i></i><b>{{ stats.total }}</b> 库存</span>
+                <span class="hud-stat expiring" :class="{ alert: stats.expiring > 0 }"><i></i><b>{{ stats.expiring }}</b> 临期</span>
+                <span class="hud-stat expired" :class="{ alert: stats.expired > 0, 'is-zero': !stats.expired }"><i></i><b>{{ stats.expired }}</b> 过期</span>
+              </div>
+              <WeatherWidget class="hud-weather-widget" @loading="weatherLoading = $event" />
+            </div>
+
+            <div class="hud-right">
+              <button type="button" class="hud-action extra" title="拍照 / 小票录入" @click="smartImport?.open('receipt')">📷 <span>拍照 / 小票</span></button>
+              <button type="button" class="hud-action extra" title="语音录入" @click="smartImport?.open('voice')">🎙 <span>语音录入</span></button>
+              <button type="button" class="hud-action ai" title="打开 AI 厨师助手" @click="openDrawer('ai')">👨‍🍳 <span>问 AI 厨师</span></button>
+              <button type="button" class="hud-action primary" title="添加食材" @click="openCreate">＋ <span>添加食材</span></button>
+              <button type="button" class="hud-action icon extra" aria-label="刷新库存" title="刷新库存" :disabled="loading" @click="load">↻</button>
+              <el-dropdown class="hud-more-wrap" trigger="click" placement="bottom-end" popper-class="hud-more-popper">
+                <button type="button" class="hud-action icon hud-more-btn" aria-label="更多厨房操作" title="更多厨房操作">⋯</button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item @click="smartImport?.open('receipt')">📷 拍照 / 小票录入</el-dropdown-item>
+                    <el-dropdown-item @click="smartImport?.open('voice')">🎙 语音录入</el-dropdown-item>
+                    <el-dropdown-item :disabled="loading" @click="load">↻ 刷新库存</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
           </div>
-        </div>
+
+          <div class="hud-sub">
+            <button type="button" class="hud-profile" :title="`${profileSummary} · 点击查看健康画像`" @click="goHealthProfile">
+              <span class="hud-profile-icon" aria-hidden="true">💚</span>
+              <span v-if="hudProfileVisible.length" class="hud-profile-tags">
+                <span
+                  v-for="tag in hudProfileVisible"
+                  :key="tag.text"
+                  class="hud-profile-tag"
+                  :class="`is-${tag.tone}`"
+                >{{ tag.text }}</span>
+                <span v-if="hudProfileMoreCount" class="hud-profile-tag is-more">+{{ hudProfileMoreCount }}</span>
+              </span>
+              <span v-else class="hud-profile-tag is-empty">未设置健康画像</span>
+            </button>
+
+            <div
+              v-if="reminder && (reminder.counts.expiring || reminder.counts.expired)"
+              class="hud-reminder-inline"
+            >
+              <div class="kitchen-reminder-strip">
+                <span class="reminder-label">⏰ 临期</span>
+                <button
+                  v-for="item in kitchenReminderPills"
+                  :key="item.id"
+                  type="button"
+                  class="reminder-pill"
+                  :class="item.status"
+                  :title="`${item.name} · ${item.status_text}`"
+                  @click="selectKitchenItem(item)"
+                >
+                  {{ item.name }} · {{ item.status_text }}
+                </button>
+                <button
+                  v-if="kitchenReminderMore"
+                  type="button"
+                  class="reminder-more"
+                  :title="`还有 ${kitchenReminderMore} 项临期或过期食材`"
+                  @click="openDrawer('inventory')"
+                >
+                  +更多 {{ kitchenReminderMore }}
+                </button>
+                <button
+                  type="button"
+                  class="reminder-digest-btn"
+                  :disabled="notifySending"
+                  title="发送今日摘要（模拟邮件）"
+                  @click="sendDigest"
+                >
+                  <span class="digest-full">{{ notifySending ? '发送中…' : '发送今日摘要（模拟邮件）' }}</span>
+                  <span class="digest-short">{{ notifySending ? '发送中…' : '发送摘要' }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </template>
       </header>
 
       <div v-if="errorMessage" class="kitchen-error-toast">⚠ {{ errorMessage }}</div>
@@ -4328,6 +4406,7 @@ onUnmounted(() => {
             :book-page-title="recipeBookPageTitle"
             :book-page-subtitle="recipeBookPageSubtitle"
             :book-page-lines="recipeBookPageLines"
+            :compact-labels="isMobile()"
             :cook-meal-index="kitchenCookMealIndex"
             :cook-ingredients="kitchenCookIngredients"
             @update:selected-id="handleKitchenSceneSelectedId"
@@ -4341,25 +4420,58 @@ onUnmounted(() => {
 
           <div class="stage-badge">
             <i></i>
-            {{ kitchenModeLabel }}
-            <span>·</span>
-            {{ planMealCount ? `已规划 ${planMealCount} 餐` : '等待开火' }}
+            <template v-if="isMobile()">{{ kitchenSceneModeShort }}</template>
+            <template v-else>
+              {{ kitchenModeLabel }}
+              <span>·</span>
+              {{ planMealCount ? `已规划 ${planMealCount} 餐` : '等待开火' }}
+            </template>
           </div>
 
-          <div v-show="!kitchenImmersive" class="stage-tools">
-            <button type="button" :title="kitchenCabinetOpen ? '关闭柜门' : '打开柜门'" @click="kitchenCabinetOpen = !kitchenCabinetOpen">
+          <button
+            v-show="!kitchenImmersive && isMobile()"
+            type="button"
+            class="scene-tools-toggle"
+            :class="{ 'is-open': sceneToolsOpen }"
+            :aria-expanded="sceneToolsOpen"
+            aria-label="场景工具"
+            title="场景工具"
+            @click="sceneToolsOpen = !sceneToolsOpen"
+          >
+            ⚙
+          </button>
+
+          <div
+            v-show="!kitchenImmersive"
+            class="stage-tools"
+            :class="{ 'is-mobile-open': sceneToolsOpen }"
+            aria-label="场景工具"
+          >
+            <button
+              type="button"
+              :title="kitchenCabinetOpen ? '关闭柜门' : '打开柜门'"
+              @click="kitchenCabinetOpen = !kitchenCabinetOpen; sceneToolsOpen = false"
+            >
               <span class="tool-icon" aria-hidden="true">🚪</span>
               <span class="tool-text">{{ kitchenCabinetOpen ? '关闭柜门' : '打开柜门' }}</span>
             </button>
-            <button type="button" :title="kitchenTheme === 'clay' ? '切换科技舱风格' : '切换粘土风'" @click="toggleKitchenTheme">
+            <button
+              type="button"
+              :title="kitchenTheme === 'clay' ? '切换科技舱风格' : '切换粘土风'"
+              @click="toggleKitchenTheme(); sceneToolsOpen = false"
+            >
               <span class="tool-icon" aria-hidden="true">🎨</span>
               <span class="tool-text">{{ kitchenTheme === 'clay' ? '科技舱' : '粘土风' }}</span>
             </button>
-            <button type="button" title="重置厨房视角" @click="resetKitchenView">
+            <button type="button" title="重置厨房视角" @click="resetKitchenView(); sceneToolsOpen = false">
               <span class="tool-icon" aria-hidden="true">↺</span>
               <span class="tool-text">重置视角</span>
             </button>
-            <button type="button" :title="kitchenModeToggleLabel" @click="toggleKitchen3D">
+            <button
+              type="button"
+              :title="kitchenModeToggleLabel"
+              @click="toggleKitchen3D(); sceneToolsOpen = false"
+            >
               <span class="tool-icon tool-mode-icon" aria-hidden="true">
                 {{ kitchenForce2D || kitchenSceneError ? '3D' : '2D' }}
               </span>
@@ -4483,10 +4595,15 @@ onUnmounted(() => {
             </div>
             <div class="stage-footer-actions">
               <div class="stage-actions-secondary">
-                <button type="button" class="stage-book-btn" @click="openRecipeBook()">📖 3D菜谱</button>
+                <button type="button" class="stage-book-btn" @click="openRecipeBook()">
+                  {{ isMobile() ? '📖 智膳家庭菜谱' : '📖 3D菜谱' }}
+                </button>
                 <button type="button" class="stage-plan-btn" @click="openBookTab('plan')">📋 食谱规划</button>
-                <button type="button" :disabled="planning" @click="generatePlan()">
+                <button type="button" class="stage-generate-btn" :disabled="planning" @click="generatePlan()">
                   {{ planning ? '✨ 配餐中…' : '✨ 生成食谱' }}
+                </button>
+                <button v-if="isMobile()" type="button" class="stage-ai-btn" @click="openDrawer('ai')">
+                  👨‍🍳 AI 厨师
                 </button>
               </div>
               <div class="stage-actions-primary">
@@ -4541,6 +4658,14 @@ onUnmounted(() => {
 
       <aside class="kitchen-drawer" :class="{ 'is-open': drawerOpen }" aria-label="AI 厨房面板">
         <header class="kitchen-drawer-head">
+          <div v-if="isMobile()" class="drawer-mobile-bar">
+            <button type="button" class="drawer-mobile-family" @click="familyDialogOpen = true">
+              <span class="drawer-mobile-avatar" aria-hidden="true">{{ familyInitial }}</span>
+              <strong>{{ familyDisplayName }}</strong>
+            </button>
+            <WeatherWidget class="drawer-mobile-weather" @loading="weatherLoading = $event" />
+            <button type="button" class="drawer-mobile-close" title="关闭面板" aria-label="关闭面板" @click="drawerOpen = false">×</button>
+          </div>
           <div class="drawer-tab-list">
             <button
               v-for="tab in kitchenTabs"
@@ -4553,11 +4678,33 @@ onUnmounted(() => {
               <span>{{ tab.icon }}</span>
               <span>{{ tab.label }}</span>
             </button>
+            <template v-if="isMobile()">
+              <button type="button" class="drawer-tab is-book-tab" @click="openBookTab('today')">
+                <span aria-hidden="true">📖</span>
+                <span>家庭菜谱</span>
+              </button>
+              <button type="button" class="drawer-tab is-book-tab" @click="openBookTab('plan')">
+                <span aria-hidden="true">🍲</span>
+                <span>食谱规划</span>
+                <small>{{ planMealCount ? `${planMealCount}餐` : '未生成' }}</small>
+              </button>
+              <button type="button" class="drawer-tab is-book-tab" @click="openBookTab('favorites')">
+                <span aria-hidden="true">⭐</span>
+                <span>我的收藏</span>
+                <small>{{ favoriteCount }}道</small>
+              </button>
+            </template>
           </div>
-          <button type="button" class="drawer-collapse" title="收起面板" aria-label="收起面板" @click="drawerOpen = false">›</button>
+          <button
+            type="button"
+            class="drawer-collapse"
+            title="收起面板"
+            aria-label="收起面板"
+            @click="drawerOpen = false"
+          >{{ isMobile() ? '×' : '›' }}</button>
         </header>
 
-        <div class="drawer-book-links" aria-label="打开智膳家庭菜谱">
+        <div v-if="!isMobile()" class="drawer-book-links" aria-label="打开智膳家庭菜谱">
           <span class="drawer-book-links-label">📖 智膳家庭菜谱</span>
           <button type="button" @click="openBookTab('plan')">
             🍲 食谱规划
@@ -13284,4 +13431,836 @@ onUnmounted(() => {
   }
 }
 
+/* ============================================================
+   手机端厨房 v2：两行头部、可收纳场景工具、单行主操作、全高抽屉
+   放在最后，覆盖上面旧版手机规则；桌面端不进入这些选择器。
+   ============================================================ */
+@media (max-width: 768px) {
+  /* ---------- 两行紧凑头部 ---------- */
+  .kitchen-page {
+    padding-bottom: 0;
+  }
+
+  .kitchen-hud {
+    gap: 4px;
+    padding: 6px 10px 7px;
+  }
+
+  .hud-compact-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .hud-compact-family {
+    display: inline-flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    height: 32px;
+    padding: 3px 7px 3px 4px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    color: #f8f4e7;
+    text-align: left;
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .hud-compact-avatar {
+    display: grid;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    place-items: center;
+    border-radius: 50%;
+    color: #123a2e;
+    background: linear-gradient(145deg, #d8f7e6, #94dfbd);
+    font-size: 12px;
+    font-weight: 800;
+  }
+
+  .hud-compact-family strong {
+    min-width: 0;
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 750;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hud-stats-compact {
+    flex: 0 1 auto;
+    gap: 1px;
+    padding: 2px;
+  }
+
+  .hud-stats-compact .hud-stat {
+    gap: 3px;
+    padding: 3px;
+    font-size: 8.2px;
+    letter-spacing: -0.01em;
+  }
+
+  .hud-stats-compact .hud-stat b {
+    font-size: 10.5px;
+  }
+
+  .hud-stats-compact .hud-stat i {
+    width: 4px;
+    height: 4px;
+  }
+
+  .hud-compact-weather {
+    flex: 0 0 auto;
+  }
+
+  .hud-compact-weather :deep(.weather-trigger) {
+    height: 32px;
+    padding: 0 7px;
+    gap: 3px;
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #f8f4e7;
+    background: rgba(255, 255, 255, 0.07);
+    box-shadow: none;
+  }
+
+  .hud-compact-weather :deep(.weather-emoji) {
+    display: none;
+  }
+
+  .hud-compact-weather :deep(.weather-line) {
+    gap: 3px;
+  }
+
+  .hud-compact-weather :deep(.weather-line strong),
+  .hud-compact-weather :deep(.weather-line span),
+  .hud-compact-weather :deep(.weather-chevron) {
+    overflow: visible;
+    max-width: none;
+    color: #f8f4e7;
+    font-size: 10px;
+    text-overflow: clip;
+    white-space: nowrap;
+  }
+
+  .hud-compact-weather :deep(.weather-line strong) {
+    font-size: 10.5px;
+  }
+
+  .hud-compact-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 1px 10px 1px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .hud-compact-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hud-compact-chip {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 4px;
+    height: 27px;
+    padding: 3px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 999px;
+    color: rgba(250, 247, 236, 0.86);
+    font: inherit;
+    font-size: 9.5px;
+    line-height: 1;
+    white-space: nowrap;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .hud-compact-chip.is-add {
+    color: #173f31;
+    border-color: transparent;
+    font-weight: 800;
+    background: linear-gradient(145deg, #b9f2d6, #72d6b0);
+  }
+
+  /* 手机上“添加”只留图标，把整行控制在一屏内；完整含义交给 title/aria。 */
+  .hud-compact-chip.is-add .hud-chip-label,
+  .hud-compact-chip.is-invite em {
+    display: none;
+  }
+
+  .hud-compact-chip.is-add {
+    width: 27px;
+    justify-content: center;
+    padding: 0;
+    font-size: 14px;
+  }
+
+  .hud-compact-chip.is-invite {
+    color: #ffe9c2;
+    border-color: rgba(255, 209, 138, 0.25);
+    background: rgba(255, 209, 138, 0.08);
+  }
+
+  .hud-compact-chip.is-invite span,
+  .hud-compact-chip.is-invite em {
+    color: rgba(255, 233, 194, 0.55);
+    font-size: 8px;
+    font-style: normal;
+  }
+
+  .hud-compact-chip.is-invite b {
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+  }
+
+  .hud-compact-chip.is-health {
+    color: #c9f5e3;
+    border-color: rgba(143, 228, 194, 0.22);
+    background: rgba(95, 190, 154, 0.1);
+  }
+
+  .hud-compact-tags {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .hud-compact-tag {
+    padding: 2px 5px;
+    border-radius: 999px;
+    color: #d8faea;
+    font-size: 8px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .hud-compact-tag.is-warning {
+    color: #ffe2b3;
+    background: rgba(255, 190, 80, 0.16);
+  }
+
+  .hud-compact-tag.is-allergy {
+    color: #ffd7cf;
+    background: rgba(255, 141, 127, 0.16);
+  }
+
+  .hud-compact-tag.is-more {
+    color: rgba(255, 255, 255, 0.55);
+  }
+
+  /* 健康标签折叠为一个代表标签 + 计数，完整画像点开即可见。 */
+  .hud-compact-tag:not(.is-more):not(:first-of-type) {
+    display: none;
+  }
+
+  .hud-compact-chip.is-reminder {
+    color: #ffe0b0;
+    border-color: rgba(255, 209, 138, 0.25);
+    background: rgba(255, 190, 80, 0.1);
+  }
+
+  .hud-compact-chip.is-more {
+    width: 27px;
+    justify-content: center;
+    padding: 0;
+    font-size: 16px;
+    letter-spacing: 1px;
+  }
+
+  .hud-compact-more {
+    flex: 0 0 auto;
+  }
+
+  /* ---------- 3D 场景：角标只留模式，工具收进圆形按钮 ---------- */
+  .stage-badge {
+    top: calc(var(--kitchen-hud-height, 88px) + 6px);
+    bottom: auto;
+    left: 10px;
+    max-width: calc(100% - 20px);
+    padding: 4px 7px;
+    overflow: hidden;
+    font-size: 9px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stage-badge i {
+    width: 5px;
+    height: 5px;
+  }
+
+  .scene-tools-toggle {
+    position: absolute;
+    left: 10px;
+    bottom: calc(var(--stage-footer-gap, 10px) + var(--stage-footer-height, 0px) + 50px);
+    z-index: 18;
+    display: grid;
+    width: 40px;
+    height: 40px;
+    place-items: center;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 50%;
+    color: #fff9e9;
+    font-size: 17px;
+    line-height: 1;
+    background: rgba(8, 28, 33, 0.72);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+    backdrop-filter: blur(10px);
+  }
+
+  .scene-tools-toggle.is-open {
+    color: #163b2d;
+    border-color: transparent;
+    background: linear-gradient(145deg, #ffe6be, #f3c47f);
+  }
+
+  .stage-tools {
+    left: 10px;
+    right: auto;
+    bottom: calc(var(--stage-footer-gap, 10px) + var(--stage-footer-height, 0px) + 96px);
+    z-index: 18;
+    display: none;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 5px;
+    width: 148px;
+    max-width: calc(100% - 20px);
+    padding: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 14px;
+    background: rgba(7, 26, 31, 0.82);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+    backdrop-filter: blur(12px);
+    transform: none;
+  }
+
+  .stage-tools.is-mobile-open {
+    display: flex;
+  }
+
+  .stage-tools button,
+  .stage-tools button:hover {
+    display: inline-flex;
+    width: 100%;
+    min-width: 0;
+    height: 34px;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 5px;
+    padding: 0 8px;
+    border-radius: 9px;
+    font-size: 10.5px;
+    text-align: left;
+    transform: none;
+  }
+
+  .stage-tools .tool-icon {
+    flex: 0 0 auto;
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .stage-tools .tool-mode-icon {
+    font-size: 10px;
+  }
+
+  .stage-tools .tool-text {
+    display: inline;
+  }
+
+  .stage-tools button.immersive-btn {
+    display: none;
+  }
+
+  /* ---------- 底部面板：两餐横向卡 + 主操作 + 单一菜谱入口 ---------- */
+  .kitchen-stage-footer {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 5px;
+    padding: 7px 8px calc(7px + env(safe-area-inset-bottom));
+    border-radius: 14px;
+  }
+
+  .stage-meal-strip {
+    flex: 0 0 auto;
+    gap: 5px;
+    padding-bottom: 0;
+    scrollbar-width: none;
+  }
+
+  .stage-meal-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .stage-meal-card {
+    flex: 1 0 0;
+    min-width: 0;
+    min-height: 40px;
+    padding: 5px 8px;
+    border-radius: 10px;
+  }
+
+  .stage-meal-card small {
+    flex-wrap: nowrap;
+    gap: 3px;
+    overflow: hidden;
+    font-size: 8.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stage-meal-card strong {
+    min-height: 0;
+    overflow: hidden;
+    font-size: 10.5px;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stage-footer-info {
+    display: none;
+  }
+
+  .stage-footer-actions {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 5px;
+    overflow: visible;
+  }
+
+  .stage-actions-primary {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    order: 1;
+    gap: 5px;
+  }
+
+  .stage-actions-secondary {
+    display: flex;
+    order: 2;
+    gap: 5px;
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 0;
+    scrollbar-width: none;
+  }
+
+  .stage-actions-secondary::-webkit-scrollbar {
+    display: none;
+  }
+
+  .stage-actions-secondary .stage-plan-btn,
+  .stage-actions-secondary .stage-generate-btn {
+    display: none;
+  }
+
+  .stage-footer-actions button,
+  .stage-footer-actions button:hover {
+    min-height: 34px;
+    padding: 6px 8px;
+    font-size: 10.5px;
+    transform: none;
+  }
+
+  .stage-actions-primary button {
+    min-height: 38px;
+    font-size: 11.5px;
+  }
+
+  .stage-actions-secondary button {
+    flex: 0 0 auto;
+    min-height: 30px;
+    padding: 4px 9px;
+    font-size: 9.5px;
+  }
+
+  .stage-actions-secondary .stage-book-btn {
+    color: #4a3522;
+    border-color: rgba(255, 226, 183, 0.72);
+    background: linear-gradient(145deg, #ffe6be, #f3c47f);
+  }
+
+  .stage-actions-secondary .stage-ai-btn {
+    color: #e4fff5;
+    border-color: rgba(180, 240, 214, 0.28);
+    background: rgba(24, 74, 60, 0.9);
+  }
+
+  /* 抽屉打开时只留抽屉，3D 方案面板/悬浮入口不再抢高度。 */
+  .kitchen-page.drawer-open .kitchen-stage-footer {
+    display: none;
+  }
+
+  .kitchen-page.drawer-open .drawer-fab {
+    display: none;
+  }
+
+  .drawer-fab {
+    display: none;
+  }
+
+  /* ---------- 全高抽屉：顶部家庭/天气/关闭 + 一层 6 页签 ---------- */
+  .kitchen-page.drawer-open .kitchen-hud {
+    display: none;
+  }
+
+  .kitchen-drawer {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    background:
+      radial-gradient(circle at 92% 4%, rgba(191, 235, 213, 0.5), transparent 38%),
+      linear-gradient(165deg, rgba(255, 252, 243, 0.99), rgba(241, 252, 246, 0.98) 55%, rgba(230, 248, 239, 0.99));
+    box-shadow: none;
+  }
+
+  .kitchen-drawer-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 6px;
+    padding: calc(5px + env(safe-area-inset-top)) 8px 4px;
+  }
+
+  .drawer-mobile-bar {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 1px 1px 4px;
+    border-bottom: 1px solid rgba(126, 162, 141, 0.13);
+  }
+
+  .drawer-mobile-family {
+    display: inline-flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    color: #315344;
+    text-align: left;
+    background: transparent;
+  }
+
+  .drawer-mobile-avatar {
+    display: grid;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    place-items: center;
+    border-radius: 50%;
+    color: #123a2e;
+    background: linear-gradient(145deg, #d8f7e6, #94dfbd);
+    font-size: 11px;
+    font-weight: 800;
+  }
+
+  .drawer-mobile-family strong {
+    min-width: 0;
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .drawer-mobile-weather {
+    flex: 0 0 auto;
+  }
+
+  .drawer-mobile-weather :deep(.weather-trigger) {
+    height: 28px;
+    padding: 0 6px;
+    gap: 3px;
+    color: #355849;
+    border-color: rgba(120, 160, 139, 0.22);
+    background: rgba(255, 255, 255, 0.7);
+    box-shadow: none;
+  }
+
+  .drawer-mobile-weather :deep(.weather-emoji) {
+    display: none;
+  }
+
+  .drawer-mobile-weather :deep(.weather-line) {
+    gap: 3px;
+  }
+
+  .drawer-mobile-weather :deep(.weather-line strong),
+  .drawer-mobile-weather :deep(.weather-line span),
+  .drawer-mobile-weather :deep(.weather-chevron) {
+    max-width: none;
+    overflow: visible;
+    color: #355849;
+    font-size: 9.5px;
+    text-overflow: clip;
+    white-space: nowrap;
+  }
+
+  .drawer-mobile-close {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+    place-items: center;
+    padding: 0;
+    border: 1px solid rgba(124, 164, 141, 0.2);
+    border-radius: 50%;
+    color: #547061;
+    font-size: 17px;
+    line-height: 1;
+    background: rgba(255, 253, 246, 0.9);
+  }
+
+  .drawer-tab-list {
+    grid-column: 1;
+    gap: 3px;
+    padding: 1px 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+
+  .drawer-tab {
+    gap: 3px;
+    padding: 5px 7px;
+    font-size: 9.8px;
+  }
+
+  .drawer-tab > span:first-child {
+    display: none;
+  }
+
+  .drawer-tab small {
+    color: #98a99d;
+    font-size: 7.5px;
+    line-height: 1;
+  }
+
+  /* 顶部已有 ×，页签行不再重复一个收起按钮，把宽度让给 6 个页签。 */
+  .drawer-collapse {
+    display: none;
+  }
+
+  .drawer-book-links {
+    display: none;
+  }
+
+  .kitchen-drawer-body {
+    padding: 8px 9px calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .kitchen-drawer-body.is-ai,
+  .kitchen-drawer-body.is-shopping {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .drawer-pane.pane-ai {
+    height: 100%;
+    min-height: 0;
+  }
+
+  /* ---------- AI 抽屉内部：压缩头/知识来源，放大消息区，输入单行 ---------- */
+  .pane-ai :deep(.embedded-head) {
+    gap: 6px;
+    padding: 5px 10px;
+  }
+
+  .pane-ai :deep(.embedded-title) {
+    gap: 6px;
+  }
+
+  .pane-ai :deep(.embedded-avatar) {
+    width: 28px;
+    height: 28px;
+    font-size: 16px;
+  }
+
+  .pane-ai :deep(.embedded-title strong) {
+    font-size: 12px;
+  }
+
+  .pane-ai :deep(.embedded-actions) {
+    gap: 4px;
+  }
+
+  .pane-ai :deep(.embedded-actions button) {
+    padding: 5px 7px;
+    font-size: 9.5px;
+  }
+
+  .pane-ai :deep(.knowledge-source) {
+    max-height: 26px;
+    margin: 5px 10px 0;
+    padding: 4px 8px;
+    overflow: hidden;
+    font-size: 9px;
+    line-height: 1.4;
+    cursor: pointer;
+  }
+
+  .pane-ai :deep(.knowledge-source.is-expanded) {
+    max-height: none;
+    white-space: normal;
+  }
+
+  .pane-ai :deep(.knowledge-source-text) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pane-ai :deep(.knowledge-source-more) {
+    flex: 0 0 auto;
+    color: #7a9a89;
+    font-size: 8.5px;
+  }
+
+  .pane-ai :deep(.is-embedded .assistant-body),
+  .pane-ai :deep(.is-embedded .chat.card) {
+    min-height: 0;
+    height: 100%;
+  }
+
+  .pane-ai :deep(.is-embedded .chat-list) {
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 8px 10px;
+    gap: 10px;
+    overflow-y: auto;
+  }
+
+  .pane-ai :deep(.is-embedded .quick-prompts) {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 5px;
+    padding: 5px 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-top: 1px solid rgba(126, 162, 141, 0.12);
+    scrollbar-width: none;
+  }
+
+  .pane-ai :deep(.is-embedded .quick-prompts::-webkit-scrollbar) {
+    display: none;
+  }
+
+  .pane-ai :deep(.is-embedded .quick-chip) {
+    flex: 0 0 auto;
+    max-width: 160px;
+    padding: 4px 7px;
+    overflow: hidden;
+    font-size: 9.5px;
+    text-overflow: ellipsis;
+  }
+
+  .pane-ai :deep(.is-embedded .composer) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 36px 56px;
+    align-items: end;
+    gap: 5px;
+    flex: 0 0 auto;
+    padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .pane-ai :deep(.is-embedded .composer .el-textarea) {
+    min-width: 0;
+  }
+
+  .pane-ai :deep(.is-embedded .composer .el-textarea__inner) {
+    min-height: 38px !important;
+    padding: 8px 10px 13px;
+    border-radius: 11px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .pane-ai :deep(.is-embedded .composer .voice-button) {
+    width: 36px;
+    height: 36px;
+    flex: 0 0 36px;
+  }
+
+  .pane-ai :deep(.is-embedded .composer .send-btn) {
+    width: 56px;
+    min-width: 0;
+    height: 38px;
+    margin: 0;
+    padding: 0 6px;
+    border-radius: 10px !important;
+    font-size: 10.5px;
+    justify-self: end;
+  }
+
+  .pane-ai :deep(.is-embedded .composer .el-input__count) {
+    right: 6px;
+    bottom: 2px;
+    color: #91a398;
+    font-size: 7.5px;
+    line-height: 1;
+  }
+
+  .pane-ai :deep(.is-embedded .composer-tip) {
+    display: none;
+  }
+
+  .pane-ai :deep(.chat-error) {
+    flex-wrap: wrap;
+    margin: 0 10px 5px;
+    padding: 6px 8px;
+    font-size: 10px;
+  }
+}
+
+/* 360/375 窄屏再让一点空间：家庭名完整、六个页签一行不截断。 */
+@media (max-width: 380px) {
+  .hud-compact-row {
+    gap: 5px;
+  }
+
+  .hud-compact-actions {
+    gap: 4px;
+  }
+
+  .hud-compact-family {
+    padding-right: 5px;
+  }
+
+  .hud-compact-family strong {
+    font-size: 11.5px;
+  }
+
+  .hud-stats-compact .hud-stat {
+    padding: 3px 2px;
+    font-size: 7.8px;
+  }
+
+  .drawer-tab {
+    gap: 2px;
+    padding: 5px 4px;
+    font-size: 9.2px;
+  }
+
+  .drawer-tab small {
+    display: none;
+  }
+}
 </style>

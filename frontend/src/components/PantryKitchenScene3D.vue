@@ -92,6 +92,7 @@ const props = withDefaults(
     bookPageTitle?: string
     bookPageSubtitle?: string
     bookPageLines?: string[]
+    compactLabels?: boolean
     cookMealIndex?: number
     cookIngredients?: string[]
   }>(),
@@ -116,6 +117,7 @@ const props = withDefaults(
     bookPageTitle: '智膳家庭菜谱',
     bookPageSubtitle: '',
     bookPageLines: () => [],
+    compactLabels: false,
     cookMealIndex: 0,
     cookIngredients: () => [],
   },
@@ -167,7 +169,9 @@ function toneOf(item: PantryItem): KitchenTone {
  * 默认只露出最紧急的 4 个「名称+数量」标签；
  * 打开柜门、选中食材或鼠标悬停冰箱时再展开全部明细（最多 9 个柜格）。
  */
-const previewItemIds = computed(() => new Set(sortedItems.value.slice(0, 4).map((item) => item.id)))
+const previewItemIds = computed(() =>
+  new Set(sortedItems.value.slice(0, props.compactLabels ? 2 : 4).map((item) => item.id)),
+)
 const showItemLabels = computed(
   () =>
     Boolean(props.cabinetOpen) ||

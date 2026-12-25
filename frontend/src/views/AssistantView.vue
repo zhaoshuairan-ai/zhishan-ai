@@ -107,6 +107,7 @@ const speechOutputSupported = ref(false)
 const listening = ref(false)
 const speakingId = ref<number | null>(null)
 const speechErrorShown = ref(false)
+const knowledgeSourceOpen = ref(false)
 let recognition: any = null
 let voiceBase = ''
 let voiceStartTimer: ReturnType<typeof setTimeout> | null = null
@@ -1544,9 +1545,23 @@ onUnmounted(() => {
       </aside>
 
       <section class="chat card">
-        <div class="knowledge-source">
+        <div
+          class="knowledge-source"
+          :class="{ 'is-expanded': knowledgeSourceOpen }"
+          :role="embedded ? 'button' : undefined"
+          :tabindex="embedded ? 0 : undefined"
+          :aria-expanded="embedded ? knowledgeSourceOpen : undefined"
+          :title="embedded ? '点击展开知识底座说明' : undefined"
+          @click="embedded && (knowledgeSourceOpen = !knowledgeSourceOpen)"
+          @keydown.enter.prevent="embedded && (knowledgeSourceOpen = !knowledgeSourceOpen)"
+        >
           <span class="knowledge-source-icon" aria-hidden="true">🔐</span>
-          <span>{{ embedded ? '知识底座：GB 2760 · 中国食物成分表' : '知识来源：中国食物成分表、GB 2760 国家标准' }}</span>
+          <span class="knowledge-source-text">
+            {{ embedded ? '已连接库存 · GB 2760 · 成分表' : '知识来源：中国食物成分表、GB 2760 国家标准' }}
+          </span>
+          <span v-if="embedded" class="knowledge-source-more">
+            {{ knowledgeSourceOpen ? '收起' : '说明' }}
+          </span>
         </div>
 
         <div ref="listRef" class="chat-list">
@@ -2063,12 +2078,12 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div class="composer" :class="{ 'composer-large': !hasMessages }">
+        <div class="composer" :class="{ 'composer-large': !hasMessages && !embedded }">
           <el-input
             ref="inputRef"
             v-model="question"
             type="textarea"
-            :autosize="hasMessages ? { minRows: 1, maxRows: 4 } : { minRows: 2, maxRows: 5 }"
+            :autosize="embedded ? { minRows: 1, maxRows: 4 } : hasMessages ? { minRows: 1, maxRows: 4 } : { minRows: 2, maxRows: 5 }"
             resize="none"
             maxlength="200"
             show-word-limit
