@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import type {
@@ -13,8 +13,12 @@ import type {
 } from '@/api/types'
 import {
   buildSupplyIngredients,
+  canonicalSupplyUnit,
   findSupplyIngredient,
-  groupSupplyIngredients,
+  matchSupplyIngredient,
+  SUPPLY_CATEGORY_META,
+  SUPPLY_UNIT_OPTIONS,
+  type SupplyIngredientCategory,
 } from '@/data/supplyIngredients'
 import {
   copyText,
@@ -72,7 +76,19 @@ const traceStandards = computed(() =>
   traceRecord.value ? supplyStandardLabels(traceRecord.value.category) : [],
 )
 
-const UNIT_OPTIONS = ['kg', '箱', '袋', '桶', '份', '盒', '瓶', '个', '把', '斤']
+const ingredientQuery = ref('')
+const ingredientOpen = ref(false)
+const ingredientBox = ref<HTMLElement | null>(null)
+const customOpen = ref(false)
+const customSubmitting = ref(false)
+const customIngredient = ref(false)
+const customForm = reactive({
+  name: '',
+  category: 'vegetable' as SupplyIngredientCategory,
+  unit: 'kg',
+  quantity: 1,
+  note: '',
+})
 
 function pad(value: number): string {
   return String(value).padStart(2, '0')
@@ -124,15 +140,32 @@ const storeRequests = computed(() =>
   (props.dashboard?.requests || []).filter((item) => item.store_id === currentStoreId.value),
 )
 const ingredientOptions = computed(() => buildSupplyIngredients(props.dashboard?.inventory || []))
-const ingredientGroups = computed(() => groupSupplyIngredients(ingredientOptions.value))
+const ingredientMatches = computed(() =>
+  ingredientOptions.value
+    .filter((item) => matchSupplyIngredient(item, ingredientQuery.value))
+    .slice(0, 60),
+)
 const selectedIngredient = computed(() =>
   findSupplyIngredient(ingredientOptions.value, form.ingredient_name),
 )
-const storeStock = computed(() =>
-  (props.dashboard?.inventory || []).find(
-    (row) => row.store_id === currentStoreId.value && row.ingredient_name === form.ingredient_name,
-  ),
-)
+const stockOption = computed(() => {
+  if (!form.ingredient_name) return null
+  return (
+    selectedIngredient.value ||
+    ingredientOptions.value.find((item) => item.name === form.ingredient_name) ||
+    null
+  )
+})
+const storeStock = computed(() => {
+  if (!stockOption.value) return null
+  return (
+    (props.dashboard?.inventory || []).find(
+      (row) =>
+        row.store_id === currentStoreId.value &&
+        findSupplyIngredient([stockOption.value!], row.ingredient_name)?.name === stockOption.value!.name,
+    ) || null
+  )
+})
 const referenceSupplier = computed(
   () =>
     storeStock.value?.supplier_name ||
@@ -259,6 +292,8 @@ function applyPantryPrefill() {
   form.ingredient_name = option.name
   form.category = option.category
   form.unit = option.unit
+  ingredientQuery.value = option.name
+  customIngredient.value = false
 }
 
 watch(
@@ -267,12 +302,53 @@ watch(
   { immediate: true },
 )
 
-function handleIngredientChange(name: string) {
-  const option = findSupplyIngredient(ingredientOptions.value, name)
-  if (!option) return
+function selectIngredient(option: (typeof ingredientOptions.value)[number]) {
+  form.ingredient_name = option.name
   form.category = option.category
   form.unit = option.unit
+  ingredientQuery.value = option.name
+  ingredientOpen.value = false
+  customIngredient.value = false
 }
+
+function onIngredientInput(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  ingredientQuery.value = value
+  ingredientOpen.value = true
+  if (form.ingredient_name && value !== form.ingredient_name) {
+    form.ingredient_name = ''
+    customIngredient.value = false
+  }
+}
+
+function clearIngredient() {
+  form.ingredient_name = ''
+  ingredientQuery.value = ''
+  customIngredient.value = false
+  ingredientOpen.value = true
+}
+
+function openCustomDialog() {
+  customForm.name = ingredientQuery.value.trim() || form.ingredient_name
+  customForm.category = (form.category as SupplyIngredientCategory) || 'vegetable'
+  customForm.unit = form.unit || canonicalSupplyUnit(customForm.name, customForm.category)
+  customForm.quantity = Number(form.quantity) || 1
+  customForm.note = ''
+  customOpen.value = true
+  ingredientOpen.value = false
+}
+
+function onCustomCategoryChange() {
+  customForm.unit = canonicalSupplyUnit(customForm.name, customForm.category, customForm.unit)
+}
+
+function handleDocumentClick(event: MouseEvent) {
+  if (!ingredientBox.value) return
+  if (!ingredientBox.value.contains(event.target as Node)) ingredientOpen.value = false
+}
+
+onMounted(() => document.addEventListener('click', handleDocumentClick))
+onUnmounted(() => document.removeEventListener('click', handleDocumentClick))
 
 function formatDateTime(value?: string | null): string {
   if (!value) return '—'
@@ -311,6 +387,9 @@ function copyTracking(item: SupplyRequest): void {
 
 function resetForm() {
   editingId.value = null
+  customIngredient.value = false
+  ingredientQuery.value = ''
+  ingredientOpen.value = false
   Object.assign(form, blankForm(), { store_id: currentStoreId.value })
 }
 
@@ -321,12 +400,15 @@ function cancelEdit() {
 function startEdit(item: SupplyRequest) {
   editingId.value = item.id
   if (item.store_id !== currentStoreId.value) currentStoreId.value = item.store_id
+  const option = findSupplyIngredient(ingredientOptions.value, item.ingredient_name)
+  customIngredient.value = item.ingredient_source === 'custom'
+  ingredientQuery.value = item.ingredient_name
   Object.assign(form, {
     store_id: item.store_id,
     ingredient_name: item.ingredient_name,
     category: item.category,
     quantity: item.quantity,
-    unit: item.unit,
+    unit: option?.unit || item.unit,
     expected_at: toInputValue(item.expected_at),
     urgency: item.urgency,
     note: item.note || '',
@@ -368,6 +450,20 @@ async function submitForm() {
     ElMessage.warning('期望到货时间必须晚于当前时间')
     return
   }
+  if (!customIngredient.value && !selectedIngredient.value) {
+    ElMessage.warning('请从标准食材库中选择食材，未找到时可申请新增')
+    ingredientOpen.value = true
+    return
+  }
+  if (selectedIngredient.value) {
+    if (form.ingredient_name !== selectedIngredient.value.name) {
+      form.ingredient_name = selectedIngredient.value.name
+    }
+    // 目录单位是唯一采购口径，避免列表显示“份”、右侧仍提交 kg。
+    if (form.unit !== selectedIngredient.value.unit) {
+      form.unit = selectedIngredient.value.unit
+    }
+  }
 
   submitting.value = true
   try {
@@ -380,6 +476,7 @@ async function submitForm() {
       expected_at: normalizeExpectedAt(),
       urgency: form.urgency as SupplyUrgency,
       note: form.note.trim(),
+      custom_ingredient: customIngredient.value || undefined,
     }
     if (editingId.value) {
       await supplyApi.updateRequest(editingId.value, payload, scope.value)
@@ -400,6 +497,58 @@ async function submitForm() {
     ElMessage.error(error instanceof Error ? error.message : '提交要货失败，请稍后重试')
   } finally {
     submitting.value = false
+  }
+}
+
+async function submitCustomIngredient() {
+  if (!canCreate.value) {
+    ElMessage.warning('本店尚未绑定供货商，请先完成企业协同绑定')
+    return
+  }
+  if (!currentStoreId.value) {
+    ElMessage.warning('请先选择要货门店')
+    return
+  }
+  const name = customForm.name.trim()
+  if (!name) {
+    ElMessage.warning('请填写食材名称')
+    return
+  }
+  if (name.length > 30) {
+    ElMessage.warning('食材名称不能超过 30 个字符')
+    return
+  }
+  if (!customForm.quantity || customForm.quantity <= 0) {
+    ElMessage.warning('请填写正确的要货数量')
+    return
+  }
+  if (!form.expected_at || new Date(form.expected_at).getTime() <= Date.now()) {
+    ElMessage.warning('请先在要货表单选择未来的期望到货时间')
+    return
+  }
+  customSubmitting.value = true
+  try {
+    const payload: SupplyCreateRequestPayload = {
+      store_id: currentStoreId.value,
+      ingredient_name: name,
+      category: customForm.category,
+      quantity: Number(customForm.quantity),
+      unit: customForm.unit,
+      expected_at: normalizeExpectedAt(),
+      urgency: form.urgency as SupplyUrgency,
+      note: customForm.note.trim(),
+      custom_ingredient: true,
+    }
+    await supplyApi.createRequest(payload, scope.value)
+    ElMessage.success('自定义食材已提交，标记「待总部审核」，同时进入本店要货单')
+    customOpen.value = false
+    customForm.name = ''
+    customForm.note = ''
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '自定义食材提交失败')
+  } finally {
+    customSubmitting.value = false
   }
 }
 
@@ -575,37 +724,89 @@ function openTrace(item: SupplyRequest) {
 
         <el-form label-position="top" class="store-form" @submit.prevent="submitForm">
           <div class="store-form-grid">
-            <el-form-item label="食材" class="field-ingredient">
-              <el-select
-                v-model="form.ingredient_name"
-                filterable
-                placeholder="搜索常见食材，如西红柿、鲜鸡蛋"
-                class="full-width"
-                @change="handleIngredientChange"
-              >
-                <el-option-group
-                  v-for="group in ingredientGroups"
-                  :key="group.label"
-                  :label="group.label"
-                >
-                  <el-option
-                    v-for="item in group.options"
-                    :key="`${item.category}-${item.name}`"
-                    :label="item.name"
-                    :value="item.name"
-                  >
-                    <span>{{ item.name }}</span>
-                    <span class="option-unit">{{ item.unit }}</span>
-                  </el-option>
-                </el-option-group>
-              </el-select>
+            <el-form-item label="食材（标准食材库）" class="field-ingredient">
+              <div ref="ingredientBox" class="ingredient-combobox" :class="{ open: ingredientOpen }">
+                <div class="ingredient-input" @click="ingredientOpen = true">
+                  <el-icon class="input-search"><Search /></el-icon>
+                  <input
+                    :value="ingredientQuery"
+                    type="text"
+                    autocomplete="off"
+                    placeholder="搜索名称/别名/分类，如西红柿、番茄、鲜鸡蛋"
+                    aria-label="搜索标准食材"
+                    @input="onIngredientInput"
+                    @focus="ingredientOpen = true"
+                    @keydown.esc="ingredientOpen = false"
+                  />
+                  <button
+                    v-if="ingredientQuery"
+                    type="button"
+                    class="input-clear"
+                    aria-label="清空食材搜索"
+                    @click.stop="clearIngredient"
+                  >×</button>
+                  <el-icon class="input-arrow" :class="{ rotated: ingredientOpen }"><ArrowDown /></el-icon>
+                </div>
+
+                <div v-if="ingredientOpen" class="ingredient-dropdown">
+                  <header>
+                    <span>标准食材库 <em>{{ ingredientMatches.length }} 项匹配</em></span>
+                    <button type="button" @mousedown.prevent @click="openCustomDialog">
+                      + 申请新增食材
+                    </button>
+                  </header>
+                  <div class="ingredient-list">
+                    <button
+                      v-for="item in ingredientMatches"
+                      :key="`${item.category}-${item.name}`"
+                      type="button"
+                      class="ingredient-option"
+                      :class="{ selected: form.ingredient_name === item.name }"
+                      @mousedown.prevent
+                      @click="selectIngredient(item)"
+                    >
+                      <span class="option-main">
+                        <b>{{ item.name }}</b>
+                        <em v-if="item.aliases.length" class="alias-line">
+                          别名：{{ item.aliases.slice(0, 3).join(' / ') }}
+                        </em>
+                      </span>
+                      <span class="option-meta">
+                        <i>{{ item.categoryLabel }}</i>
+                        <i class="option-unit">{{ item.unit }}</i>
+                        <i
+                          v-if="item.stock_quantity !== undefined && (!item.stock_unit || item.stock_unit === item.unit)"
+                          class="option-stock"
+                        >
+                          库存 {{ formatQty(item.stock_quantity, item.unit) }}
+                        </i>
+                        <i v-if="item.supplier_name" class="option-supplier">{{ item.supplier_name }}</i>
+                      </span>
+                    </button>
+                    <div v-if="!ingredientMatches.length" class="ingredient-empty">
+                      <el-icon><Search /></el-icon>
+                      <b>未找到标准食材</b>
+                      <p>可申请新增/自定义录入，提交后标记「待总部审核」并进入本店要货单。</p>
+                      <button type="button" @click="openCustomDialog">申请新增食材</button>
+                    </div>
+                  </div>
+                  <footer>支持名称、别名、分类、单位搜索 · 选中后自动带出规范采购单位</footer>
+                </div>
+              </div>
               <span class="field-hint ingredient-hint">
-                {{ selectedIngredient ? `${selectedIngredient.categoryLabel} · 常见菜品食材` : '复用常见配料与菜品食材分类' }}
+                <template v-if="selectedIngredient">
+                  已命中标准食材 · {{ selectedIngredient.categoryLabel }} · 规范单位 {{ selectedIngredient.unit }}
+                </template>
+                <template v-else-if="form.ingredient_name">自定义录入 · 待总部审核</template>
+                <template v-else>未命中标准库时可申请新增，不允许自由文本绕过 SKU 口径</template>
               </span>
               <div v-if="form.ingredient_name" class="stock-reference">
                 <span>
                   <i>可供库存</i>
-                  <b>{{ storeStock ? formatQty(storeStock.available_quantity, storeStock.unit) : '0' }}</b>
+                  <b>
+                    {{ storeStock ? formatQty(storeStock.available_quantity, storeStock.unit) : '暂无记录' }}
+                    <template v-if="storeStock && storeStock.unit !== form.unit"> · 库存口径</template>
+                  </b>
                 </span>
                 <span>
                   <i>参考供货商</i>
@@ -629,10 +830,14 @@ function openTrace(item: SupplyRequest) {
               />
             </el-form-item>
 
-            <el-form-item label="单位" class="field-unit">
-              <el-select v-model="form.unit" filterable allow-create default-first-option>
-                <el-option v-for="unit in UNIT_OPTIONS" :key="unit" :label="unit" :value="unit" />
-              </el-select>
+            <el-form-item label="规范单位" class="field-unit">
+              <div class="unit-locked">
+                <b>{{ form.unit }}</b>
+                <span><el-icon><Lock /></el-icon> 已锁定</span>
+              </div>
+              <span class="field-hint unit-hint">
+                {{ customIngredient ? '自定义食材单位以审核录入为准' : '单位随标准食材自动带出，不再与列表口径冲突' }}
+              </span>
             </el-form-item>
 
             <el-form-item label="期望到货时间" class="field-expected">
@@ -665,6 +870,15 @@ function openTrace(item: SupplyRequest) {
                 placeholder="如：晚市高峰前到店，优先安排冷链车"
               />
             </el-form-item>
+          </div>
+
+          <div v-if="form.ingredient_name" class="order-preview" aria-label="要货摘要">
+            <span class="preview-label"><el-icon><Document /></el-icon> 本次要货摘要</span>
+            <span><i>食材</i><b>{{ form.ingredient_name }}</b><em v-if="customIngredient">自定义 · 待审核</em></span>
+            <span><i>数量</i><b>{{ formatQty(Number(form.quantity), form.unit) }}</b></span>
+            <span><i>到货</i><b>{{ formatDateTime(form.expected_at) }}</b></span>
+            <span><i>紧急</i><b>{{ form.urgency === 'urgent' ? '加急' : '普通' }}</b></span>
+            <span><i>门店</i><b>{{ currentStore?.name || '本店' }}</b></span>
           </div>
 
           <footer class="form-footer">
@@ -753,6 +967,11 @@ function openTrace(item: SupplyRequest) {
                 <div class="ingredient-name">
                   <b>{{ item.ingredient_name }}</b>
                   <span v-if="item.substitute_name" class="substitute-dot">替代</span>
+                  <span
+                    v-if="item.ingredient_source === 'custom'"
+                    class="custom-sku-dot"
+                    :class="`review-${item.ingredient_review_status || 'pending'}`"
+                  >自定义 · {{ item.ingredient_review_status_label || '待总部审核' }}</span>
                 </div>
                 <small>{{ item.category_label }}<template v-if="item.note"> · {{ item.note }}</template></small>
               </div>
@@ -873,6 +1092,60 @@ function openTrace(item: SupplyRequest) {
       :status-label="traceRecord?.status_label || ''"
       :standards="traceStandards"
     />
+
+    <el-dialog
+      v-model="customOpen"
+      title="申请新增 / 自定义食材"
+      width="min(94vw, 560px)"
+      append-to-body
+      class="custom-ingredient-dialog"
+    >
+      <div class="custom-dialog-note">
+        <el-icon><Warning /></el-icon>
+        <p>
+          标准食材库未命中时可走此入口。提交后会标记「自定义 · 待总部审核」，同步进入本店要货单；
+          审核只处理食材口径，不改变接单/配货/签收状态机与库存锁定。
+        </p>
+      </div>
+      <div class="custom-dialog-grid">
+        <label>
+          <span>食材名称 <em>*</em></span>
+          <el-input v-model="customForm.name" maxlength="30" placeholder="如：本地鲜紫苏" />
+        </label>
+        <label>
+          <span>分类 <em>*</em></span>
+          <el-select v-model="customForm.category" class="full-width" @change="onCustomCategoryChange">
+            <el-option v-for="item in SUPPLY_CATEGORY_META" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </label>
+        <label>
+          <span>采购单位 <em>*</em></span>
+          <el-select v-model="customForm.unit" class="full-width">
+            <el-option v-for="unit in SUPPLY_UNIT_OPTIONS" :key="unit" :label="unit" :value="unit" />
+          </el-select>
+        </label>
+        <label>
+          <span>数量 <em>*</em></span>
+          <el-input-number v-model="customForm.quantity" :min="0.5" :step="0.5" :precision="1" controls-position="right" class="full-width" />
+        </label>
+        <label class="wide">
+          <span>备注</span>
+          <el-input v-model="customForm.note" type="textarea" :rows="2" maxlength="300" placeholder="如：本地农户直供，仅在周末供应" />
+        </label>
+      </div>
+      <p class="custom-dialog-inherit">
+        将沿用当前要货单的期望到货时间 <b>{{ formatDateTime(form.expected_at) }}</b> 与紧急程度
+        <b>{{ form.urgency === 'urgent' ? '加急' : '普通' }}</b>；如不合适请先关闭并在表单调整。
+      </p>
+      <template #footer>
+        <div class="custom-dialog-footer">
+          <el-button @click="customOpen = false">取消</el-button>
+          <el-button type="primary" :loading="customSubmitting" @click="submitCustomIngredient">
+            提交待审核要货
+          </el-button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1218,12 +1491,161 @@ function openTrace(item: SupplyRequest) {
   min-height: 15px;
 }
 
-.option-unit {
-  float: right;
-  margin-left: 16px;
-  color: #9daaa4;
-  font-size: 11px;
+.ingredient-combobox {
+  position: relative;
+  width: 100%;
+  z-index: 12;
 }
+
+.ingredient-input {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #d7e2dc;
+  border-radius: 8px;
+  background: #fff;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ingredient-input:focus-within,
+.ingredient-combobox.open .ingredient-input {
+  border-color: #0f7b6c;
+  box-shadow: 0 0 0 3px rgba(15, 123, 108, 0.09);
+}
+
+.ingredient-input input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #203a30;
+  font-size: 12px;
+}
+
+.ingredient-input input::placeholder { color: #a6b1ac; }
+.input-search, .input-arrow { color: #8a9b93; font-size: 13px; flex: none; }
+.input-arrow { transition: transform 0.18s ease; }
+.input-arrow.rotated { transform: rotate(180deg); }
+.input-clear {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: #eef3f0;
+  color: #77877f;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ingredient-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 80;
+  width: 100%;
+  min-width: min(350px, calc(100vw - 32px));
+  overflow: hidden;
+  border: 1px solid rgba(36, 92, 70, 0.18);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 22px 50px rgba(17, 54, 39, 0.18);
+}
+
+.ingredient-dropdown > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid #edf2ef;
+  color: #62786c;
+  font-size: 10px;
+  font-weight: 700;
+}
+.ingredient-dropdown > header em { margin-left: 4px; color: #9aaba1; font-style: normal; font-weight: 500; }
+.ingredient-dropdown > header button {
+  border: 0;
+  background: transparent;
+  color: #0f7b6c;
+  font-size: 10px;
+  font-weight: 750;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ingredient-list { max-height: 310px; overflow-y: auto; overscroll-behavior: contain; padding: 5px; }
+.ingredient-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.ingredient-option:hover,
+.ingredient-option.selected { background: #eff9f4; }
+.option-main { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.option-main b { color: #244f3b; font-size: 12px; }
+.alias-line { color: #97a79e; font-size: 9px; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.option-meta { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; flex: none; max-width: 62%; }
+.option-meta i { padding: 2px 5px; border-radius: 4px; background: #f2f6f3; color: #74877c; font-size: 8.5px; font-style: normal; white-space: nowrap; }
+.option-meta .option-unit { background: #e7f5ed; color: #237a59; font-weight: 700; }
+.option-meta .option-stock { background: #fff4dd; color: #98621a; }
+.option-meta .option-supplier { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.ingredient-empty { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 24px 14px; text-align: center; }
+.ingredient-empty .el-icon { color: #93a49a; font-size: 22px; }
+.ingredient-empty b { color: #4e6a5b; font-size: 12px; }
+.ingredient-empty p { max-width: 280px; margin: 0; color: #96a49c; font-size: 9.5px; line-height: 1.55; }
+.ingredient-empty button { margin-top: 4px; padding: 6px 10px; border: 1px solid #b9d9c8; border-radius: 7px; background: #f1faf5; color: #217559; font-size: 10px; font-weight: 700; cursor: pointer; }
+.ingredient-dropdown > footer { padding: 7px 12px; border-top: 1px solid #edf2ef; background: #fbfdfc; color: #9aa9a1; font-size: 8.5px; line-height: 1.4; }
+
+.unit-locked {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #dfe8e3;
+  border-radius: 8px;
+  background: #f6faf8;
+}
+.unit-locked b { color: #1d6048; font-size: 13px; }
+.unit-locked span { display: inline-flex; align-items: center; gap: 3px; color: #8b9b93; font-size: 8.5px; white-space: nowrap; }
+.unit-hint { min-height: 15px; }
+
+.order-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 2px 0 12px;
+  padding: 9px 12px;
+  border: 1px solid #dcebe4;
+  border-radius: 9px;
+  background: #f8fcfa;
+}
+.order-preview .preview-label { display: inline-flex; align-items: center; gap: 4px; color: #2b6d52; font-size: 10px; font-weight: 800; }
+.order-preview > span:not(.preview-label) { display: inline-flex; align-items: baseline; gap: 4px; }
+.order-preview i { color: #93a29a; font-size: 8.5px; font-style: normal; }
+.order-preview b { color: #355b49; font-size: 10px; }
+.order-preview em { padding: 2px 5px; border-radius: 4px; background: #fff1d5; color: #946018; font-size: 8px; font-style: normal; font-weight: 700; }
+.custom-sku-dot { padding: 2px 5px; border-radius: 999px; background: #fff2d8; color: #936019; font-size: 8px; font-weight: 700; white-space: nowrap; }
+.custom-sku-dot.review-approved { background: #e6f7ee; color: #247b58; }
+.custom-sku-dot.review-rejected { background: #fdece8; color: #aa503b; }
 
 .form-footer {
   display: flex;
@@ -1700,5 +2122,34 @@ function openTrace(item: SupplyRequest) {
   .cell-actions { padding-top: 11px; border-top: 1px dashed #edf2ef; }
   .request-empty { min-height: 160px; padding: 16px; }
   .board-footer { align-items: flex-start; flex-direction: column; gap: 5px; padding: 11px 14px; }
+}
+
+.custom-dialog-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid #f0dfc0;
+  border-radius: 9px;
+  background: #fffaf0;
+  color: #8a6b36;
+}
+.custom-dialog-note .el-icon { margin-top: 2px; flex: none; color: #b7842f; }
+.custom-dialog-note p { margin: 0; font-size: 10.5px; line-height: 1.65; }
+.custom-dialog-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+.custom-dialog-grid label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.custom-dialog-grid label.wide { grid-column: 1 / -1; }
+.custom-dialog-grid label > span { color: #596b62; font-size: 11px; font-weight: 700; }
+.custom-dialog-grid label > span em { color: #c0664c; font-style: normal; }
+.custom-dialog-inherit { margin: 13px 0 0; padding: 8px 10px; border-radius: 7px; background: #f4f9f6; color: #7c8f85; font-size: 9.5px; line-height: 1.6; }
+.custom-dialog-inherit b { color: #3f6652; }
+.custom-dialog-footer { display: flex; justify-content: flex-end; gap: 7px; }
+.custom-dialog-footer :deep(.el-button) { margin-left: 0; }
+
+@media (max-width: 560px) {
+  .custom-dialog-grid { grid-template-columns: 1fr; }
+  .ingredient-dropdown { min-width: 0; width: min(100%, calc(100vw - 48px)); max-width: calc(100vw - 48px); }
+  .option-meta { max-width: 55%; }
 }
 </style>

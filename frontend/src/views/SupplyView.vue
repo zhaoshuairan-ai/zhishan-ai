@@ -20,6 +20,7 @@ import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPort
 import { switchSupplyDemo } from '@/utils/supplySession'
 import { localDateTimeToIso } from '@/utils/supply'
 import { isForbidden, notifyPermissionOnce } from '@/utils/notice'
+import SupplyApprovalPanel from './supply/SupplyApprovalPanel.vue'
 import SupplyAuditPanel from './supply/SupplyAuditPanel.vue'
 import SupplyCommandOverviewPanel from './supply/SupplyCommandOverviewPanel.vue'
 import SupplyInviteManagerPanel from './supply/SupplyInviteManagerPanel.vue'
@@ -51,8 +52,10 @@ const VIEWS: SupplyPortalView[] = [
   'supplier-logistics',
   'supplier-bind',
   'supplier-network',
+  'supplier-requests',
   'command-invites',
   'command-network',
+  'command-approvals',
   'audit',
   'trace',
   'receipt',
@@ -79,8 +82,8 @@ const pantryPrefillItems = computed(() =>
 
 const ROLE_VIEWS: Record<'store' | 'supplier' | 'admin', SupplyPortalView[]> = {
   store: ['overview', 'store', 'receipt', 'trace'],
-  supplier: ['overview', 'supplier', 'supplier-orders', 'supplier-fulfillment', 'supplier-logistics', 'supplier-network', 'supplier-bind', 'trace'],
-  admin: ['overview', 'command-invites', 'command-network', 'audit', 'binding'],
+  supplier: ['overview', 'supplier', 'supplier-orders', 'supplier-fulfillment', 'supplier-logistics', 'supplier-network', 'supplier-requests', 'supplier-bind', 'trace'],
+  admin: ['overview', 'command-invites', 'command-network', 'command-approvals', 'audit', 'binding'],
 }
 
 const sessionLoading = ref(true)
@@ -1086,6 +1089,24 @@ onUnmounted(() => {
 
     <SupplyNetworkPanel
       v-else-if="(activeView === 'command-network' || activeView === 'binding') && role === 'admin'"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+      @navigate="openView"
+    />
+
+    <SupplyApprovalPanel
+      v-else-if="activeView === 'command-approvals' && role === 'admin'"
+      mode="admin"
+      :dashboard="dashboard"
+      :loading="loading || refreshing"
+      @refresh="load({ silent: true })"
+      @navigate="openView"
+    />
+
+    <SupplyApprovalPanel
+      v-else-if="activeView === 'supplier-requests' && role === 'supplier'"
+      mode="supplier"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"

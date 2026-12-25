@@ -4,7 +4,8 @@
  * 复用「智膳厨房」现有菜品食材与家庭库存分类：
  * - 食材名来自 RECIPE_CATALOG 的 ingredients；
  * - 分类使用与 pantry / 供应链一致的 9 个分类；
- * - 供货库存中已有的食材会补上真实单位和分类。
+ * - 供货库存中已有的食材会补上真实库存、参考供货商与规范采购单位；
+ * - 别名只用于搜索命中，展示与提交仍使用标准食材名，避免自由文本绕过 SKU 口径。
  */
 import type { SupplyInventory } from '@/api/types'
 import { RECIPE_CATALOG } from './recipeCatalog'
@@ -25,7 +26,13 @@ export interface SupplyIngredientOption {
   category: SupplyIngredientCategory
   categoryLabel: string
   unit: string
+  aliases: string[]
   source: 'inventory' | 'recipe' | 'common'
+  stock_quantity?: number
+  stock_unit?: string
+  supplier_name?: string
+  stock_status?: string
+  stock_status_label?: string
 }
 
 export const SUPPLY_CATEGORY_META: Array<{ value: SupplyIngredientCategory; label: string }> = [
@@ -40,9 +47,48 @@ export const SUPPLY_CATEGORY_META: Array<{ value: SupplyIngredientCategory; labe
   { value: 'other', label: '其他' },
 ]
 
+/** 采购单位选项：标准食材选中后锁定，不允许与目录单位冲突。 */
+export const SUPPLY_UNIT_OPTIONS = ['kg', '箱', '袋', '桶', '瓶', '盒', '份', '个', '把', '斤']
+
 const CATEGORY_LABELS = Object.fromEntries(
   SUPPLY_CATEGORY_META.map((item) => [item.value, item.label]),
 ) as Record<SupplyIngredientCategory, string>
+
+/**
+ * 同义词分组：第一个词作为该组标准名候选，其余词作为别名。
+ * 只影响搜索/命中，不会把“西红柿”直接改写成“番茄”，避免覆盖库存原始口径。
+ */
+const ALIAS_GROUPS: string[][] = [
+  ['西红柿', '番茄', '洋柿子'],
+  ['鲜鸡蛋', '鸡蛋', '土鸡蛋', '柴鸡蛋'],
+  ['土豆', '马铃薯', '洋芋'],
+  ['菜花', '花菜', '花椰菜'],
+  ['西兰花', '绿花菜', '青花菜'],
+  ['上海青', '小白菜', '青菜', '油菜'],
+  ['冷鲜鸡胸肉', '鸡胸肉', '鸡脯肉'],
+  ['猪里脊', '里脊肉', '猪柳'],
+  ['东北大米', '大米', '珍珠米', '长粒香米'],
+  ['低脂牛奶', '牛奶', '纯牛奶'],
+  ['巴沙鱼柳', '巴沙鱼', '龙利鱼柳'],
+  ['花生油', '食用油', '调和油'],
+  ['小葱', '香葱', '葱'],
+  ['生姜', '姜', '老姜'],
+  ['大蒜', '蒜', '蒜瓣'],
+  ['青椒', '柿子椒', '甜椒'],
+  ['茄子', '紫茄', '长茄'],
+  ['黄瓜', '青瓜'],
+  ['胡萝卜', '红萝卜'],
+  ['洋葱', '圆葱'],
+]
+
+const ALIAS_BY_NAME = new Map<string, string[]>()
+const CANONICAL_BY_NAME = new Map<string, string>()
+for (const [canonical, ...aliases] of ALIAS_GROUPS) {
+  for (const name of [canonical, ...aliases]) {
+    CANONICAL_BY_NAME.set(name, canonical)
+    ALIAS_BY_NAME.set(name, [canonical, ...aliases].filter((item) => item !== name))
+  }
+}
 
 const NON_INGREDIENT_WORDS = new Set([
   '水',
@@ -78,7 +124,7 @@ function inferCategory(name: string): SupplyIngredientCategory {
   if (/鸡|鸭|鹅|猪|牛|羊|肉|排骨|里脊|培根|火腿|香肠|腊肠/.test(name)) return 'meat'
   if (/苹果|香蕉|橙|梨|葡萄|莓|柠檬|桃|芒果|水果|西瓜|哈密瓜/.test(name)) return 'fruit'
   if (
-    /菜|瓜|茄|椒|菇|笋|萝卜|葱|姜|蒜|土豆|番茄|西红柿|西兰花|菠菜|生菜|芹|藕|玉米|山药|南瓜|冬瓜|丝瓜|苦瓜|青椒|彩椒/.test(
+    /菜|瓜|茄|椒|菇|笋|萝卜|葱|姜|蒜|土豆|番茄|西红柿|洋芋|西兰花|菠菜|生菜|芹|藕|玉米|山药|南瓜|冬瓜|丝瓜|苦瓜|青椒|彩椒/.test(
       name,
     )
   ) {
@@ -87,12 +133,28 @@ function inferCategory(name: string): SupplyIngredientCategory {
   return 'other'
 }
 
-function inferUnit(name: string): string {
-  if (/蛋|奶/.test(name)) return '箱'
-  if (/米|面|粉丝|粉条/.test(name)) return '袋'
-  if (/油|醋|酱油|料酒/.test(name)) return '桶'
-  if (/鱼|虾|蟹|肉|鸡|鸭|菜|瓜|果|豆/.test(name)) return 'kg'
-  return '份'
+/**
+ * 规范采购单位：生鲜按 kg、蛋奶按箱、主食按袋、调味按瓶/桶。
+ * 旧目录里“份”只允许用于其他类，避免出现“列表单位份、右侧单位 kg”。
+ */
+export function canonicalSupplyUnit(
+  name: string,
+  category: SupplyIngredientCategory,
+  fallback?: string,
+): string {
+  if (/鸡蛋|鸭蛋|鹅蛋|鹌鹑蛋|牛奶|酸奶|奶油|黄油/.test(name)) return '箱'
+  if (/大米|香米|面粉|面条|挂面|粉丝|粉条/.test(name)) return '袋'
+  if (/油/.test(name)) return '桶'
+  if (/酱油|生抽|老抽|醋|料酒|蚝油|香油|盐|糖|酱/.test(name)) return '瓶'
+  if (category === 'vegetable' || category === 'fruit' || category === 'meat' || category === 'seafood' || category === 'bean') {
+    return 'kg'
+  }
+  if (category === 'egg_dairy') return '箱'
+  if (category === 'staple') return '袋'
+  if (category === 'condiment') return '瓶'
+  // 其他类允许“份/盒/个”等记录单位，但必须来自目录而不是随输入自由变化。
+  if (fallback && SUPPLY_UNIT_OPTIONS.includes(fallback) && fallback !== '份') return fallback
+  return fallback === '份' || !fallback ? '份' : fallback
 }
 
 function cleanName(raw: string): string {
@@ -110,9 +172,47 @@ function isUsableName(name: string): boolean {
   return true
 }
 
+function aliasKey(name: string): string {
+  return CANONICAL_BY_NAME.get(name) || name
+}
+
+function aliasesFor(name: string): string[] {
+  const aliases = ALIAS_BY_NAME.get(name) || []
+  return [...new Set(aliases)].filter((item) => item !== name)
+}
+
+function upsertOption(
+  map: Map<string, SupplyIngredientOption>,
+  name: string,
+  category: SupplyIngredientCategory,
+  fallbackUnit: string,
+  source: SupplyIngredientOption['source'],
+): SupplyIngredientOption {
+  const key = aliasKey(name)
+  const existing = map.get(key)
+  const unit = canonicalSupplyUnit(name, category, fallbackUnit)
+  if (existing) {
+    existing.aliases = [...new Set([...existing.aliases, ...aliasesFor(name)])].filter(
+      (item) => item !== existing.name,
+    )
+    if (source === 'inventory') existing.source = 'inventory'
+    return existing
+  }
+  const option: SupplyIngredientOption = {
+    name,
+    category,
+    categoryLabel: CATEGORY_LABELS[category],
+    unit,
+    aliases: aliasesFor(name),
+    source,
+  }
+  map.set(key, option)
+  return option
+}
+
 /**
  * 生成带分类的食材选项。
- * 供货库存中的食材优先，保证门店在要货时看到本店已有真实商品与单位。
+ * 供货库存中的食材优先，保证门店在要货时看到本店已有真实商品、库存与参考供货商。
  */
 export function buildSupplyIngredients(inventory: SupplyInventory[] = []): SupplyIngredientOption[] {
   const map = new Map<string, SupplyIngredientOption>()
@@ -120,38 +220,26 @@ export function buildSupplyIngredients(inventory: SupplyInventory[] = []): Suppl
   for (const row of inventory) {
     const name = cleanName(row.ingredient_name)
     if (!isUsableName(name)) continue
-    map.set(name, {
-      name,
-      category: (row.category as SupplyIngredientCategory) || inferCategory(name),
-      categoryLabel: row.category_label || CATEGORY_LABELS[inferCategory(name)],
-      unit: row.unit || inferUnit(name),
-      source: 'inventory',
-    })
+    const category = (row.category as SupplyIngredientCategory) || inferCategory(name)
+    const option = upsertOption(map, name, category, row.unit || 'kg', 'inventory')
+    option.stock_quantity = row.available_quantity
+    option.stock_unit = row.unit || option.unit
+    option.supplier_name = row.supplier_name
+    option.stock_status = row.stock_status
+    option.stock_status_label = row.stock_status_label
   }
 
   for (const [name, category, unit] of COMMON_INGREDIENTS) {
-    if (map.has(name)) continue
-    map.set(name, {
-      name,
-      category,
-      categoryLabel: CATEGORY_LABELS[category],
-      unit,
-      source: 'common',
-    })
+    if (!isUsableName(name)) continue
+    upsertOption(map, name, category, unit, 'common')
   }
 
   for (const recipe of RECIPE_CATALOG) {
     for (const [rawName] of recipe.ingredients) {
       const name = cleanName(rawName)
-      if (!isUsableName(name) || map.has(name)) continue
+      if (!isUsableName(name)) continue
       const category = inferCategory(name)
-      map.set(name, {
-        name,
-        category,
-        categoryLabel: CATEGORY_LABELS[category],
-        unit: inferUnit(name),
-        source: 'recipe',
-      })
+      upsertOption(map, name, category, canonicalSupplyUnit(name, category), 'recipe')
     }
   }
 
@@ -171,11 +259,38 @@ export function groupSupplyIngredients(
   })).filter((group) => group.options.length > 0)
 }
 
+/** 按名称、别名、分类和单位搜索；搜索“西红柿”会命中“番茄”。 */
+export function matchSupplyIngredient(
+  option: SupplyIngredientOption,
+  keyword: string,
+): boolean {
+  const query = keyword.replace(/\s+/g, '').toLowerCase()
+  if (!query) return true
+  const haystack = [
+    option.name,
+    option.categoryLabel,
+    option.unit,
+    option.supplier_name || '',
+    ...option.aliases,
+  ]
+    .join(' ')
+    .toLowerCase()
+  if (haystack.includes(query)) return true
+  return aliasKey(option.name).toLowerCase().includes(query) || aliasKey(query) === aliasKey(option.name)
+}
+
 export function findSupplyIngredient(
   options: SupplyIngredientOption[],
   name: string,
 ): SupplyIngredientOption | undefined {
-  return options.find((item) => item.name === name)
+  const normalized = name.replace(/[（(].*?[）)]/g, '').replace(/\s+/g, '').trim()
+  if (!normalized) return undefined
+  const key = aliasKey(normalized)
+  return (
+    options.find((item) => item.name === normalized) ||
+    options.find((item) => item.aliases.includes(normalized)) ||
+    options.find((item) => aliasKey(item.name) === key)
+  )
 }
 
 export function supplyCategoryLabel(category: string): string {

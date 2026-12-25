@@ -56,6 +56,9 @@ const inventory = computed(() => props.dashboard?.inventory || [])
 const invites = computed(() => props.dashboard?.invites || [])
 const networks = computed(() => props.dashboard?.supplier_options || [])
 const inviteBusy = ref<number | null>(null)
+const pendingBinding = computed(
+  () => props.dashboard?.binding_request_summary?.pending_count || 0,
+)
 
 const fulfillment = computed(() => {
   const raw = Number(metrics.value.fulfillment_rate || 0)
@@ -408,6 +411,15 @@ function openRequest(item: SupplyRequest): void {
         <button type="button" class="hero-btn" @click="emit('navigate', 'command-network')">
           <el-icon><Connection /></el-icon>供货网络绑定
           <em>{{ networkStoreCount }} 家已绑</em>
+        </button>
+        <button
+          type="button"
+          class="hero-btn approval-hero-btn"
+          :class="{ 'has-pending': pendingBinding > 0 }"
+          @click="emit('navigate', 'command-approvals')"
+        >
+          <el-icon><Checked /></el-icon>审批待办
+          <em>{{ pendingBinding }} 条待处理</em>
         </button>
         <button type="button" class="hero-btn audit-hero-btn" @click="emit('navigate', 'audit')">
           <el-icon><Document /></el-icon>审计日志
@@ -867,6 +879,22 @@ function openRequest(item: SupplyRequest): void {
   border-color: transparent;
   color: #0d3d2c;
   background: #b9f2d4;
+}
+
+.hero-btn.approval-hero-btn {
+  border-color: rgba(240, 190, 110, 0.34);
+  background: rgba(255, 244, 221, 0.1);
+}
+
+.hero-btn.approval-hero-btn.has-pending {
+  border-color: rgba(255, 211, 142, 0.62);
+  color: #fff5df;
+  background: linear-gradient(135deg, rgba(214, 157, 70, 0.3), rgba(176, 119, 40, 0.2));
+  box-shadow: 0 8px 20px rgba(34, 20, 8, 0.16);
+}
+
+.hero-btn.approval-hero-btn em {
+  background: rgba(255, 238, 203, 0.18);
 }
 
 .hero-btn em {

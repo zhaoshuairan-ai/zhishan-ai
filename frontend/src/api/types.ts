@@ -1191,6 +1191,54 @@ export interface SupplyStoreApplication {
   updated_at: string | null
 }
 
+export type SupplyBindingRequestStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
+
+export interface SupplyBindingRequest {
+  id: number
+  request_no: string
+  requester_role: 'store' | 'supplier'
+  requester_role_label: string
+  requester_user_id: number | null
+  requester_name: string
+  requester_phone_masked: string
+  store_id: number | null
+  store_name: string
+  store_code: string
+  supplier_id: number | null
+  supplier_name: string
+  request_type: 'unbind' | 'adjust'
+  request_type_label: string
+  reason: string
+  status: SupplyBindingRequestStatus
+  status_label: string
+  review_note: string
+  reviewed_by_user_id: number | null
+  reviewer_name: string
+  before_binding: string
+  after_binding: string
+  created_at: string | null
+  reviewed_at: string | null
+  updated_at: string | null
+}
+
+export interface SupplyBindingRequestSummary {
+  total: number
+  pending: number
+  approved: number
+  rejected: number
+  withdrawn: number
+  pending_count: number
+}
+
+export interface SupplyBindingRequestList {
+  items: SupplyBindingRequest[]
+  summary: SupplyBindingRequestSummary
+  can_review: boolean
+  can_withdraw: boolean
+  status_options: Array<{ value: SupplyBindingRequestStatus; label: string }>
+  type_options: Array<{ value: 'unbind' | 'adjust'; label: string }>
+}
+
 export interface SupplySupplierSearchItem {
   id: number
   name: string
@@ -1317,6 +1365,7 @@ export interface SupplySession {
   }
   can_edit_contact?: boolean
   unbind_requested_at?: string | null
+  latest_binding_request?: SupplyBindingRequest | null
   is_network_owner?: boolean
   can_demo_switch: boolean
   demo_mode: boolean
@@ -1417,6 +1466,12 @@ export interface SupplyRequest {
   ingredient_name: string
   category: string
   category_label: string
+  ingredient_source?: 'standard' | 'custom'
+  ingredient_source_label?: string
+  ingredient_review_status?: 'pending' | 'approved' | 'rejected'
+  ingredient_review_status_label?: string
+  ingredient_review_note?: string
+  ingredient_reviewed_at?: string | null
   quantity: number
   unit: string
   expected_at: string | null
@@ -1582,6 +1637,7 @@ export interface SupplyDashboard {
   supplier_options: SupplySupplierOption[]
   scope: SupplyScope
   collaboration: SupplyCollaborationPayload
+  binding_request_summary?: SupplyBindingRequestSummary
   invites: SupplyInvite[]
   audit_summary: {
     total: number
@@ -1617,6 +1673,8 @@ export interface SupplyCreateRequestPayload {
   expected_at: string
   urgency: SupplyUrgency
   note: string
+  /** 门店在标准库未命中时显式走自定义录入；后端会标记待总部审核。 */
+  custom_ingredient?: boolean
 }
 
 export type SupplyUpdateRequestPayload = SupplyCreateRequestPayload

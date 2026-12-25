@@ -50,6 +50,13 @@ const ADMIN_NAV: PortalNavItem[] = [
     description: '查看网络、绑定门店与解除关系',
   },
   {
+    key: 'command-approvals',
+    label: '审批待办',
+    short: '审批',
+    icon: 'Checked',
+    description: '解绑/调整申请、自定义食材待总部审核',
+  },
+  {
     key: 'audit',
     label: '审计日志',
     short: '审计',
@@ -99,7 +106,14 @@ const SUPPLIER_NAV: PortalNavItem[] = [
     label: '门店协同',
     short: '门店',
     icon: 'Connection',
-    description: '生成 ST 码、审批门店申请、移除绑定门店',
+    description: '生成 ST 码、审批门店申请；解绑须总部终审',
+  },
+  {
+    key: 'supplier-requests',
+    label: '绑定申请状态',
+    short: '申请',
+    icon: 'Stamp',
+    description: '查看与我网络相关的解绑/调整申请（总部终审）',
   },
   {
     key: 'supplier-bind',
@@ -158,8 +172,10 @@ const ACTIVE_VIEWS: SupplyPortalView[] = [
   'supplier-logistics',
   'supplier-bind',
   'supplier-network',
+  'supplier-requests',
   'command-invites',
   'command-network',
+  'command-approvals',
   'audit',
   'trace',
   'receipt',
@@ -301,6 +317,7 @@ const scopeLabel = computed(() => {
     if (activeView.value === 'audit') return '审计日志 · 全量角色与对象'
     if (activeView.value === 'command-invites') return '双邀请码 · 门店 ST / 供货商 SUP'
     if (activeView.value === 'command-network') return `供货网络 · ${boundStoresLabel.value}`
+    if (activeView.value === 'command-approvals') return `审批待办 · ${portal.pendingBindingCount} 条待处理`
     return `指挥台总览 · ${boundStoresLabel.value}`
   }
   if (portal.role === 'store') {
@@ -311,6 +328,7 @@ const scopeLabel = computed(() => {
   }
   if (activeView.value === 'trace') return `供货商溯源 · ${boundStoresLabel.value}`
   if (activeView.value === 'supplier-network') return `我的供货网络 · ${boundStoresLabel.value}`
+  if (activeView.value === 'supplier-requests') return '绑定申请 · 与我网络相关（只读）'
   if (activeView.value === 'supplier-bind') return '绑定供货网络 · SUP 邀请码'
   if (activeView.value === 'supplier-orders') return `待接单需求 · ${boundStoresLabel.value}`
   if (activeView.value === 'supplier-fulfillment') return `备货/发货 · ${boundStoresLabel.value}`
@@ -390,10 +408,11 @@ function goView(view: SupplyPortalView) {
       'supplier-fulfillment',
       'supplier-logistics',
       'supplier-network',
+      'supplier-requests',
       'supplier-bind',
       'trace',
     ],
-    admin: ['overview', 'command-invites', 'command-network', 'audit', 'binding'],
+    admin: ['overview', 'command-invites', 'command-network', 'command-approvals', 'audit', 'binding'],
   }
   if (!(roleViews[portal.role] || []).includes(view)) {
     // 同一越权视图连续点击也只提示一次，不再刷屏。
@@ -522,6 +541,10 @@ onMounted(() => {
             <strong>{{ item.label }}</strong>
             <small>{{ item.description }}</small>
           </span>
+          <span
+            v-if="(item.key === 'command-approvals' || item.key === 'supplier-requests') && portal.pendingBindingCount > 0"
+            class="menu-pending-badge"
+          >{{ portal.pendingBindingCount }}</span>
           <el-icon class="menu-arrow"><ArrowRight /></el-icon>
         </button>
       </nav>
@@ -720,6 +743,10 @@ onMounted(() => {
               <strong>{{ item.label }}</strong>
               <small>{{ item.description }}</small>
             </span>
+            <span
+              v-if="(item.key === 'command-approvals' || item.key === 'supplier-requests') && portal.pendingBindingCount > 0"
+              class="menu-pending-badge"
+            >{{ portal.pendingBindingCount }}</span>
           </button>
         </nav>
         <div class="mobile-identity">
@@ -935,6 +962,27 @@ onMounted(() => {
 
 .supply-menu-item.active .menu-copy small {
   color: rgba(216, 250, 233, 0.62);
+}
+
+.menu-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #f0b45c;
+  color: #203a2d;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 4px 12px rgba(240, 180, 92, 0.28);
+}
+
+.menu-pending-badge + .menu-arrow {
+  margin-left: 4px;
 }
 
 .menu-arrow {

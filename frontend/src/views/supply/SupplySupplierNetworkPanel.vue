@@ -200,28 +200,6 @@ async function reject(application: SupplyStoreApplication) {
   }
 }
 
-async function unbind(storeId: number, storeName: string) {
-  try {
-    await ElMessageBox.confirm(
-      `解除「${storeName}」与「${networkName.value}」的绑定？解除后该门店需重新使用 ST 码或提交申请。`,
-      '移除绑定门店',
-      { confirmButtonText: '确认移除', cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
-    return
-  }
-  actionId.value = storeId
-  try {
-    await supplyApi.unbindStore(storeId, scope)
-    ElMessage.success('门店绑定已移除')
-    emit('refresh')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '移除失败')
-  } finally {
-    actionId.value = null
-  }
-}
-
 onMounted(loadAll)
 </script>
 
@@ -232,8 +210,8 @@ onMounted(loadAll)
         <span class="kicker">DIRECT B2B · 供货商 Owner 工作台</span>
         <h2>我的供货网络</h2>
         <p>
-          你是「{{ networkName }}」的 Owner。可生成 ST 码、审批门店申请、移除绑定门店，
-          普通单店直连不需要指挥台。
+          你是「{{ networkName }}」的 Owner。可生成 ST 码、审批门店申请；解绑/调整须提交总部终审，
+          供货商不能单方面移除门店。
         </p>
       </div>
       <div class="head-actions">
@@ -337,21 +315,16 @@ onMounted(loadAll)
           </header>
           <div class="store-table">
             <div class="store-table-head">
-              <span>门店</span><span>负责人</span><span>未完成</span><span>状态</span><span>操作</span>
+              <span>门店</span><span>负责人</span><span>未完成</span><span>状态</span><span>解绑审批</span>
             </div>
             <div v-for="store in boundStores" :key="store.id" class="store-table-row">
               <span class="store-name"><b>{{ store.name }}</b><small>{{ store.code }}</small></span>
               <span>{{ store.manager }}</span>
               <span>{{ storeOpenRequests(store.id) }} 单</span>
               <span class="bound-chip">已绑定</span>
-              <button
-                type="button"
-                class="unbind-btn"
-                :disabled="actionId === store.id"
-                @click="unbind(store.id, store.name)"
-              >
-                移除
-              </button>
+              <span class="approval-locked" title="解绑/调整须由总部终审，供货商不能单方面移除门店">
+                <el-icon><Lock /></el-icon> 须总部审批
+              </span>
             </div>
             <p v-if="!boundStores.length" class="empty-line">
               暂无绑定门店。生成 ST 码发给门店，或等待门店提交申请。
@@ -512,8 +485,7 @@ onMounted(loadAll)
 .store-name b { color: #2d533f; font-size: 9px; }
 .store-name small { color: #9bada2; font-size: 7px; }
 .bound-chip { color: #1f7b59; font-size: 8px; }
-.unbind-btn { justify-self: start; padding: 3px 7px; border: 1px solid #efd4ca; border-radius: 5px; color: #b0543d; background: #fff; font-size: 8px; cursor: pointer; }
-.unbind-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.approval-locked { display: inline-flex; align-items: center; justify-self: start; gap: 3px; padding: 3px 7px; border: 1px solid #dbe5df; border-radius: 5px; background: #f5f9f6; color: #6e8277; font-size: 8px; font-weight: 700; white-space: nowrap; }
 .invite-list { display: flex; flex-direction: column; gap: 7px; }
 .invite-row { padding: 9px 10px; border: 1px solid #e4eee8; border-radius: 9px; background: #fbfdfb; }
 .invite-code { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

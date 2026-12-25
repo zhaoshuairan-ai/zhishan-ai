@@ -317,6 +317,43 @@ def supply_request_unbind():
     return ok(result, result["message"])
 
 
+@bp.get("/supply/binding/requests")
+@login_required
+def supply_binding_requests():
+    """门店看本店、供货商看本网络、总部看全部的解绑/调整申请。"""
+    return ok(
+        supply_service.list_binding_requests(
+            status=request.args.get("status", ""),
+            scope=_scope_arg(),
+        )
+    )
+
+
+@bp.post("/supply/binding/requests/<int:request_id>/withdraw")
+@login_required
+def withdraw_supply_binding_request(request_id: int):
+    result = supply_service.withdraw_binding_request(
+        request_id,
+        user=g.current_user,
+        scope=_scope_arg(),
+    )
+    return ok(result, result["message"])
+
+
+@bp.post("/supply/binding/requests/<int:request_id>/review")
+@login_required
+def review_supply_binding_request(request_id: int):
+    payload = json_body()
+    result = supply_service.review_binding_request(
+        request_id,
+        str(payload.get("decision") or ""),
+        note=str(payload.get("review_note") or ""),
+        user=g.current_user,
+        scope=_scope_arg(default_role="admin"),
+    )
+    return ok(result, result["message"])
+
+
 @bp.get("/supply/binding/details")
 @login_required
 def supply_binding_details():
@@ -470,6 +507,20 @@ def update_supply_request(request_id: int):
         actor=_actor(),
     )
     return ok({"request": item}, "要货需求已更新")
+
+
+@bp.post("/supply/requests/<int:request_id>/ingredient-review")
+@login_required
+def review_supply_custom_ingredient(request_id: int):
+    payload = json_body()
+    result = supply_service.review_custom_ingredient(
+        request_id,
+        str(payload.get("decision") or ""),
+        note=str(payload.get("review_note") or ""),
+        scope=_scope_arg(default_role="admin"),
+        actor=_actor(),
+    )
+    return ok(result, result["message"])
 
 
 @bp.delete("/supply/requests/<int:request_id>")
