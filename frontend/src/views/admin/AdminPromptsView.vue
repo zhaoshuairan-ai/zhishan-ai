@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi, type PromptTemplateItem } from '@/api/admin'
 import { ApiError } from '@/api/client'
+import { formatShanghaiDateTime } from '@/utils/datetime'
 
 const loading = ref(false)
 const errorMessage = ref('')
@@ -95,6 +96,23 @@ async function publish(item: PromptTemplateItem) {
 }
 
 async function backToDraft(item: PromptTemplateItem) {
+  if (activeCount.value <= 1) {
+    ElMessage.warning('当前仅剩 1 个生效模板，不能直接转为草稿；请先发布其他版本，或保留原生效版本。')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `「${item.name}」将退出线上 AI 调用，C 端对应用户不会收到该模板结果。当前还有 ${activeCount.value - 1} 个生效模板，草稿可随时重新发布；操作会写入平台操作审计。`,
+      '转为草稿',
+      {
+        confirmButtonText: '确认转为草稿',
+        cancelButtonText: '保留生效',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
   savingId.value = item.id
   try {
     const data = await adminApi.draftPrompt(item.id)
@@ -111,8 +129,12 @@ async function backToDraft(item: PromptTemplateItem) {
 }
 
 function formatTime(value: string | null) {
-  if (!value) return '—'
-  return value.replace('T', ' ').slice(0, 16)
+  return formatShanghaiDateTime(value, { seconds: false })
+}
+
+function modelLabel(model: string) {
+  if (!model) return 'deepseek-chat'
+  return model.includes('-') ? model : `${model}-chat`
 }
 
 onMounted(load)
@@ -166,7 +188,7 @@ onMounted(load)
       >
         全部 {{ prompts.length }}
       </button>
-      <span>模型 deepseek</span>
+      <span class="model-badge">模型 deepseek-chat · 与 C 端 AI 一致</span>
     </div>
 
     <el-alert
@@ -190,12 +212,12 @@ onMounted(load)
           </template>
         </el-table-column>
 
-        <el-table-column prop="scene" label="使用场景" min-width="280" />
+        <el-table-column prop="scene" label="使用场景" min-width="240" />
 
-        <el-table-column prop="model" label="所属模型" width="120">
+        <el-table-column prop="model" label="所属模型" width="132">
           <template #default="{ row }">
-            <el-tag size="small" type="info" effect="plain">
-              {{ row.model }}
+            <el-tag size="small" class="admin-ai-tag" effect="plain">
+              {{ modelLabel(row.model) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -213,9 +235,9 @@ onMounted(load)
           </template>
         </el-table-column>
 
-        <el-table-column label="更新时间" width="150">
+        <el-table-column label="更新时间" width="158">
           <template #default="{ row }">
-            {{ formatTime(row.updated_at) }}
+            <span class="datetime-cell">{{ formatTime(row.updated_at) }}</span>
           </template>
         </el-table-column>
 
@@ -255,9 +277,11 @@ onMounted(load)
       </el-table>
     </div>
 
-    <p class="publish-note">
-      草稿状态说明：模板已保存但未发布，仅用于编辑和评审，不会进入 AI 实际调用链路。
-    </p>
+    <div class="publish-note">
+      <p><strong>草稿状态：</strong>模板已保存但未发布，仅用于编辑和评审，不会进入 AI 实际调用链路。</p>
+      <p><strong>版本号：</strong>每次编辑保存自动递增版本号（如 v2.4 → v2.5），旧版本内容随平台操作审计保留，便于追溯。</p>
+      <p><strong>回滚说明：</strong>本页不直接覆盖线上历史；如需回滚，请将历史版本内容复制回编辑框后保存，生成新的版本号。</p>
+    </div>
   </div>
 
     <el-drawer
@@ -335,21 +359,29 @@ onMounted(load)
 }
 
 .stat-clickable {
-  border: 1px solid #e1ece6;
+  min-height: 30px;
+  border: 1px solid rgba(255, 138, 91, 0.24);
   border-radius: 999px;
-  background: #fff;
-  color: #527064;
+  background: rgba(255, 255, 255, 0.74);
+  color: #6b4f42;
   font-family: inherit;
   font-size: 11.5px;
-  padding: 5px 10px;
+  padding: 4px 11px;
   cursor: pointer;
 }
 
 .stat-clickable:hover,
 .stat-clickable.active {
-  border-color: #b8ddcc;
-  background: #edf8f2;
-  color: #1f6b50;
+  border-color: transparent;
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d);
+  color: #ffffff;
+}
+
+.model-badge {
+  border-color: rgba(99, 102, 241, 0.24) !important;
+  background: #eef0ff !important;
+  color: #4f46e5 !important;
+  font-weight: 650;
 }
 
 .el-tag.stat-clickable {
@@ -395,11 +427,12 @@ onMounted(load)
 }
 
 .stat-strip span {
-  padding: 5px 10px;
-  border: 1px solid #e1ece6;
+  min-height: 30px;
+  padding: 4px 11px;
+  border: 1px solid rgba(255, 138, 91, 0.24);
   border-radius: 999px;
-  background: #fff;
-  color: #527064;
+  background: rgba(255, 255, 255, 0.74);
+  color: #6b4f42;
   font-size: 11.5px;
 }
 
@@ -415,9 +448,31 @@ onMounted(load)
 }
 
 .publish-note {
-  margin: 10px 2px 0;
-  color: #8a9e94;
+  margin-top: 10px;
+  padding: 11px 13px;
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #8a6d5e;
   font-size: 11px;
-  line-height: 1.6;
+  line-height: 1.7;
+}
+
+.publish-note p {
+  margin: 0;
+}
+
+.publish-note p + p {
+  margin-top: 3px;
+}
+
+.publish-note strong {
+  color: #6b4f42;
+}
+
+.datetime-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: #6b4f42;
 }
 </style>

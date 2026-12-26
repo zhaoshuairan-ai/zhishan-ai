@@ -67,20 +67,94 @@ def _reset_prompts() -> int:
         prompt.system_prompt = system_prompt
         prompt.status = "active"
         prompt.updated_at = now
-    # 现有 Prompt 也刷新更新时间，保证后台“Prompt 版本”有当前演示时间。
-    for prompt in PromptTemplate.query.all():
-        prompt.updated_at = now
+    # 更新时间错开，避免后台 8 个模板的时间戳完全相同。
+    for index, prompt in enumerate(
+        PromptTemplate.query.order_by(PromptTemplate.id.asc()).all()
+    ):
+        prompt.updated_at = now - timedelta(hours=index * 5)
     return PromptTemplate.query.count()
 
 
 def _reset_audit(demo: User) -> int:
-    AuditLog.query.filter_by(actor_username=demo.username).delete(synchronize_session=False)
+    # 演示重置回到确定的初始审计集；真实管理员登录后会自动追加一条，
+    # 因此页面初始为“10 条种子 + 1 条登录 = 11 条”。
+    AuditLog.query.delete(synchronize_session=False)
     now = datetime.now(timezone.utc)
+    zhao = User.query.filter_by(username="zhao").first()
     rows = [
-        ("knowledge.verify", "knowledge", "demo-kb-01", {"title": "食品添加剂核验", "result": "published"}, 54),
-        ("feedback.resolve", "feedback", "demo-fb-01", {"content": "早餐食谱建议", "status": "resolved"}, 38),
-        ("record.review", "record", "demo-record-01", {"food_name": "红烧肉", "overall_check": "needs_review"}, 21),
-        ("admin.login", "admin_session", "demo-admin-session", {"note": "国赛演示模式"}, 8),
+        (
+            "knowledge.verify",
+            "knowledge",
+            "demo-kb-01",
+            {"title": "食品添加剂核验", "status": "published"},
+            74,
+        ),
+        (
+            "knowledge.update",
+            "knowledge",
+            "demo-kb-02",
+            {"title": "GB 2760 添加剂限量", "version": "v1.3", "status": "published"},
+            96,
+        ),
+        (
+            "feedback.resolve",
+            "feedback",
+            "demo-fb-01",
+            {"content": "早餐食谱建议", "status": "resolved"},
+            38,
+        ),
+        (
+            "record.review",
+            "record",
+            "demo-record-01",
+            {"food_name": "红烧肉", "overall_check": "needs_review"},
+            52,
+        ),
+        (
+            "record.delete",
+            "record",
+            "demo-record-02",
+            {"food_name": "未命名食品"},
+            132,
+        ),
+        (
+            "rule.update",
+            "rule",
+            "demo-rule-01",
+            {"title": "高钠食品拦截", "version": "v2.1", "status": "active"},
+            120,
+        ),
+        (
+            "prompt.publish",
+            "prompt",
+            "demo-prompt-01",
+            {"name": "营养成分解析", "version": "v2.4", "status": "active"},
+            145,
+        ),
+        (
+            "user.role",
+            "user",
+            str(zhao.id) if zhao else "7",
+            {
+                "username": "zhao",
+                "role": "user",
+            },
+            170,
+        ),
+        (
+            "user.delete",
+            "user",
+            "99",
+            {"username": "rbverify1220a", "uid": 99},
+            320,
+        ),
+        (
+            "admin.login",
+            "admin_session",
+            "demo-admin-session",
+            {"note": "国赛演示模式"},
+            8,
+        ),
     ]
     for action, target_type, target_id, detail, minutes in rows:
         db.session.add(
@@ -102,16 +176,26 @@ def _reset_audit(demo: User) -> int:
 def _reset_feedback(demo: User) -> int:
     Feedback.query.filter_by(user_id=demo.id).delete(synchronize_session=False)
     now = datetime.now(timezone.utc)
+    # 关联一条真实演示分析记录，便于后台展示“反馈 → 记录 → 回复”的完整闭环；
+    # 联系方式只放演示值，不暴露任何真实个人信息。
+    linked_record = (
+        AnalysisRecord.query.filter_by(user_id=demo.id)
+        .order_by(AnalysisRecord.id.desc())
+        .first()
+    )
+    linked_record_id = linked_record.id if linked_record else None
     rows = [
-        ("希望增加低钠早餐食谱", "open", "", 18),
-        ("全麦面包的配料识别很准确，谢谢", "resolved", "感谢反馈，我们会持续优化识别结果。", 32),
-        ("临期食材提醒很实用，希望增加每周汇总", "resolved", "已记录，后续版本会增加每周提醒。", 47),
+        ("希望增加低钠早餐食谱", "open", "", 18, linked_record_id),
+        ("全麦面包的配料识别很准确，谢谢", "resolved", "感谢反馈，我们会持续优化识别结果。", 32, linked_record_id),
+        ("临期食材提醒很实用，希望增加每周汇总", "resolved", "已记录，后续版本会增加每周提醒。", 47, None),
     ]
-    for content, status, reply, minutes in rows:
+    for content, status, reply, minutes, record_id in rows:
         db.session.add(
             Feedback(
                 user_id=demo.id,
+                record_id=record_id,
                 content=content,
+                contact="demo@zhishan.local / 138****0000",
                 status=status,
                 reply=reply,
                 reply_content=reply,
@@ -221,6 +305,48 @@ def _reset_knowledge() -> int:
     return KnowledgeEntry.query.count()
 
 
+def _align_demo_plan_calories(plan: dict | None, target_kcal: int = 1494) -> None:
+    """把演示首屏方案的总热量对齐到今日 1494 kcal，避免厨房/食谱书出现第二套热量。
+
+    只调整演示种子的展示数值，不改真实用户按规则引擎生成的方案；
+    蛋白质/脂肪/碳水按同一比例缩放，钠和糖保持原估算。
+    """
+    if not isinstance(plan, dict):
+        return
+    meals = plan.get("meals") or []
+    total = sum(
+        float((meal.get("nutrition") or {}).get("energy_kcal") or 0) for meal in meals
+    )
+    if total <= 0:
+        return
+    factor = float(target_kcal) / total
+    # 餐卡按整数 kcal 展示并逐餐相加，这里直接把三餐能量分配成整数，
+    # 最后一项吃掉尾差，保证 340 + 570 + 584 = 1494，而不是四舍五入成 1495。
+    allocated = 0
+    for index, meal in enumerate(meals):
+        nutrition = meal.get("nutrition") or {}
+        raw_energy = float(nutrition.get("energy_kcal") or 0)
+        if index == len(meals) - 1:
+            energy = target_kcal - allocated
+        else:
+            energy = int(round(raw_energy * factor))
+            allocated += energy
+        nutrition["energy_kcal"] = energy
+        for key in ("protein_g", "fat_g", "carbs_g"):
+            value = nutrition.get(key)
+            if value is not None:
+                nutrition[key] = round(float(value) * factor, 1)
+        meal["nutrition"] = nutrition
+    totals = plan.get("nutrition_totals") or {}
+    for key in ("energy_kcal", "protein_g", "fat_g", "carbs_g"):
+        value = totals.get(key)
+        if value is not None:
+            totals[key] = round(float(value) * factor, 1)
+    # 四舍五入后仍强制总能量为统一口径，避免 1493.9 这类尾差。
+    totals["energy_kcal"] = float(target_kcal)
+    plan["nutrition_totals"] = totals
+
+
 def reset_demo_data(current_user: User) -> dict:
     demo_user = _target_demo_user(current_user)
 
@@ -242,6 +368,8 @@ def reset_demo_data(current_user: User) -> dict:
     # 食谱历史也清空，避免演示时打开上次生成的旧菜名（如“西兰花炒牛奶”）。
     RecipePlan.query.filter_by(user_id=demo_user.id).delete(synchronize_session=False)
     _reset_profile(demo_user)
+    # 全站城市口径固定为唐山（不带“市”），重置后不能又回到北京。
+    demo_user.default_city = "唐山"
     db.session.commit()
 
     dashboard = seed_dashboard_records()
@@ -249,7 +377,7 @@ def reset_demo_data(current_user: User) -> dict:
     # 厨房首屏就带一份规则引擎生成的三餐，避免演示时停在“还没有食谱方案”；
     # 菜品/热量与真实生成逻辑一致（如 西兰花炒鸡胸肉 473 kcal），不再是“西兰花炒牛奶 115 kcal”。
     try:
-        recipe_agent_service.plan_recipes(
+        seeded_plan = recipe_agent_service.plan_recipes(
             demo_user.id,
             meals=3,
             max_minutes=30,
@@ -257,8 +385,19 @@ def reset_demo_data(current_user: User) -> dict:
             budget=30,
             force_rule=True,
             preference="按今日 AI 晨报安排低盐、低嘌呤、减脂三餐，优先消耗临期食材",
-            weather={"city": "北京", "temperature": -1, "description": "晴"},
+            weather={"city": "唐山", "temperature": -7, "description": "晴"},
         )
+        _align_demo_plan_calories(seeded_plan, 1494)
+        if seeded_plan:
+            saved_plan = (
+                RecipePlan.query.filter_by(user_id=demo_user.id)
+                .order_by(RecipePlan.id.desc())
+                .first()
+            )
+            if saved_plan is not None:
+                # JSON 列必须整体重新赋值，原地改 dict 不会被 SQLAlchemy 标脏。
+                saved_plan.result = dict(seeded_plan)
+        db.session.commit()
     except Exception as exc:  # 演示种子失败不应阻断重置
         current_app.logger.warning("演示食谱种子生成失败：%s", exc)
     knowledge_total = _reset_knowledge()

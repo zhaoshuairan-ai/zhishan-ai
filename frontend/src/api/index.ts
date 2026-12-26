@@ -394,6 +394,11 @@ export const supplyApi = {
       ...supplyScopeParams(scope),
       ...Object.fromEntries(Object.entries(params).filter(([, value]) => value)),
     }),
+  demoBindingRequest: (scope?: SupplyScopeParams) =>
+    api.post<{ created: boolean; request: SupplyBindingRequest; message: string }>(
+      `/supply/binding/requests/demo${supplyScopeQuery(scope)}`,
+      {},
+    ),
   withdrawBindingRequest: (requestId: number, scope?: SupplyScopeParams) =>
     api.post<{
       message: string
@@ -413,6 +418,21 @@ export const supplyApi = {
     }>(`/supply/binding/requests/${requestId}/review${supplyScopeQuery(scope)}`, {
       decision,
       review_note: reviewNote,
+    }),
+  setBindingApprovalMode: (approvalMode: 'command' | 'supplier_owner') =>
+    api.post<{
+      message: string
+      approval_mode: 'command' | 'supplier_owner'
+      approval_mode_label: string
+      pending_count: number
+    }>('/supply/binding/approval-mode', { approval_mode: approvalMode }),
+  commentBindingRequest: (requestId: number, supplierNote: string) =>
+    api.post<{
+      message: string
+      request: SupplyBindingRequest
+      summary: SupplyBindingRequestSummary
+    }>(`/supply/binding/requests/${requestId}/comment`, {
+      supplier_note: supplierNote,
     }),
   reviewCustomIngredient: (
     requestId: number,
@@ -592,6 +612,11 @@ export const supplyApi = {
   ship: (id: number, payload: SupplyShipPayload, scope?: SupplyScopeParams) =>
     api.post<{ request: SupplyRequest }>(
       `/supply/requests/${id}/ship${supplyScopeQuery(scope)}`,
+      payload,
+    ),
+  updateLogistics: (id: number, payload: SupplyShipPayload, scope?: SupplyScopeParams) =>
+    api.post<{ request: SupplyRequest }>(
+      `/supply/requests/${id}/logistics${supplyScopeQuery(scope)}`,
       payload,
     ),
   receive: (id: number, scope?: SupplyScopeParams) =>

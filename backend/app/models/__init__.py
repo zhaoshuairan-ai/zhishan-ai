@@ -34,8 +34,10 @@ from .record import STATUS_LABELS, AnalysisRecord
 from .report import ReportMeta
 from .supply import (
     AUDIT_ACTIONS,
+    BINDING_APPROVAL_MODES,
     BINDING_REQUEST_STATUS,
     BINDING_REQUEST_TYPES,
+    BINDING_REVIEW_ROLES,
     INVITE_TYPES,
     REQUEST_STATUS,
     STOCK_STATUS,
@@ -91,8 +93,10 @@ __all__ = [
     "SupplySupplier",
     "SupplyInventory",
     "SupplyBindingRequest",
+    "BINDING_APPROVAL_MODES",
     "BINDING_REQUEST_STATUS",
     "BINDING_REQUEST_TYPES",
+    "BINDING_REVIEW_ROLES",
     "SupplyInvite",
     "SupplyInviteUse",
     "SupplyAuditLog",

@@ -304,6 +304,11 @@ def seed_supply_demo(*, force: bool = False) -> dict:
                     else False,
                 )
             ).delete(synchronize_session=False)
+        if demo_supplier_ids:
+            # 演示重置回到部署默认审批模式（默认三端/总部终审）。
+            SupplySupplier.query.filter(SupplySupplier.id.in_(demo_supplier_ids)).update(
+                {SupplySupplier.approval_mode: ""}, synchronize_session=False
+            )
         if demo_invite_ids:
             SupplyInvite.query.filter(SupplyInvite.id.in_(demo_invite_ids)).delete(
                 synchronize_session=False
@@ -391,7 +396,7 @@ def seed_supply_demo(*, force: bool = False) -> dict:
         {
             "code": "ST-9Q4T",
             "code_type": "store",
-            "label": "已作废门店码 · 审计示例",
+            "label": "已作废门店码 · 审计留痕",
             "max_uses": 1,
             "single_use": True,
             "used_count": 1,
@@ -472,6 +477,30 @@ def seed_supply_demo(*, force: bool = False) -> dict:
         huali.supplier_id = None
         huali.display_note = huali.display_note or "独立门店 · 暂未加入华北优鲜网络"
     db.session.flush()
+
+    # 预置一条“门店发起、待总部终审”的解绑/调整申请，保证演示重置后
+    # 供货商「门店协同」、门店「资料与绑定」与指挥台待办看到同一条 BND 单。
+    # 使用社区店而不是演示门店账号所在的城东店，避免阻断门店端新提交验收。
+    if not SupplyBindingRequest.query.filter_by(request_no="BND20261225-002").first():
+        db.session.add(
+            SupplyBindingRequest(
+                request_no="BND20261225-002",
+                requester_role="store",
+                requester_user_id=None,
+                requester_name="周店长",
+                requester_phone="137****4096",
+                store_id=stores["社区店"].id,
+                supplier_id=supplier.id,
+                request_type="unbind",
+                reason="社区店搬迁后申请解除当前供货网络，待重新分配",
+                status="pending",
+                approval_mode="command",
+                before_binding=f"社区店 → {supplier.name}",
+                after_binding="待总部/供货商确认后重新分配供货网络",
+                created_at=now - timedelta(hours=2),
+                updated_at=now - timedelta(hours=2),
+            )
+        )
 
     db.session.add_all(
         [
@@ -605,13 +634,13 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             "store": "城西店",
             "ingredient_name": "西兰花",
             "category": "vegetable",
-            "quantity": 20,
+            "quantity": 25,
             "unit": "kg",
             "expected_at": now - timedelta(days=1, hours=4),
             "urgency": "normal",
             "note": "轻食档口蔬菜补货，批次验收合格。",
             "status": "received",
-            "supplier_quantity": 20,
+            "supplier_quantity": 25,
             "created_at": now - timedelta(days=1, hours=10),
             "shipped_at": now - timedelta(days=1, hours=7),
             "received_at": now - timedelta(days=1, hours=4),
@@ -634,24 +663,34 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             "store": "社区店",
             "ingredient_name": "巴沙鱼柳",
             "category": "seafood",
-            "quantity": 18,
+            "quantity": 20,
             "unit": "kg",
             "expected_at": now + timedelta(days=2, hours=2),
             "urgency": "normal",
             "note": "周末套餐备货；原品缺货，建议龙利鱼柳同规格替代。",
             "status": "allocating",
-            "supplier_quantity": 18,
+            "supplier_quantity": 20,
             "expected_ship_at": now + timedelta(days=1, hours=4),
             "substitute_name": "龙利鱼柳",
-            "shortage_reason": "当前可配 0kg，低于要货量 18kg；建议使用龙利鱼柳替代",
+            "shortage_reason": "当前可配 0kg，低于要货量 20kg；建议使用龙利鱼柳替代",
             "created_at": now - timedelta(days=2, hours=9),
         },
     ]
+
+    from ..services.supply_units import unit_spec
 
     prefix = now.strftime("SQ%Y%m%d")
     for index, spec in enumerate(request_specs, start=1):
         key = (spec["store"], spec["ingredient_name"])
         inv = inventory.get(key)
+        unit_meta = unit_spec(spec["ingredient_name"], spec["category"])
+        unit_factor = float(unit_meta["unit_factors"].get(spec["unit"], 1.0))
+        order_standard = round(float(spec["quantity"]) * unit_factor, 3)
+        supplier_standard = (
+            round(float(spec["supplier_quantity"]) * unit_factor, 3)
+            if spec.get("supplier_quantity") is not None
+            else 0
+        )
         # 待确认阶段只展示需求，不提前生成发货批次；确认配货后才回传批次与溯源。
         assigned = spec["status"] in {"allocating", "shipped", "received"}
         batch_no = inv.batch_no if inv and assigned else ""
@@ -685,6 +724,10 @@ def seed_supply_demo(*, force: bool = False) -> dict:
             category=spec["category"],
             quantity=spec["quantity"],
             unit=spec["unit"],
+            standard_unit="kg",
+            unit_factor=unit_factor,
+            standard_quantity=order_standard,
+            allocated_standard_quantity=supplier_standard,
             expected_at=spec["expected_at"],
             expected_ship_at=spec.get("expected_ship_at") or spec.get("shipped_at"),
             urgency=spec["urgency"],
@@ -1053,10 +1096,26 @@ def _ensure_supply_columns() -> None:
             ("supply_note", "TEXT NOT NULL DEFAULT ''"),
             ("unbind_requested_at", "DATETIME"),
             ("unbind_reason", "VARCHAR(300) NOT NULL DEFAULT ''"),
+            ("approval_mode", "VARCHAR(20) NOT NULL DEFAULT ''"),
         ):
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE supply_suppliers ADD COLUMN {name} {ddl}"))
                 logger.info("企业版供应链：已补充 supply_suppliers.%s 字段", name)
+    if "supply_binding_requests" in tables:
+        columns = {column["name"] for column in inspector.get_columns("supply_binding_requests")}
+        for name, ddl in (
+            ("approval_mode", "VARCHAR(20) NOT NULL DEFAULT 'command'"),
+            ("reviewer_role", "VARCHAR(20) NOT NULL DEFAULT ''"),
+            ("supplier_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
+            ("supplier_noted_by_user_id", "INTEGER"),
+            ("supplier_noted_by_name", "VARCHAR(40) NOT NULL DEFAULT ''"),
+            ("supplier_noted_at", "DATETIME"),
+        ):
+            if name not in columns:
+                db.session.execute(
+                    text(f"ALTER TABLE supply_binding_requests ADD COLUMN {name} {ddl}")
+                )
+                logger.info("企业版供应链：已补充 supply_binding_requests.%s 字段", name)
     if "users" in tables:
         columns = {column["name"] for column in inspector.get_columns("users")}
         for name, ddl in (
@@ -1103,6 +1162,11 @@ def _ensure_supply_columns() -> None:
             ("receipt_temperature_status", "VARCHAR(20) NOT NULL DEFAULT ''"),
             ("receipt_diff_quantity", "FLOAT NOT NULL DEFAULT 0"),
             ("receipt_note", "VARCHAR(300) NOT NULL DEFAULT ''"),
+            ("standard_unit", "VARCHAR(20) NOT NULL DEFAULT 'kg'"),
+            ("unit_factor", "FLOAT NOT NULL DEFAULT 1"),
+            ("standard_quantity", "FLOAT NOT NULL DEFAULT 0"),
+            ("allocated_standard_quantity", "FLOAT NOT NULL DEFAULT 0"),
+            ("reassign_required", "BOOLEAN NOT NULL DEFAULT 0"),
         ):
             if name not in columns:
                 db.session.execute(text(f"ALTER TABLE supply_requests ADD COLUMN {name} {ddl}"))
@@ -1115,6 +1179,27 @@ def _ensure_supply_columns() -> None:
             expiry_added = True
             logger.info("企业版供应链：已补充 supply_inventory.expiry_at 字段")
     db.session.commit()
+    if "supply_requests" in tables:
+        # 旧库升级：按标准库单位系数回填 kg 标准量，避免历史 50 袋被当成 50kg。
+        from ..services.supply_units import unit_spec
+
+        backfilled = 0
+        for item in SupplyRequest.query.filter(
+            (SupplyRequest.standard_quantity.is_(None)) | (SupplyRequest.standard_quantity <= 0)
+        ).all():
+            spec = unit_spec(item.ingredient_name, item.category)
+            factor = float(spec["unit_factors"].get(item.unit, 1.0))
+            item.standard_unit = "kg"
+            item.unit_factor = factor
+            item.standard_quantity = round(float(item.quantity) * factor, 3)
+            if item.supplier_quantity is not None:
+                item.allocated_standard_quantity = round(
+                    float(item.supplier_quantity) * factor, 3
+                )
+            backfilled += 1
+        if backfilled:
+            logger.info("企业版供应链：已回填 %s 条要货单的 kg 标准量", backfilled)
+            db.session.commit()
     if "users" in tables:
         # 旧账号没有“真实称呼”时用昵称/用户名兜底，避免资料弹窗出现空称呼。
         try:
@@ -1134,6 +1219,24 @@ def _ensure_supply_columns() -> None:
             days = EXPIRY_DAYS.get((store_name, item.ingredient_name), 30)
             item.expiry_at = utcnow() + timedelta(days=days)
         db.session.commit()
+    if "supply_requests" in tables:
+        # 历史自定义食材如果已归入标准库（例如鲳鱼），自动改为标准并办结审核，
+        # 保证门店端与指挥台待审核列表同源，不出现“标准食材仍待审核”。
+        from ..services.supply_units import is_standard_ingredient
+
+        normalized = 0
+        for item in SupplyRequest.query.filter_by(ingredient_source="custom").all():
+            if not is_standard_ingredient(item.ingredient_name):
+                continue
+            item.ingredient_source = "standard"
+            item.ingredient_review_status = "approved"
+            item.ingredient_review_note = "已归入标准食材库，无需重复审核"
+            item.ingredient_reviewed_at = item.ingredient_reviewed_at or utcnow()
+            item.updated_at = utcnow()
+            normalized += 1
+        if normalized:
+            db.session.commit()
+            logger.info("企业版供应链：已将 %s 条标准食材从自定义待审核中归并", normalized)
 
 
 def _ensure_supply_supplier() -> SupplySupplier | None:

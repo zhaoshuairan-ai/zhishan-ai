@@ -5551,6 +5551,26 @@ body.c-theme .ai-launcher-label {
   color: #ffffff !important;
 }
 
+/* 健康画像的深靛蓝 HUD 上，浮球必须用暖杏/珊瑚，不能融进蓝底。 */
+body.c-theme .ai-launcher.is-health .ai-launcher-fab {
+  color: #3a170d !important;
+  background: linear-gradient(135deg, #ffc08d, #ff7a59) !important;
+  box-shadow:
+    0 14px 30px rgba(255, 104, 69, 0.34),
+    0 0 0 6px rgba(255, 168, 112, 0.14),
+    0 0 24px rgba(255, 145, 94, 0.28) !important;
+}
+
+body.c-theme .ai-launcher.is-health .ai-launcher-fab::before {
+  border-color: rgba(255, 183, 134, 0.62) !important;
+}
+
+body.c-theme .ai-launcher.is-health .ai-launcher-label {
+  border-color: #24142f !important;
+  color: #34150c !important;
+  background: #ffd8b0 !important;
+}
+
 body.c-theme .ai-popover {
   border-color: var(--c-border) !important;
   background: #fffaf4 !important;

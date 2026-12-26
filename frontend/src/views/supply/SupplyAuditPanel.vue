@@ -7,13 +7,19 @@ import type { SupplyAuditList, SupplyAuditLog, SupplyDashboard } from '@/api/typ
 const props = defineProps<{
   dashboard: SupplyDashboard | null
   loading: boolean
+  mode?: 'admin' | 'supplier'
 }>()
 
 const emit = defineEmits<{
   refresh: []
 }>()
 
-const scope = { role: 'admin' as const }
+const isSupplierScope = computed(() => props.mode === 'supplier')
+const scope = computed(() =>
+  isSupplierScope.value
+    ? { role: 'supplier' as const }
+    : { role: 'admin' as const },
+)
 const result = ref<SupplyAuditList | null>(null)
 const loadingAudit = ref(false)
 const dateRange = ref<[string, string] | null>(null)
@@ -42,7 +48,18 @@ const ACTION_LABELS: Record<string, string> = {
   revoke_invite: '作废邀请码',
   join_store: '绑定门店',
   join_supplier: '绑定供货网络',
+  bind_enterprise: '账号绑定企业',
   assign_enterprise: '分配企业身份',
+  request_unbind: '申请解绑',
+  self_service_unbind: '门店自助解绑',
+  approve_unbind_request: '通过解绑申请',
+  reject_unbind_request: '驳回解绑申请',
+  withdraw_unbind_request: '撤回解绑申请',
+  comment_binding_request: '提交绑定处理意见',
+  set_binding_approval_mode: '切换绑定审批模式',
+  update_binding_approval_mode: '切换绑定审批模式',
+  force_unbind: '总部强制解绑',
+  forbidden: '越权拦截',
   unbind_store: '移除门店绑定',
   create_request: '提交要货',
   update_request: '修改要货',
@@ -50,9 +67,27 @@ const ACTION_LABELS: Record<string, string> = {
   accept_request: '确认接单',
   allocate_request: '确认配货',
   ship_request: '发货',
+  update_logistics: '补录物流信息',
   receive_request: '门店签收',
   update_inventory: '修改库存效期',
   reset_demo: '重置演示数据',
+  review_custom_ingredient: '审核自定义食材',
+}
+
+const OBJECT_TYPE_LABELS: Record<string, string> = {
+  binding_request: '申请单',
+  request: '要货单',
+  invite: '邀请码',
+  store: '门店',
+  supplier: '供货网络',
+  batch: '批次',
+  dashboard: '看板',
+  session: '登录会话',
+  inventory: '库存',
+  account: '企业账号',
+  store_application: '门店绑定申请',
+  custom_ingredient: '自定义食材',
+  system: '系统',
 }
 
 const ACTION_OPTIONS = computed(() => {
@@ -63,7 +98,7 @@ const ACTION_OPTIONS = computed(() => {
 })
 
 const ROLE_OPTIONS = [
-  { value: 'admin', label: '指挥台' },
+  { value: 'admin', label: '总部指挥台' },
   { value: 'supplier', label: '供货商' },
   { value: 'store', label: '门店' },
 ]
@@ -89,6 +124,7 @@ const summary = computed(() => {
   }
 })
 const currentSummaryLabel = computed(() => {
+  if (isSupplierScope.value) return '本网络范围'
   if (filters.scope_type === 'global') return '全局范围'
   if (filters.scope_type === 'store') return '门店范围'
   if (filters.scope_type === 'supplier') return '供货网络范围'
@@ -103,10 +139,14 @@ function formatTime(value?: string | null): string {
 }
 
 function userDisplay(item: SupplyAuditLog): string {
-  const name = item.username === 'demo' ? '张三' : item.username || '系统'
-  const scopeName = item.store_name || item.supplier_name || ''
-  const role = item.role === 'admin' ? '总部指挥台' : item.role_label || item.role
-  return `${name}（${role}${scopeName ? ` · ${scopeName}` : ''}）`
+  return item.username === 'demo' ? '张三' : item.username || '系统'
+}
+
+function roleDisplay(item: SupplyAuditLog): string {
+  if (item.role === 'admin') return '总部指挥台'
+  if (item.role === 'store') return '门店'
+  if (item.role === 'supplier') return '供货商'
+  return item.role_label || item.role || '未记录'
 }
 
 function nodeDisplay(item: SupplyAuditLog): { title: string; sub: string } {
@@ -120,7 +160,37 @@ function nodeDisplay(item: SupplyAuditLog): { title: string; sub: string } {
 }
 
 function actionLabel(item: SupplyAuditLog): string {
-  return item.action_label || ACTION_LABELS[item.action] || item.action
+  return item.action_label || ACTION_LABELS[item.action] || '其他操作'
+}
+
+function objectTypeLabel(item: SupplyAuditLog): string {
+  if (!item.object_type) return '—'
+  return OBJECT_TYPE_LABELS[item.object_type] || '业务对象'
+}
+
+function objectDisplay(item: SupplyAuditLog): { title: string; sub: string; raw: string } {
+  const typeLabel = objectTypeLabel(item)
+  const no = item.object_no || ''
+  const raw = [item.object_type || '', no, item.object_id ? `#${item.object_id}` : '']
+    .filter(Boolean)
+    .join(' · ')
+  if (!no) {
+    return { title: typeLabel, sub: item.object_id ? `对象 ID #${item.object_id}` : '无对象编号', raw }
+  }
+  if (item.object_type === 'store') {
+    return { title: `门店 ${item.store_name || no}`, sub: no, raw }
+  }
+  if (item.object_type === 'supplier') {
+    return { title: `供货网络 ${item.supplier_name || no}`, sub: no, raw }
+  }
+  if (item.object_type === 'binding_request') {
+    return { title: `申请单 ${no}`, sub: '绑定 / 解绑申请', raw }
+  }
+  return {
+    title: `${typeLabel} ${no}`,
+    sub: item.object_id ? `对象 ID #${item.object_id}` : typeLabel,
+    raw,
+  }
 }
 
 function resultKind(item: SupplyAuditLog): { key: string; label: string } {
@@ -187,7 +257,7 @@ function beforeAfter(item: SupplyAuditLog): { before: string; after: string } {
     }
   }
   return {
-    before: `${item.object_type || '对象'} ${item.object_no || ''}`.trim() || '操作前状态',
+    before: objectDisplay(item).title || '操作前状态',
     after: `已记录「${actionLabel(item)}」`,
   }
 }
@@ -208,7 +278,7 @@ async function load(): Promise<void> {
         page: filters.page,
         per_page: filters.per_page,
       },
-      scope,
+      scope.value,
     )
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '审计日志加载失败')
@@ -281,17 +351,18 @@ async function exportCsv(): Promise<void> {
         page: 1,
         per_page: 500,
       },
-      scope,
+      scope.value,
     )
-    const header = ['时间', '用户', '角色', '范围节点', '操作', '操作代码', '对象类型', '对象编号', '对象ID', '结果', '失败原因/详情', 'IP', 'UA']
+    const header = ['时间', '操作人', '角色', '范围节点', '操作', '操作代码', '对象', '对象类型', '对象编号', '对象ID', '结果', '失败原因/详情', 'IP', 'UA']
     const rows = data.items.map((item) => [
       formatTime(item.created_at),
       userDisplay(item),
-      item.role_label,
-      nodeDisplay(item).title,
+      roleDisplay(item),
+      `${nodeDisplay(item).title} · ${nodeDisplay(item).sub}`,
       actionLabel(item),
       item.action,
-      item.object_type,
+      objectDisplay(item).title,
+      objectTypeLabel(item),
       item.object_no,
       item.object_id ?? '',
       resultKind(item).label,
@@ -322,9 +393,15 @@ onMounted(load)
   <section id="supply-audit" class="audit-panel">
     <header class="panel-head">
       <div>
-        <span class="kicker">AUDIT TRAIL · 全链路操作审计</span>
-        <h2>审计日志</h2>
-        <p>覆盖登录、看板与详情查看、门店/网络绑定、接单、配货、发货、签收、邀请码刷新与作废、库存变动。</p>
+        <span class="kicker">{{ isSupplierScope ? 'NETWORK AUDIT · 本网络操作留痕' : 'AUDIT TRAIL · 全链路操作审计' }}</span>
+        <h2>{{ isSupplierScope ? '本网络审计' : '审计日志' }}</h2>
+        <p>
+          {{
+            isSupplierScope
+              ? '只读展示本供货网络及绑定门店的接单、配货、发货、签收、绑定申请与邀请码操作；不读取其他网络或指挥台全局日志。'
+              : '覆盖登录、看板与详情查看、门店/网络绑定、接单、配货、发货、签收、邀请码刷新与作废、库存变动。'
+          }}
+        </p>
       </div>
       <div class="head-actions">
         <span class="scope-chip">累计 {{ summary.total }} 条 · 今日 {{ summary.operationsToday }} 条</span>
@@ -335,7 +412,8 @@ onMounted(load)
 
     <div class="summary-grid">
       <article class="summary-card">
-        <span>审计累计</span><strong>{{ summary.total }}</strong><small>重置演示后基线 49 条</small>
+        <span>审计累计</span><strong>{{ summary.total }}</strong>
+        <small>{{ isSupplierScope ? '仅本网络 + 绑定门店' : '重置演示后基线 49 条' }}</small>
       </article>
       <article class="summary-card coral">
         <span>今日新增操作</span><strong>{{ summary.operationsToday }}</strong><small>含重置、登录与身份切换</small>
@@ -353,19 +431,19 @@ onMounted(load)
 
     <div class="filter-card">
       <div class="filter-row">
-        <label>
+        <label v-if="!isSupplierScope">
           <span>范围 / 节点</span>
           <el-select v-model="filters.scope_type" placeholder="全部范围" size="small">
             <el-option v-for="item in SCOPE_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </label>
-        <label>
+        <label v-if="!isSupplierScope">
           <span>角色</span>
           <el-select v-model="filters.role" placeholder="全部角色" clearable size="small">
             <el-option v-for="item in ROLE_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </label>
-        <label>
+        <label v-if="!isSupplierScope">
           <span>门店</span>
           <el-select v-model="filters.store_id" placeholder="全部门店" clearable size="small">
             <el-option v-for="store in dashboard?.stores || []" :key="store.id" :label="store.name" :value="store.id" />
@@ -412,8 +490,9 @@ onMounted(load)
       <div class="audit-table">
         <div class="audit-head">
           <span>时间</span>
-          <span>用户 / 角色</span>
-          <span>范围节点</span>
+          <span>操作人</span>
+          <span>角色</span>
+          <span>范围 / 节点</span>
           <span>操作</span>
           <span>对象</span>
           <span>结果</span>
@@ -424,7 +503,9 @@ onMounted(load)
             <span class="time-cell">{{ formatTime(item.created_at) }}</span>
             <span class="user-cell">
               <b>{{ userDisplay(item) }}</b>
-              <small>{{ item.role_label }}<template v-if="item.user_id"> · 用户ID #{{ item.user_id }}</template></small>
+            </span>
+            <span class="role-cell">
+              <b>{{ roleDisplay(item) }}</b>
             </span>
             <span class="scope-cell">
               <b>{{ nodeDisplay(item).title }}</b>
@@ -434,11 +515,12 @@ onMounted(load)
               <b>{{ actionLabel(item) }}</b>
               <small>{{ item.action }}</small>
             </span>
-            <span class="object-cell">
+            <span class="object-cell" :title="objectDisplay(item).raw">
               <button v-if="item.object_no" type="button" @click.stop="copyObject(item.object_no)">
-                {{ item.object_no }} <el-icon><CopyDocument /></el-icon>
+                {{ objectDisplay(item).title }} <el-icon><CopyDocument /></el-icon>
               </button>
-              <small>{{ item.object_type || '—' }}<template v-if="item.object_id"> · ID #{{ item.object_id }}</template></small>
+              <b v-else>{{ objectDisplay(item).title }}</b>
+              <small>{{ objectDisplay(item).sub }}</small>
             </span>
             <span class="result-cell">
               <span class="result-tag" :class="resultKind(item).key">{{ resultKind(item).label }}</span>
@@ -468,7 +550,11 @@ onMounted(load)
 
     <aside class="audit-note">
       <el-icon><Lock /></el-icon>
-      审计日志仅指挥台可见；门店与供货商无法读取全局日志，后端会按角色返回 403。
+      {{
+        isSupplierScope
+          ? '本网络审计只读，只展示当前供货网络及绑定门店记录；其他网络与指挥台全局日志不可读。'
+          : '全局审计仅指挥台可见；门店与供货商的网络审计按 supplier_id 隔离，后端按角色过滤。'
+      }}
       成功 / 失败 / 已拒绝分别着色，失败原因保留在详情中。
     </aside>
 
@@ -482,12 +568,12 @@ onMounted(load)
           <span class="result-tag" :class="resultKind(viewing).key">{{ resultKind(viewing).label }}</span>
         </div>
         <dl class="detail-grid">
-          <div><dt>用户</dt><dd>{{ userDisplay(viewing) }}</dd></div>
-          <div><dt>角色</dt><dd>{{ viewing.role_label }}（{{ viewing.role }}）</dd></div>
+          <div><dt>操作人</dt><dd>{{ userDisplay(viewing) }}</dd></div>
+          <div><dt>角色</dt><dd>{{ roleDisplay(viewing) }}</dd></div>
           <div><dt>范围节点</dt><dd>{{ nodeDisplay(viewing).title }} · {{ nodeDisplay(viewing).sub }}</dd></div>
           <div><dt>门店 ID</dt><dd>{{ viewing.store_id ?? '—（非门店节点）' }}</dd></div>
           <div><dt>供货网络 ID</dt><dd>{{ viewing.supplier_id ?? '—（非网络节点）' }}</dd></div>
-          <div><dt>对象</dt><dd>{{ viewing.object_type || '—' }}{{ viewing.object_no ? ` · ${viewing.object_no}` : '' }}</dd></div>
+          <div><dt>对象</dt><dd>{{ objectDisplay(viewing).title }}<template v-if="objectDisplay(viewing).sub"> · {{ objectDisplay(viewing).sub }}</template></dd></div>
           <div><dt>对象 ID</dt><dd>{{ viewing.object_id ?? '—' }}</dd></div>
           <div><dt>IP</dt><dd>{{ viewing.ip || '未记录' }}</dd></div>
           <div class="wide"><dt>UA</dt><dd>{{ viewing.user_agent || '未单独采集' }}</dd></div>
@@ -536,16 +622,16 @@ onMounted(load)
 .filter-actions { display: flex; align-items: center; gap: 5px; }
 .filter-result-note { margin-right: 4px; color: #8da095; font-size: 8px; }
 .audit-card { border: 1px solid #e0ebe4; border-radius: 14px; background: #fff; overflow: hidden; }
-.audit-head, .audit-row { display: grid; grid-template-columns: 0.85fr 1.22fr 0.9fr 0.8fr 0.9fr 0.52fr 1.5fr; gap: 8px; align-items: center; padding: 8px 12px; }
+.audit-head, .audit-row { display: grid; grid-template-columns: 0.82fr 0.82fr 0.78fr 1.05fr 0.9fr 1.35fr 0.52fr 1.4fr; gap: 7px; align-items: center; padding: 8px 12px; }
 .audit-head { color: #718b7d; background: #f4fbf7; font-size: 8px; font-weight: 650; }
 .audit-list { display: flex; flex-direction: column; }
 .audit-row { border-top: 1px solid #f0f5f2; font-size: 8px; cursor: pointer; }
 .audit-row:hover { background: #f9fdfa; }
 .time-cell { color: #6f8879; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 8px; }
-.user-cell, .scope-cell, .action-cell, .object-cell, .detail-cell { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.user-cell, .role-cell, .scope-cell, .action-cell, .object-cell, .detail-cell { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
 .audit-row b { overflow: hidden; color: #345842; font-size: 9px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .audit-row small { overflow: hidden; color: #8ea397; font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
-.object-cell button { display: flex; align-items: center; gap: 2px; padding: 0; border: 0; overflow: hidden; color: #1b7356; background: transparent; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.object-cell button { display: flex; align-items: center; gap: 2px; padding: 0; border: 0; overflow: hidden; color: #1b7356; background: transparent; font-family: inherit; font-size: 8.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .result-tag { display: inline-block; width: fit-content; padding: 2px 6px; border-radius: 999px; font-size: 8px; font-weight: 650; white-space: nowrap; }
 .result-tag.success { color: #1f7b59; background: #e2f6ec; }
 .result-tag.failed { color: #aa4935; background: #fff0eb; }

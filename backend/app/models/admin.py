@@ -37,6 +37,9 @@ AUDIT_ACTIONS = {
     "record.review": "审核分析记录",
     "record.delete": "删除分析记录",
     "feedback.resolve": "处理用户反馈",
+    "prompt.publish": "发布 Prompt 模板",
+    "prompt.update": "修改 Prompt 模板",
+    "prompt.draft": "转为 Prompt 草稿",
 }
 
 AUDIT_RESULTS = {"success": "成功", "failure": "失败", "denied": "被拒绝"}
@@ -58,6 +61,7 @@ AUDIT_TARGET_LABELS = {
     "rule": "核查规则",
     "feedback": "用户反馈",
     "admin_session": "管理员会话",
+    "prompt": "Prompt 模板",
 }
 
 AUDIT_FIELD_LABELS = {
@@ -123,8 +127,8 @@ def format_audit_detail(
 
     if action.endswith(".delete"):
         if target_type == "user":
-            name = data.get("username") or target_id
-            return f"删除对象：用户 {name}".strip()
+            name = data.get("username") or "未知用户"
+            return f"删除对象：用户 {name}（UID {target_id}）".strip()
         name = data.get("title") or data.get("food_name") or data.get("name") or target_id
         label = AUDIT_TARGET_LABELS.get(target_type, "对象")
         return f"删除对象：{label}「{name}」".strip()
@@ -154,10 +158,23 @@ def format_audit_detail(
     return "；".join(parts)
 
 
-def audit_target_label(target_type: str, target_id: str) -> str:
+def audit_target_label(target_type: str, target_id: str, detail: dict | None = None) -> str:
+    """对象标签优先使用删除/操作时的名称与 UID 快照，避免 ID 被复用后误认。"""
+    data = detail or {}
+    if target_type == "user":
+        username = str(data.get("username") or "").strip()
+        if username and target_id:
+            return f"用户 {username}（UID {target_id}）"
+        if username:
+            return f"用户 {username}"
+        return f"用户 UID {target_id}" if target_id else "用户"
     label = AUDIT_TARGET_LABELS.get(target_type)
     if not label:
         return target_id or ""
+    name = str(data.get("title") or data.get("food_name") or data.get("name") or "").strip()
+    if name:
+        suffix = f"（#{target_id}）" if target_id else ""
+        return f"{label}「{name}」{suffix}"
     return f"{label} #{target_id}" if target_id else label
 
 
@@ -189,6 +206,7 @@ class AuditLog(db.Model):
             "target_label": audit_target_label(
                 self.target_type,
                 self.target_id,
+                self.detail or {},
             ),
             "detail": self.detail or {},
             "detail_text": format_audit_detail(

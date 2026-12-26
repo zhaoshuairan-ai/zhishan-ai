@@ -9,7 +9,8 @@ import { cachedUser } from '@/api/client'
  * 1. 只有这个 store 可以请求、选择、降级和持久化城市天气；
  * 2. 页面只读 current / cityWeather，不再各自维护城市或温度；
  * 3. 用户主动选中的城市会写入 localStorage，刷新、返回其他页面都保持不变；
- * 4. 天气接口失败时统一回落到 DEFAULT_CITY，并只发一条轻提示。
+ * 4. 定位结果只生成“是否切换”的建议，用户确认前绝不改写全局城市；
+ * 5. 天气接口失败时保留当前城市，只标记天气暂不可用并发一条去重提示。
  */
 export interface SystemWeather {
   city: string
@@ -47,24 +48,37 @@ export interface WeatherNotice {
   text: string
 }
 
+/**
+ * 定位结果与全局城市不一致时，只生成这一条待确认建议。
+ * 在用户明确点“同步为定位城市”之前，绝不改写全局城市。
+ */
+export interface WeatherLocationSuggestion {
+  city: WeatherCity
+  currentCity: string
+  mode: 'auto' | 'manual'
+}
+
 /** 下拉里的固定城市；如果定位到列表外城市，组件会自动补一项当前城市。 */
 export const WEATHER_CITIES: WeatherCity[] = [
+  { name: '唐山', adcode: '130200' },
   { name: '北京', adcode: '110000' },
   { name: '上海', adcode: '310000' },
   { name: '广州', adcode: '440100' },
   { name: '成都', adcode: '510100' },
-  { name: '唐山', adcode: '130200' },
 ]
 
 const CACHE_KEY = 'fsai_system_weather_v3'
-const SELECTION_KEY = 'fsai_weather_city_v1'
+// v2 起只有“用户主动选城/确认定位”才会写入，旧版自动 IP 选城结果全部忽略。
+const SELECTION_KEY = 'fsai_weather_city_v2'
 const SNAPSHOT_KEY = 'fsai_weather_city_snapshots_v1'
-const LEGACY_CACHE_KEYS = ['fsai_system_weather_v2']
+/** 自动定位只允许在首次进入时尝试一次；失败/取消也写入，避免每次刷新重复弹窗。 */
+const AUTO_LOCATE_KEY = 'fsai_weather_auto_located_v1'
+const LEGACY_CACHE_KEYS = ['fsai_system_weather_v2', 'fsai_weather_city_v1']
 const CACHE_TTL = 15 * 60 * 1000
 const AMAP_KEY = String(
   import.meta.env.VITE_AMAP_REST_KEY || import.meta.env.VITE_AMAP_KEY || '',
 ).trim()
-const DEFAULT_CITY: WeatherCity = { name: '北京', adcode: '110000' }
+const DEFAULT_CITY: WeatherCity = { name: '唐山', adcode: '130200' }
 
 const PLACEHOLDER_WEATHER: SystemWeather = {
   city: '当前位置',
@@ -81,10 +95,10 @@ const PLACEHOLDER_WEATHER: SystemWeather = {
 
 /** 演示账号首屏快照：不等接口、不出现“当前位置/正在同步”的中间态。 */
 const DEMO_WEATHER: SystemWeather = {
-  city: '北京',
-  adcode: '110000',
+  city: '唐山',
+  adcode: '130200',
   emoji: '☀️',
-  temperature: -1,
+  temperature: -7,
   description: '晴',
   condition: 'sunny',
   severe: false,
@@ -160,6 +174,24 @@ function readSelection(): WeatherCity | null {
   }
 }
 
+function hasAutoLocated(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    return window.localStorage.getItem(AUTO_LOCATE_KEY) === '1'
+  } catch {
+    return true
+  }
+}
+
+function markAutoLocated() {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(AUTO_LOCATE_KEY, '1')
+  } catch {
+    /* 隐私模式下仅在本次 store 生命周期内生效 */
+  }
+}
+
 function readSnapshots(): Record<string, CityWeatherSnapshot> {
   if (typeof window === 'undefined') return {}
   try {
@@ -203,17 +235,12 @@ function isDemoUser(): boolean {
   return Boolean(cachedUser<{ is_demo?: boolean }>()?.is_demo)
 }
 
-function hasCustomSelection(): boolean {
-  const selected = readSelection()
-  return Boolean(selected && selected.adcode !== DEFAULT_CITY.adcode)
-}
-
 function initialWeather(): SystemWeather {
-  // 演示账号首帧就固定为北京 -1℃ 晴，避免先闪一下“上海/正在同步”再被覆盖。
-  // 但用户主动定位/选过其他城市后，必须尊重已保存的选择，刷新不能又跳回北京。
-  if (isDemoUser() && !hasCustomSelection()) return { ...DEMO_WEATHER, updatedAt: Date.now() }
   const cached = readCache()
   const selected = readSelection()
+  // 演示账号首帧固定唐山 -7℃ 晴；但用户主动选过的城市优先于演示快照，
+  // 否则刷新页面后刚切的城市会被悄悄改回唐山。
+  if (isDemoUser() && !selected) return { ...DEMO_WEATHER, updatedAt: Date.now() }
 
   if (cached && (!selected || cached.adcode === selected.adcode)) {
     return cached
@@ -226,7 +253,13 @@ function initialWeather(): SystemWeather {
       description: '正在同步实时天气',
     }
   }
-  return { ...PLACEHOLDER_WEATHER }
+  // 没有保存城市时也先落在默认城市，不再显示“当前位置”。
+  // 自动定位只作为建议，不能把全局城市从唐山静默改成 IP 城市。
+  return {
+    ...PLACEHOLDER_WEATHER,
+    city: DEFAULT_CITY.name,
+    adcode: DEFAULT_CITY.adcode,
+  }
 }
 
 export const useWeatherStore = defineStore('weather', () => {
@@ -240,9 +273,11 @@ export const useWeatherStore = defineStore('weather', () => {
   const initialized = ref(Boolean(cached?.updatedAt))
   const errorMessage = ref('')
   const notice = ref<WeatherNotice | null>(null)
-  // 演示账号的评审天气快照：仅作为首次进入的北京默认值，保证 360 舱、首页、
+  const locationSuggestion = ref<WeatherLocationSuggestion | null>(null)
+  const autoLocateDone = ref(hasAutoLocated())
+  // 演示账号的评审天气快照：仅作为首次进入的唐山默认值，保证 360 舱、首页、
   // 厨房和移动端口径一致；用户主动定位/选城后立即解除，之后走高德实时天气。
-  const demoPinned = ref(isDemoUser() && !hasCustomSelection())
+  const demoPinned = ref(isDemoUser() && !selection.value)
 
   // 升级后不再读取旧版天气缓存，顺手清掉，避免旧城市/旧温度残留在 localStorage。
   if (typeof window !== 'undefined') {
@@ -319,6 +354,30 @@ export const useWeatherStore = defineStore('weather', () => {
     return next
   }
 
+  /**
+   * 天气接口失败时保留当前全局城市，只把天气标记为暂不可用。
+   * 这里绝不能调用 setSelection，否则一次网络抖动就会把用户城市改回唐山。
+   */
+  function markUnavailable(city: WeatherCity, message: string) {
+    if (demoPinned.value) return
+    const target: WeatherCity = {
+      name: normalizeCityName(city.name) || DEFAULT_CITY.name,
+      adcode: String(city.adcode || DEFAULT_CITY.adcode),
+    }
+    current.value = {
+      ...PLACEHOLDER_WEATHER,
+      city: target.name,
+      adcode: target.adcode,
+      description: '天气暂不可用',
+      source: 'unavailable',
+      origin: current.value.origin === 'user' ? 'user' : 'fallback',
+      updatedAt: Date.now(),
+    }
+    errorMessage.value = message
+    pushNotice(message)
+    persist(current.value)
+  }
+
   function applyWeather(
     next: Omit<Partial<SystemWeather>, 'temperature'> & {
       city: string
@@ -365,19 +424,15 @@ export const useWeatherStore = defineStore('weather', () => {
     }
   }
 
-  /** 演示账号初始快照：只作为首屏默认，用户定位/选城后自动解除。 */
+  /** 演示账号固定快照：全站统一唐山 -7℃ 晴，保证截图/讲解口径一致。 */
   function applyDemoWeather() {
-    // 已经保存了其他城市的主动选择时，不能用演示快照把用户定位结果盖回北京。
-    if (hasCustomSelection()) {
-      demoPinned.value = false
-      return
-    }
     demoPinned.value = false
+    locationSuggestion.value = null
     applyWeather(
       {
-        city: '北京',
+        city: '唐山',
         adcode: DEFAULT_CITY.adcode,
-        temperature: -1,
+        temperature: -7,
         description: '晴',
       },
       'cache',
@@ -447,46 +502,20 @@ export const useWeatherStore = defineStore('weather', () => {
     return true
   }
 
-  async function fallbackToDefault(message: string) {
-    if (demoPinned.value) return
-    const requestId = ++requestSeq
-    const fallback = setSelection(DEFAULT_CITY)
-    clearCurrentCache()
-    setPending(fallback, 'fallback')
-    loading.value = true
-    errorMessage.value = message
-    pushNotice(message)
-    try {
-      if (AMAP_KEY) {
-        await loadCity(fallback.adcode, fallback.name, {
-          origin: 'fallback',
-          requestId,
-        })
-      } else {
-        throw new Error('weather key missing')
-      }
-    } catch {
-      if (requestId === requestSeq) {
-        current.value = {
-          ...PLACEHOLDER_WEATHER,
-          city: fallback.name,
-          adcode: fallback.adcode,
-          description: '天气暂不可用',
-          source: 'unavailable',
-          origin: 'fallback',
-          updatedAt: Date.now(),
-        }
-        persist(current.value)
-      }
-    } finally {
-      if (requestId === requestSeq) loading.value = false
-    }
-  }
-
   async function selectCity(city: WeatherCity): Promise<boolean> {
-    // 用户主动选城必须解除演示快照，否则请求成功也会被 applyWeather 拦截。
-    clearDemoWeather()
     const target = setSelection(city)
+    locationSuggestion.value = null
+    // 同一城市重复点击不再发请求、不再改 updatedAt，避免无意义的联动刷新。
+    if (
+      current.value.adcode === target.adcode &&
+      normalizeCityName(current.value.city) === target.name &&
+      current.value.source !== 'pending'
+    ) {
+      errorMessage.value = ''
+      return true
+    }
+    // 用户主动切换到不同城市时才解除演示快照。
+    clearDemoWeather()
     const requestId = ++requestSeq
     clearCurrentCache()
     setPending(target, 'user')
@@ -498,8 +527,10 @@ export const useWeatherStore = defineStore('weather', () => {
         requestId,
       })
     } catch {
+      // 选城失败也保留用户选中的城市，只提示天气暂不可用；
+      // 不再静默回落唐山，避免“北京/唐山/唐山市”来回漂移。
       if (requestId === requestSeq) {
-        await fallbackToDefault(`「${target.name}」天气获取失败，已统一回到${DEFAULT_CITY.name}`)
+        markUnavailable(target, `「${target.name}」天气获取失败，已保留该城市，可稍后重试`)
       }
       return false
     } finally {
@@ -529,7 +560,7 @@ export const useWeatherStore = defineStore('weather', () => {
    * 个人资料默认城市 → 全局天气。
    *
    * 这是天气与健康画像/仪表盘/食谱规划保持同城的入口：资料里的城市变化时，
-   * 主动切换全局天气，而不是让页面继续停留在 IP 定位或默认北京。
+   * 主动切换全局天气，而不是让页面继续停留在 IP 定位或默认唐山。
    */
   async function preferCityByName(
     name: string,
@@ -537,8 +568,12 @@ export const useWeatherStore = defineStore('weather', () => {
   ): Promise<boolean> {
     const normalized = normalizeCityName(name)
     if (!normalized) return false
-    // 用户/资料主动切换城市时解除演示快照，回到真实天气。
-    demoPinned.value = false
+    // 用户手动选过的城市优先；资料里的默认城市只能在“尚未建立全局城市”时补位，
+    // 不能每次登录都强制覆盖用户刚刚选中的城市。
+    if (selection.value && normalizeCityName(selection.value.name) !== normalized) return false
+    if (normalizeCityName(current.value.city) === normalized) return true
+    if (current.value.adcode && current.value.source !== 'pending' && !options.force) return false
+    if (current.value.origin === 'user' && !options.force) return false
     let target: WeatherCity | null = null
     try {
       target = await resolveCityByName(normalized)
@@ -547,13 +582,6 @@ export const useWeatherStore = defineStore('weather', () => {
     }
     if (!target) return false
     if (normalizeCityName(current.value.city) === target.name) return true
-    if (!options.force && current.value.origin === 'user') return false
-    // 首次启动（尚未 ensureLoaded）只落 selection，由 store 统一发起唯一一次请求。
-    if (!initialized.value || !selection.value) {
-      const selected = setSelection(target)
-      setPending(selected, 'auto')
-      return true
-    }
     return selectCity(target)
   }
 
@@ -655,98 +683,148 @@ export const useWeatherStore = defineStore('weather', () => {
     }
   }
 
+  /**
+   * 首次初始化只加载“已保存城市 / 默认城市”的天气，绝不在这里用 IP 结果覆盖全局城市。
+   * 定位结果另走 autoLocateOnce → 用户确认，保证同城不提示、异城只问一次。
+   */
   async function ensureLoaded(force = false) {
     if (demoPinned.value) return
     if (inflight) return inflight
-    if (!force && initialized.value && !stale.value && ready.value) return
-    if (!force && !ready.value && !AMAP_KEY) {
-      initialized.value = true
-      errorMessage.value = '当前环境未配置天气服务'
-      await fallbackToDefault(`天气服务未配置，已统一显示默认城市${DEFAULT_CITY.name}`)
+    if (!force && initialized.value && !stale.value && ready.value) {
+      void autoLocateOnce()
       return
     }
     if (typeof window === 'undefined') return
 
     initialized.value = true
+    if (!AMAP_KEY) {
+      markUnavailable(
+        {
+          name: current.value.city || DEFAULT_CITY.name,
+          adcode: current.value.adcode || DEFAULT_CITY.adcode,
+        },
+        '当前环境未配置天气服务，已保留当前全局城市',
+      )
+      void autoLocateOnce()
+      return
+    }
+
     loading.value = true
     inflight = (async () => {
       const requestId = ++requestSeq
+      const selected = selection.value
+      // 没有保存城市时先加载默认城市的真实天气，再异步给出定位建议。
+      const target: WeatherCity = selected
+        ? { name: normalizeCityName(selected.name), adcode: String(selected.adcode) }
+        : {
+            name: current.value.city || DEFAULT_CITY.name,
+            adcode: current.value.adcode || DEFAULT_CITY.adcode,
+          }
       try {
-        const selected = selection.value
-        if (selected) {
-          setPending(selected, current.value.origin === 'user' ? 'user' : 'auto')
-          await loadCity(selected.adcode, selected.name, {
-            origin: current.value.origin === 'user' ? 'user' : 'auto',
-            requestId,
-          })
-          return
-        }
-
-        const resolved = await resolveByIp()
-        if (requestId !== requestSeq) return
-        // 等待 IP 定位期间，个人资料默认城市可能刚写入 selection；
-        // 此时必须以资料城市为准，不能让迟到的 IP 结果把唐山覆盖回上海/北京。
-        const preferredDuringResolve = selection.value
-        if (preferredDuringResolve) {
-          setPending(preferredDuringResolve, 'auto')
-          await loadCity(preferredDuringResolve.adcode, preferredDuringResolve.name, {
-            origin: 'auto',
-            requestId,
-          })
-          return
-        }
-        if (resolved) {
-          const target = setSelection(resolved)
-          setPending(target, 'auto')
-          await loadCity(target.adcode, target.name, { origin: 'auto', requestId })
-          return
-        }
-        await fallbackToDefault(`定位失败，已统一显示默认城市${DEFAULT_CITY.name}`)
+        setPending(target, selected ? 'user' : 'fallback')
+        await loadCity(target.adcode, target.name, {
+          origin: selected ? 'user' : 'fallback',
+          requestId,
+        })
       } catch {
         if (requestId === requestSeq) {
-          await fallbackToDefault(`实时天气暂不可用，已统一显示默认城市${DEFAULT_CITY.name}`)
+          markUnavailable(target, '实时天气暂不可用，已保留当前全局城市，可稍后重试')
         }
       } finally {
-        // 降级会递增 requestSeq，这里必须无条件释放 inflight，否则之后永远返回旧 Promise。
         inflight = null
         if (requestId === requestSeq) loading.value = false
+        void autoLocateOnce()
       }
     })()
     return inflight
   }
 
-  /** 精确定位（城市选择器里的“定位当前城市”）。 */
-  async function locate() {
-    if (locating.value) return
-    // 精确定位是用户主动操作，先解除演示快照；否则后面的 setPending/applyWeather 都会被拦截。
-    clearDemoWeather()
+  /**
+   * 首次进入最多尝试一次 IP 定位，只生成“是否切换”的建议。
+   * 自动定位不弹权限框、不改 selection、不改 current，也不发 Toast。
+   */
+  async function autoLocateOnce() {
+    if (demoPinned.value || autoLocateDone.value) return
+    // 用户资料可能比天气请求晚到；演示账号无论早晚都不能被 IP 定位改写。
+    if (isDemoUser()) {
+      autoLocateDone.value = true
+      markAutoLocated()
+      return
+    }
+    // 用户已经手动选城或已有明确全局城市时，尊重用户选择，不再自动打扰。
+    if (selection.value || current.value.origin === 'user') {
+      autoLocateDone.value = true
+      markAutoLocated()
+      return
+    }
+    autoLocateDone.value = true
+    markAutoLocated()
+    if (!AMAP_KEY) return
+    try {
+      const resolved = await resolveByIp()
+      if (!resolved) return
+      // IP 请求期间用户可能已经手动选城；迟到的自动定位结果不得再弹确认。
+      if (demoPinned.value || selection.value || String(current.value.origin) === 'user') return
+      const currentName = normalizeCityName(current.value.city)
+      if (resolved.name === currentName) return
+      locationSuggestion.value = {
+        city: resolved,
+        currentCity: currentName || DEFAULT_CITY.name,
+        mode: 'auto',
+      }
+    } catch {
+      /* 自动定位失败保持静默：全局城市不变，也不反复提示 */
+    }
+  }
+
+  /** 精确定位（城市选择器里的“定位当前城市”）。结果只进入待确认建议。 */
+  async function locate(): Promise<WeatherCity | null> {
+    if (locating.value) return null
     locating.value = true
-    loading.value = true
-    const requestId = ++requestSeq
+    errorMessage.value = ''
+    locationSuggestion.value = null
     try {
       const resolved = (await locateByBrowser()) || (await resolveByIp())
-      if (requestId !== requestSeq) return
       if (!resolved) {
-        // 定位失败时保留当前城市，不要静默把用户切回北京。
-        const message = '定位失败，请允许浏览器定位权限，或在城市列表手动选择唐山等城市'
-        errorMessage.value = message
-        pushNotice(message)
-        return
-      }
-      const target = setSelection(resolved)
-      clearCurrentCache()
-      setPending(target, 'auto')
-      await loadCity(target.adcode, target.name, { origin: 'auto', requestId })
-    } catch {
-      if (requestId === requestSeq) {
+        // 定位失败时保留当前城市，不静默回落默认城市；提示由全局去重 Toast 负责。
         const message = '定位失败，请允许浏览器定位权限，或在城市列表手动选择城市'
         errorMessage.value = message
         pushNotice(message)
+        return null
       }
+      const currentName = normalizeCityName(current.value.city)
+      if (resolved.name === currentName) {
+        errorMessage.value = `已定位到${resolved.name}，与当前全局城市一致`
+        return resolved
+      }
+      locationSuggestion.value = {
+        city: resolved,
+        currentCity: currentName || DEFAULT_CITY.name,
+        mode: 'manual',
+      }
+      return resolved
+    } catch {
+      const message = '定位失败，请允许浏览器定位权限，或在城市列表手动选择城市'
+      errorMessage.value = message
+      pushNotice(message)
+      return null
     } finally {
-      if (requestId === requestSeq) loading.value = false
       locating.value = false
     }
+  }
+
+  function dismissLocationSuggestion() {
+    locationSuggestion.value = null
+  }
+
+  /** 用户确认“同步为定位城市”后才真正切换全局城市，且只更新天气，不动今日方案。 */
+  async function confirmLocationSuggestion(): Promise<boolean> {
+    const suggestion = locationSuggestion.value
+    if (!suggestion) return false
+    locationSuggestion.value = null
+    const ok = await selectCity(suggestion.city)
+    errorMessage.value = ok ? '' : `「${suggestion.city.name}」天气暂不可用，已保留该城市`
+    return ok
   }
 
   function snapshotFor(adcode: string): CityWeatherSnapshot | null {
@@ -797,8 +875,28 @@ export const useWeatherStore = defineStore('weather', () => {
     }
   }
 
-  function refresh() {
-    return ensureLoaded(true)
+  /**
+   * 刷新只更新“当前城市”的天气数据，不重新定位、不改城市、不改今日方案。
+   * 失败时保留上一份可用天气，避免一次刷新把全站城市/温度打回默认值。
+   */
+  async function refresh() {
+    if (demoPinned.value) return
+    if (!current.value.adcode) return ensureLoaded()
+    const requestId = ++requestSeq
+    loading.value = true
+    try {
+      await loadCity(current.value.adcode, current.value.city, {
+        origin: current.value.origin,
+        requestId,
+      })
+    } catch {
+      if (requestId === requestSeq) {
+        errorMessage.value = '天气刷新失败，已保留当前城市与上次天气'
+        pushNotice(errorMessage.value)
+      }
+    } finally {
+      if (requestId === requestSeq) loading.value = false
+    }
   }
 
   return {
@@ -813,6 +911,7 @@ export const useWeatherStore = defineStore('weather', () => {
     stale,
     errorMessage,
     notice,
+    locationSuggestion,
     isConfigured,
     applyWeather,
     applyDemoWeather,
@@ -823,6 +922,8 @@ export const useWeatherStore = defineStore('weather', () => {
     hydrateCityWeather,
     snapshotFor,
     locate,
+    dismissLocationSuggestion,
+    confirmLocationSuggestion,
     preferCityByName,
     refresh,
   }

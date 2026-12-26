@@ -9,10 +9,12 @@ import {
 } from '@/api/admin'
 import { ApiError } from '@/api/client'
 import { useBreakpoint } from '@/composables/useBreakpoint'
+import { formatShanghaiDateTime } from '@/utils/datetime'
 import AdminRulesView from './AdminRulesView.vue'
 
 const { isMobile } = useBreakpoint()
 const activeSection = ref<'knowledge' | 'rules'>('knowledge')
+const rulesCount = ref(25)
 const loading = ref(false)
 const errorMessage = ref('')
 const items = ref<AdminKnowledgeItem[]>([])
@@ -25,6 +27,8 @@ const total = ref(0)
 const filters = reactive({ q: '', category: '', status: '', source: '', verification: '' })
 
 const dialogOpen = ref(false)
+const viewOpen = ref(false)
+const viewing = ref<AdminKnowledgeItem | null>(null)
 const editing = ref<AdminKnowledgeItem | null>(null)
 const saving = ref(false)
 const estimatingNutrition = ref(false)
@@ -110,6 +114,57 @@ const statusTabs = computed(() => [
   { value: 'pending', label: '待审核', count: stats.value.pending ?? stats.value.draft ?? 0 },
   { value: 'offline', label: '已下架', count: stats.value.offline || 0 },
 ])
+
+const CATEGORY_SHORT_LABELS: Record<string, string> = {
+  dish: '菜品',
+  ingredient: '配料',
+  additive: '添加剂',
+  nutrition: '术语',
+  safety: '科普',
+  label_rule: '规则',
+}
+
+const categorySummary = computed(() =>
+  (stats.value.category_counts || [])
+    .map((item) => `${CATEGORY_SHORT_LABELS[item.value] || item.label}${item.count}`)
+    .join(' + '),
+)
+
+function sourceShortName(entry: AdminKnowledgeItem) {
+  const text = String(entry.source_name || '').trim()
+  const match = text.match(/GB\s*\d{4,5}(?:[.\-]\d{4})?/i)
+  if (match) return match[0].replace(/[.-]\d{4}$/, '')
+  return text.length > 24 ? `${text.slice(0, 24)}…` : text || '未标注来源'
+}
+
+function sourceMeta(entry: AdminKnowledgeItem) {
+  const parts = [
+    entry.source_type_label || (entry.is_ai_generated ? 'AI 生成' : '权威库'),
+    entry.source_name || '未标注来源',
+    entry.verification_label,
+  ]
+  if (entry.source_url) parts.push(`来源链接：${entry.source_url}`)
+  return parts.filter(Boolean).join(' · ')
+}
+
+function openView(entry: AdminKnowledgeItem) {
+  viewing.value = entry
+  viewOpen.value = true
+}
+
+function verifyViewing() {
+  if (!viewing.value) return
+  const entry = viewing.value
+  viewOpen.value = false
+  void verify(entry)
+}
+
+function editViewing() {
+  if (!viewing.value) return
+  const entry = viewing.value
+  viewOpen.value = false
+  openEdit(entry)
+}
 
 function switchStatus(value: string) {
   filters.status = value
@@ -471,7 +526,7 @@ async function remove(entry: AdminKnowledgeItem) {
 }
 
 function formatTime(value: string | null) {
-  return value ? value.replace('T', ' ').slice(0, 16) : '—'
+  return formatShanghaiDateTime(value, { seconds: false })
 }
 
 onMounted(async () => {
@@ -505,6 +560,7 @@ onMounted(async () => {
         @click="activeSection = 'knowledge'"
       >
         知识库条目
+        <span class="admin-subtab-count">{{ stats.total }}</span>
       </button>
       <button
         type="button"
@@ -513,10 +569,16 @@ onMounted(async () => {
         @click="activeSection = 'rules'"
       >
         核查规则
+        <span class="admin-subtab-count">{{ rulesCount }}</span>
       </button>
     </div>
 
     <div v-if="activeSection === 'knowledge'">
+    <p class="kb-scope">
+      知识库 {{ stats.total }} 条 = 已发布 {{ stats.published }} + 待审核 {{ stats.pending ?? 0 }} + 已下架 {{ stats.offline }}；
+      分类合计：{{ categorySummary || '菜品55 + 配料32 + 添加剂52 + 术语14 + 科普14 + 规则11' }}。
+      数据与 C 端智库 178 条同源。
+    </p>
     <div class="status-tabs">
       <button
         v-for="tab in statusTabs"
@@ -560,9 +622,9 @@ onMounted(async () => {
 
     <div v-if="!isMobile()" v-loading="loading" class="card table-card">
       <el-table :data="items" class="knowledge-table" size="default" stripe>
-        <el-table-column prop="id" label="ID" width="62" />
+        <el-table-column prop="id" label="ID" width="56" />
 
-        <el-table-column label="标题" min-width="210">
+        <el-table-column label="标题" min-width="190">
           <template #default="{ row }">
             <div class="title-cell">
               <strong>{{ row.title }}</strong>
@@ -573,30 +635,26 @@ onMounted(async () => {
 
         <el-table-column prop="category_label" label="分类" width="110" />
 
-        <!-- 来源拆成三行：类型胶囊 / 标准名称 / 核验状态 -->
-        <el-table-column label="来源" min-width="230">
+        <el-table-column label="来源" min-width="170">
           <template #default="{ row }">
-            <div class="source-stack">
-              <span
-                class="source-type-pill"
-                :class="{ 'is-ai': row.is_ai_generated }"
-              >
-                {{ row.is_ai_generated ? 'AI 生成' : '权威库' }}
+            <el-tooltip :content="sourceMeta(row)" placement="top" :show-after="240">
+              <span class="source-line">
+                <span class="source-type-pill" :class="{ 'is-ai': row.is_ai_generated }">
+                  {{ row.is_ai_generated ? 'AI 生成' : '权威库' }}
+                </span>
+                <span class="source-sep">·</span>
+                <span class="source-name">{{ sourceShortName(row) }}</span>
+                <span
+                  class="verify-dot"
+                  :class="row.verification_status === 'pending' ? 'is-pending' : 'is-verified'"
+                  :title="row.verification_label"
+                />
               </span>
-
-              <span class="source-name">{{ row.source_name }}</span>
-
-              <span
-                class="verify-note"
-                :class="row.verification_status === 'pending' ? 'is-pending' : 'is-verified'"
-              >
-                {{ row.verification_label }}
-              </span>
-            </div>
+            </el-tooltip>
           </template>
         </el-table-column>
 
-        <el-table-column label="状态" width="104">
+        <el-table-column label="状态" width="92">
           <template #default="{ row }">
             <span class="status-pill" :class="displayStatusClass(row)">
               {{ displayStatus(row) }}
@@ -604,27 +662,32 @@ onMounted(async () => {
           </template>
         </el-table-column>
 
-        <el-table-column prop="version" label="版本" width="76" />
+        <el-table-column prop="version" label="版本" width="72" />
 
-        <el-table-column label="更新时间" width="150">
-          <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+        <el-table-column label="更新时间" width="158">
+          <template #default="{ row }">
+            <span class="datetime-cell">{{ formatTime(row.updated_at) }}</span>
+          </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="304" fixed="right">
+        <el-table-column label="操作" width="286" fixed="right">
           <template #default="{ row }">
             <div class="row-actions">
-              <el-button size="small" text type="primary" @click="openEdit(row)">
-                编辑
+              <el-button size="small" text type="primary" @click="openView(row)">
+                查看
               </el-button>
 
               <el-button
-                v-if="row.verification_status === 'pending'"
                 size="small"
                 text
-                type="success"
-                @click="verify(row)"
+                :type="row.verification_status === 'pending' ? 'success' : 'primary'"
+                @click="row.verification_status === 'pending' ? verify(row) : openView(row)"
               >
-                审核通过
+                核验
+              </el-button>
+
+              <el-button size="small" text type="primary" @click="openEdit(row)">
+                编辑
               </el-button>
 
               <el-button
@@ -672,27 +735,29 @@ onMounted(async () => {
         </div>
         <div class="kb-meta">
           <span>{{ entry.category_label }} · v{{ entry.version }}</span>
-          <div class="source-stack">
+          <div class="source-line">
             <span class="source-type-pill" :class="{ 'is-ai': entry.is_ai_generated }">
               {{ entry.is_ai_generated ? 'AI 生成' : '权威库' }}
             </span>
-            <span class="source-name">{{ entry.source_name }}</span>
+            <span class="source-sep">·</span>
+            <span class="source-name">{{ sourceShortName(entry) }}</span>
             <span
-              class="verify-note"
+              class="verify-dot"
               :class="entry.verification_status === 'pending' ? 'is-pending' : 'is-verified'"
-            >
-              {{ entry.verification_label }}
-            </span>
+              :title="entry.verification_label"
+            />
           </div>
           <span>更新 {{ formatTime(entry.updated_at) }}</span>
         </div>
         <div class="kb-actions">
-          <el-button size="small" plain @click="openEdit(entry)">编辑</el-button>
+          <el-button size="small" plain @click="openView(entry)">查看</el-button>
           <el-button
-            v-if="entry.verification_status === 'pending'"
-            size="small" plain type="success"
-            @click="verify(entry)"
-          >审核通过</el-button>
+            size="small"
+            plain
+            :type="entry.verification_status === 'pending' ? 'success' : 'primary'"
+            @click="entry.verification_status === 'pending' ? verify(entry) : openView(entry)"
+          >核验</el-button>
+          <el-button size="small" plain @click="openEdit(entry)">编辑</el-button>
           <el-button
             v-if="entry.status !== 'published' && entry.verification_status !== 'pending'"
             size="small" plain type="success"
@@ -716,6 +781,53 @@ onMounted(async () => {
       />
       <span class="pager-hint">共 {{ total }} 条 · 第 {{ page }} / {{ pages }} 页</span>
     </div>
+
+    <el-dialog
+      v-model="viewOpen"
+      title="知识条目详情"
+      width="min(94vw, 680px)"
+      top="7vh"
+      class="knowledge-view-dialog"
+    >
+      <div v-if="viewing" class="kb-view">
+        <header class="kb-view-head">
+          <div>
+            <h3>{{ viewing.title }}</h3>
+            <p>{{ viewing.category_label }} · v{{ viewing.version }} · {{ displayStatus(viewing) }}</p>
+          </div>
+          <el-tag :type="viewing.verification_status === 'verified' ? 'success' : 'warning'" size="small">
+            {{ viewing.verification_label }}
+          </el-tag>
+        </header>
+        <dl class="kb-view-grid">
+          <div><dt>来源</dt><dd>{{ viewing.source_name || '未标注' }}</dd></div>
+          <div><dt>来源类型</dt><dd>{{ viewing.source_type_label }}</dd></div>
+          <div><dt>适用范围</dt><dd>{{ viewing.scope || '—' }}</dd></div>
+          <div><dt>更新时间</dt><dd>{{ formatTime(viewing.updated_at) }}</dd></div>
+          <div v-if="viewing.source_url" class="full"><dt>来源链接</dt><dd>{{ viewing.source_url }}</dd></div>
+        </dl>
+        <section class="kb-view-section">
+          <h4>摘要</h4>
+          <p>{{ viewing.summary || '—' }}</p>
+        </section>
+        <section v-if="viewing.content" class="kb-view-section">
+          <h4>正文 / 核验依据</h4>
+          <p>{{ viewing.content }}</p>
+        </section>
+        <p class="kb-view-note">
+          未核验内容不可发布；核验通过后会同步 C 端智库，发布/下架仍需在列表中单独操作。
+        </p>
+      </div>
+      <template #footer>
+        <el-button @click="viewOpen = false">关闭</el-button>
+        <el-button v-if="viewing?.verification_status === 'pending'" type="success" @click="verifyViewing">
+          核验通过
+        </el-button>
+        <el-button v-else type="primary" @click="editViewing">
+          编辑
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="dialogOpen"
@@ -1024,7 +1136,7 @@ onMounted(async () => {
     </el-dialog>
     </div>
 
-    <AdminRulesView v-else />
+    <AdminRulesView v-else @count="rulesCount = $event" />
   </div>
 </template>
 
@@ -1247,12 +1359,141 @@ onMounted(async () => {
 }
 
 .knowledge-table :deep(.el-table__cell) {
-  padding: 16px 0;
+  padding: 11px 0;
 }
 
 .knowledge-table :deep(.el-table .cell) {
+  line-height: 1.5;
+  padding: 0 12px;
+}
+
+.kb-scope {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #8a6d5e;
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.source-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.source-line .source-name {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-sep {
+  color: #c4a99a;
+}
+
+.verify-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.14);
+}
+
+.verify-dot.is-pending {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.16);
+}
+
+.datetime-cell {
+  white-space: nowrap;
+  color: #6b4f42;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-view-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.kb-view-head h3 {
+  margin: 0;
+  color: #3d2a21;
+  font-size: 17px;
+  font-weight: 800;
+}
+
+.kb-view-head p {
+  margin: 4px 0 0;
+  color: #9a8175;
+  font-size: 11.5px;
+}
+
+.kb-view-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.kb-view-grid > div {
+  padding: 9px 11px;
+  border: 1px solid rgba(255, 138, 91, 0.18);
+  border-radius: 10px;
+  background: #fff8f2;
+}
+
+.kb-view-grid > div.full {
+  grid-column: 1 / -1;
+}
+
+.kb-view-grid dt {
+  color: #9a8175;
+  font-size: 10.5px;
+}
+
+.kb-view-grid dd {
+  margin: 3px 0 0;
+  color: #4b3429;
+  font-size: 12.5px;
   line-height: 1.55;
-  padding: 0 14px;
+  word-break: break-word;
+}
+
+.kb-view-section {
+  margin-top: 12px;
+}
+
+.kb-view-section h4 {
+  margin: 0 0 5px;
+  color: #6b4f42;
+  font-size: 12px;
+}
+
+.kb-view-section p {
+  margin: 0;
+  color: #4b3429;
+  font-size: 12.5px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
+.kb-view-note {
+  margin: 14px 0 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #f4f5ff;
+  color: #4f46e5;
+  font-size: 11px;
+  line-height: 1.6;
 }
 
 .source-stack {

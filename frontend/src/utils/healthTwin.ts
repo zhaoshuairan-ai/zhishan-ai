@@ -621,7 +621,7 @@ export function buildHealthTwinModel(input: HealthTwinInput): HealthTwinModel {
   const tags = unique([
     ...conditionLabels,
     ...goalLabels,
-    ...allergyNames.map((name) => `避开${name}`),
+    ...allergyNames.map((name) => (name.endsWith('过敏') ? name : `${name}过敏`)),
   ])
   const derivedTags = unique([
     ...(lowSugar || weightLoss || balanced ? ['高纤维'] : []),

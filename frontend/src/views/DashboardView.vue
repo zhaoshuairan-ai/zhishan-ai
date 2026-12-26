@@ -1,6 +1,6 @@
 <script setup lang="ts">
 
-import { computed, nextTick, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useRouter } from 'vue-router'
 
@@ -22,6 +22,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 
 import { useWeatherStore, type SystemWeather } from '@/stores/weather'
+import { useTodayPlanStore } from '@/stores/todayPlan'
 
 import ChartCard from '@/components/ChartCard.vue'
 
@@ -30,7 +31,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
 import DailyMealBoard from '@/components/DailyMealBoard.vue'
 
-import { seedDemoDietLog, useDietLog } from '@/composables/useDietLog'
+import { seedDemoDietLog, useDietLog, type DietLogEntry } from '@/composables/useDietLog'
 
 import { formatRelative } from '@/utils/format'
 
@@ -39,6 +40,7 @@ import type { EChartsOption } from '@/utils/echarts'
 import { baseTextStyle } from '@/utils/echarts'
 
 import { calorieTargetForProfile } from '@/utils/nutritionTarget'
+import { healthConstraintChips } from '@/utils/healthConstraints'
 
 const router = useRouter()
 
@@ -61,6 +63,7 @@ const familyInfo = ref<FamilyInfo | null>(null)
 const pantryReminder = ref<PantryReminder | null>(null)
 
 const weatherStore = useWeatherStore()
+const todayPlanStore = useTodayPlanStore()
 // 只读全局天气 store，切换城市后首页提示与天气胶囊同时更新。
 const weather = computed<SystemWeather>(() => weatherStore.current)
 
@@ -125,9 +128,47 @@ const analyzedRate = computed(() => {
 
 const attentionCount = computed(() => (totals.value?.suspected || 0) + (totals.value?.needs_review || 0))
 
-const todayCalories = computed(() => Math.round(dietTotals.value.calories || 0))
+/** 今日方案优先：与 3D 厨房、健康画像、菜谱书共用同一份方案热量。 */
+const todayCalories = computed(() =>
+  todayPlanStore.hasPlan
+    ? Math.round(Number(todayPlanStore.calories || 0))
+    : Math.round(dietTotals.value.calories || 0),
+)
 
 const remainingCalories = computed(() => Math.max(0, calorieTarget.value - todayCalories.value))
+
+/** 把今日方案映射成膳食看板能识别的餐次条目，避免看板仍显示另一套饮食记录。 */
+const planBoardEntries = computed<DietLogEntry[]>(() => {
+  const plan = todayPlanStore.plan
+  if (!plan?.meals?.length) return []
+  return plan.meals.map((meal, index) => ({
+    id: `today-plan-${plan.plan_id}-${index}`,
+    slug: `today-plan-${plan.plan_id}-${index}`,
+    dish_name: meal.name,
+    category: meal.meal_type || '家常菜',
+    weight_g: 0,
+    calories: Number(meal.nutrition?.energy_kcal || 0),
+    protein_g: Number(meal.nutrition?.protein_g || 0),
+    fat_g: Number(meal.nutrition?.fat_g || 0),
+    carbs_g: Number(meal.nutrition?.carbs_g || 0),
+    main_ingredients: (meal.main_ingredients?.length ? meal.main_ingredients : meal.ingredients || [])
+      .map((item) => item.name)
+      .filter(Boolean)
+      .slice(0, 4),
+    created_at: plan.generated_at || new Date().toISOString(),
+    day: new Date().toISOString().slice(0, 10),
+  }))
+})
+
+const boardEntries = computed(() =>
+  todayPlanStore.hasPlan ? planBoardEntries.value : dietEntries.value,
+)
+const boardTotals = computed(() =>
+  todayPlanStore.hasPlan ? todayPlanStore.totals : dietTotals.value,
+)
+const todayCalorieBasis = computed(() =>
+  todayPlanStore.hasPlan ? `今日方案 ${todayPlanStore.mealCount} 餐` : '今日饮食记录',
+)
 
 const expiringCount = computed(() => pantryReminder.value?.counts.expiring || 0)
 
@@ -145,7 +186,7 @@ const greeting = computed(() => {
 
 const weatherAdvice = computed(() => {
   if (weather.value.temperature === null) {
-    return '今日北京 -1℃ 晴，已为您优先推荐暖胃食谱。'
+    return `今日${weather.value.city || '唐山'}天气暂不可用，已为您优先推荐暖胃食谱。`
   }
   const temp = Number(weather.value.temperature)
   const text = String(weather.value.description || '')
@@ -159,7 +200,7 @@ const weatherAdvice = computed(() => {
 })
 
 const weatherAdviceShort = computed(() => {
-  if (weather.value.temperature === null) return '北京 -1℃ 晴 · 暖胃优先'
+  if (weather.value.temperature === null) return `${weather.value.city || '唐山'} 天气待同步 · 暖胃优先`
   const temp = Number(weather.value.temperature)
   const text = String(weather.value.description || '')
   const focus = temp <= 15 || /雨|雪|霾|雾|降温/.test(text) ? '暖胃优先' : temp >= 28 ? '清爽优先' : '均衡优先'
@@ -170,12 +211,12 @@ const morningDate = computed(() =>
   new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }),
 )
 
+const dashboardHealthConstraints = computed(() => healthConstraintChips(healthProfile.value))
+
 const profileSummary = computed(() => {
-  const profile = healthProfile.value
-  if (!profile) return '健康画像尚未完整建立'
-  const conditions = profile.condition_labels?.join('、') || '无慢病约束'
-  const goals = profile.goal_labels?.join('、') || '均衡饮食'
-  return `${conditions} · ${goals}`
+  if (!healthProfile.value) return '健康画像尚未完整建立'
+  const labels = dashboardHealthConstraints.value.map((chip) => chip.label)
+  return labels.length ? labels.join('、') : '尚未建立健康约束'
 })
 
 const morningLights = computed(() => [
@@ -244,6 +285,8 @@ async function goMealPlan(navigate = true) {
     })
     const meals = plan.meals || []
     if (meals.length) {
+      // 新方案同时写入全站唯一方案源，首页 KPI 与厨房/菜谱书立即同值。
+      todayPlanStore.setPlan(plan)
       replaceToday(
         meals.map((meal) => ({
           name: meal.name,
@@ -576,6 +619,9 @@ async function load() {
 
   errorMessage.value = ''
 
+  // 首页与厨房读同一份今日方案；只预取一次，天气/城市变化不会触发。
+  void todayPlanStore.ensureLoaded()
+
   try {
 
     data.value = await systemApi.dashboard()
@@ -639,13 +685,22 @@ function scheduleDashboardTop(): void {
   window.setTimeout(resetDashboardScroll, 120)
 }
 
+function handleHealthProfileUpdated(event: Event) {
+  const detail = (event as CustomEvent<HealthProfile>).detail
+  if (detail) healthProfile.value = detail
+}
+
 onMounted(() => {
   void load()
   scheduleDashboardTop()
+  window.addEventListener('fsai:health-profile-updated', handleHealthProfileUpdated)
 })
 onActivated(() => {
   void load()
   scheduleDashboardTop()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('fsai:health-profile-updated', handleHealthProfileUpdated)
 })
 
 
@@ -777,7 +832,7 @@ async function goAnalyze() {
         <div class="health-kpi-body">
           <span class="health-kpi-label">今日热量</span>
           <strong class="health-kpi-value">{{ todayCalories }}<em>kcal</em></strong>
-          <small class="health-kpi-hint">剩余 {{ remainingCalories }} kcal</small>
+          <small class="health-kpi-hint">{{ todayCalorieBasis }} · 剩余 {{ remainingCalories }} kcal</small>
         </div>
       </article>
 
@@ -793,9 +848,9 @@ async function goAnalyze() {
       <article class="health-kpi health-kpi--risk">
         <div class="health-kpi-icon">🛡️</div>
         <div class="health-kpi-body">
-          <span class="health-kpi-label">风险拦截</span>
+          <span class="health-kpi-label">累计拦截次数</span>
           <strong class="health-kpi-value">{{ riskBlocked }}<em>次</em></strong>
-          <small class="health-kpi-hint">拍照识别中需警惕的食品</small>
+          <small class="health-kpi-hint">风险拦截累计计入 · 拍照识别中需警惕的食品</small>
         </div>
       </article>
 
@@ -807,6 +862,26 @@ async function goAnalyze() {
           <small class="health-kpi-hint">{{ familyInfo?.family.name || '家庭健康档案' }}</small>
         </div>
       </article>
+    </section>
+
+    <!-- 健康约束：与健康画像 / 3D 厨房 / AI 厨师 / 检测页同一口径 -->
+    <section v-if="dashboardHealthConstraints.length" class="health-constraint-strip" aria-label="当前健康约束">
+      <div class="health-constraint-title">
+        <span class="health-constraint-kicker">HEALTH CONSTRAINTS</span>
+        <strong>当前健康约束</strong>
+        <em>{{ dashboardHealthConstraints.length }} 项</em>
+      </div>
+      <div class="health-constraint-tags">
+        <span
+          v-for="chip in dashboardHealthConstraints"
+          :key="chip.key"
+          class="health-constraint-tag"
+          :class="`is-${chip.tone}`"
+        >{{ chip.label }}</span>
+      </div>
+      <button type="button" class="health-constraint-link" @click="goHealthProfile">
+        查看健康画像 <span aria-hidden="true">→</span>
+      </button>
     </section>
 
     <!-- 空状态：首次使用引导 -->
@@ -858,8 +933,8 @@ async function goAnalyze() {
     <!-- 今日膳食结构看板 + 今日 AI 晨报 -->
     <section class="twin-morning-grid section">
       <DailyMealBoard
-        :entries="dietEntries"
-        :totals="dietTotals"
+        :entries="boardEntries"
+        :totals="boardTotals"
         :profile="healthProfile"
         :target="calorieTarget"
         :planning="morningPlanning"
@@ -3078,6 +3153,135 @@ async function goAnalyze() {
 .health-kpi:hover {
   border-color: rgba(255, 122, 69, 0.36);
   box-shadow: 0 16px 30px rgba(150, 70, 35, 0.13);
+}
+
+.health-constraint-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 11px 14px;
+  border: 1px solid rgba(255, 138, 91, 0.22);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(255, 160, 105, 0.14), transparent 38%),
+    rgba(255, 252, 248, 0.9);
+  box-shadow: 0 10px 24px rgba(150, 70, 35, 0.06);
+  backdrop-filter: blur(14px);
+}
+
+.health-constraint-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.health-constraint-kicker {
+  display: none;
+  color: #b45309;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.health-constraint-title strong {
+  color: #3b2418;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.health-constraint-title em {
+  color: #a16207;
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.health-constraint-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.health-constraint-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 138, 91, 0.26);
+  border-radius: 999px;
+  color: #8a3f1d;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: #fff3e8;
+}
+
+.health-constraint-tag.is-goal {
+  border-color: rgba(217, 119, 6, 0.24);
+  color: #92400e;
+  background: #fff8e6;
+}
+
+.health-constraint-tag.is-allergy {
+  border-color: rgba(234, 88, 12, 0.3);
+  color: #b91c1c;
+  background: #fff0ee;
+}
+
+.health-constraint-link {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 138, 91, 0.24);
+  border-radius: 999px;
+  color: #a93618;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.72);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.health-constraint-link:hover {
+  border-color: rgba(255, 122, 69, 0.5);
+  background: #fff3ea;
+}
+
+@media (max-width: 768px) {
+  .health-constraint-strip {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 11px;
+  }
+
+  .health-constraint-title {
+    width: 100%;
+  }
+
+  .health-constraint-tags {
+    flex: 1 1 auto;
+    gap: 4px;
+  }
+
+  .health-constraint-tag {
+    padding: 2px 7px;
+    font-size: 10px;
+  }
+
+  .health-constraint-link {
+    margin-left: 0;
+    padding: 3px 8px;
+  }
 }
 
 .chart-grid > .card,

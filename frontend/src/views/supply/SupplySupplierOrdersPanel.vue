@@ -3,7 +3,9 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import type { SupplyDashboard, SupplyRequest } from '@/api/types'
+import { supplyUnitProfile, type SupplyIngredientCategory } from '@/data/supplyIngredients'
 import { useSupplyPortalStore } from '@/stores/supplyPortal'
+import { supplyQuantityLabel } from '@/utils/supply'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -80,24 +82,30 @@ function toggle(id: number): void {
     : [...selected.value, id]
 }
 
-function stockOf(name: string, unit: string): number {
+/** 库存统一折算到 kg，避免“2条”和 kg 库存直接相减。 */
+function stockKgOf(name: string, category: string): number {
+  const profile = supplyUnitProfile(name, category as SupplyIngredientCategory)
   return Number(
     inventory.value
-      .filter((row) => row.ingredient_name === name && row.unit === unit)
-      .reduce((sum, row) => sum + row.available_quantity, 0)
-      .toFixed(1),
+      .filter((row) => row.ingredient_name === name)
+      .reduce(
+        (sum, row) =>
+          sum + row.available_quantity * (profile.unit_factors[row.unit] ?? (row.unit === 'kg' ? 1 : 0)),
+        0,
+      )
+      .toFixed(3),
   )
 }
 
 // 可供量必须按“原品”统计；替代品库存单独展示，不能拿替代库存把原品缺口抹成 0。
 function stockFor(item: SupplyRequest): number {
-  return stockOf(item.ingredient_name, item.unit)
+  return stockKgOf(item.ingredient_name, item.category)
 }
 
 function substituteStockFor(item: SupplyRequest): number {
   const substitute = substituteFor(item)
   if (!substitute) return 0
-  return stockOf(substitute.name, substitute.unit || item.unit)
+  return stockKgOf(substitute.name, item.category)
 }
 
 function aiGroup(item: SupplyRequest) {
@@ -109,7 +117,8 @@ function substituteFor(item: SupplyRequest) {
 }
 
 function gapFor(item: SupplyRequest): number {
-  return Number(Math.max(0, item.quantity - stockFor(item)).toFixed(1))
+  const required = item.standard_quantity || item.quantity
+  return Number(Math.max(0, required - stockFor(item)).toFixed(3))
 }
 
 function substituteFillFor(item: SupplyRequest): number {
@@ -184,15 +193,15 @@ function openSubstitute(item: SupplyRequest): void {
     return
   }
   if (!substitute) {
-    ElMessage.info(`当前缺口 ${formatQty(gap, item.unit)}，暂无同分类替代库存，建议跨仓调拨。`)
+    ElMessage.info(`当前缺口 ${formatQty(gap, 'kg')}，暂无同分类替代库存，建议跨仓调拨。`)
     return
   }
   const fill = substituteFillFor(item)
   const remaining = Number((gap - fill).toFixed(1))
   ElMessage.info(
     remaining > 0
-      ? `当前缺口 ${formatQty(gap, item.unit)}，AI 建议优先用「${substitute.name}」补 ${formatQty(fill, substitute.unit || item.unit)}，剩余 ${formatQty(remaining, item.unit)} 跨仓调拨。`
-      : `当前缺口 ${formatQty(gap, item.unit)}，AI 建议优先用「${substitute.name}」替代补足 ${formatQty(fill, substitute.unit || item.unit)}。`,
+      ? `当前缺口 ${formatQty(gap, 'kg')}，AI 建议优先用「${substitute.name}」补 ${formatQty(fill, 'kg')}，剩余 ${formatQty(remaining, 'kg')} 跨仓调拨。`
+      : `当前缺口 ${formatQty(gap, 'kg')}，AI 建议优先用「${substitute.name}」替代补足 ${formatQty(fill, 'kg')}。`,
   )
 }
 </script>
@@ -290,10 +299,13 @@ function openSubstitute(item: SupplyRequest): void {
               <span class="request-no">{{ item.request_no }}</span>
             </div>
             <div class="order-meta">
-              <span>要货 {{ formatQty(item.quantity, item.unit) }}</span>
+              <span>
+                要货
+                {{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}
+              </span>
               <span>期望到店 {{ formatTime(item.expected_at) }}</span>
-              <span>可供 {{ formatQty(stockFor(item), item.unit) }}</span>
-              <span :class="{ danger: gapFor(item) > 0 }">缺口 {{ formatQty(gapFor(item), item.unit) }}</span>
+              <span>可供 {{ formatQty(stockFor(item), 'kg') }}（标准量）</span>
+              <span :class="{ danger: gapFor(item) > 0 }">缺口 {{ formatQty(gapFor(item), 'kg') }}</span>
             </div>
             <p v-if="item.note" class="order-note">{{ item.note }}</p>
           </div>
@@ -302,17 +314,17 @@ function openSubstitute(item: SupplyRequest): void {
             <template v-if="item.substitute_name || substituteFor(item)">
               <b>{{ item.substitute_name || substituteFor(item)?.name }}</b>
               <small v-if="gapFor(item) > 0 && substituteFillFor(item) > 0">
-                当前缺口 {{ formatQty(gapFor(item), item.unit) }}，AI 建议优先用「{{
+                当前缺口 {{ formatQty(gapFor(item), 'kg') }}，AI 建议优先用「{{
                   item.substitute_name || substituteFor(item)?.name
-                }}」替代补足 {{ formatQty(substituteFillFor(item), substituteFor(item)?.unit || item.unit) }}
+                }}」替代补足 {{ formatQty(substituteFillFor(item), 'kg') }}
               </small>
-              <small v-else-if="gapFor(item) > 0">当前缺口 {{ formatQty(gapFor(item), item.unit) }}，替代库存不足，建议跨仓调拨</small>
+              <small v-else-if="gapFor(item) > 0">当前缺口 {{ formatQty(gapFor(item), 'kg') }}，替代库存不足，建议跨仓调拨</small>
               <small v-else>可供库存覆盖，无需追加替代</small>
               <button type="button" class="subs-link" @click="openSubstitute(item)">查看可用库存</button>
             </template>
             <template v-else>
               <b>{{ gapFor(item) > 0 ? '暂无替代库存' : '库存可覆盖' }}</b>
-              <small v-if="gapFor(item) > 0">当前缺口 {{ formatQty(gapFor(item), item.unit) }}，建议跨仓调拨</small>
+              <small v-if="gapFor(item) > 0">当前缺口 {{ formatQty(gapFor(item), 'kg') }}，建议跨仓调拨</small>
               <small v-else>可供库存覆盖，无需追加</small>
             </template>
           </div>

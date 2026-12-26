@@ -14,26 +14,30 @@ import {
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useWeatherStore } from '@/stores/weather'
+import { useTodayPlanStore } from '@/stores/todayPlan'
+import { seedDemoDietLog } from '@/composables/useDietLog'
+import { notifyOnce } from '@/utils/notice'
+import WeatherCityConfirm from '@/components/WeatherCityConfirm.vue'
 
 const route = useRoute()
 const router = useRouter()
 const app = useAppStore()
 const auth = useAuthStore()
 const weatherStore = useWeatherStore()
+const todayPlanStore = useTodayPlanStore()
 
 const isBlank = computed(() => route.meta.layout === 'blank')
 const isAdminArea = computed(() => route.path.startsWith('/admin'))
 const isSupplyArea = computed(() => route.name === 'supply')
 
 /**
- * C 端暖杏蜜桃主题只作用于家庭/个人空间：
- * - 健康画像保持深蓝 HUD，不挂载主题类；
+ * C 端暖杏蜜桃主题作用于整个家庭/个人空间：
+ * - 健康画像继续保留“舱中舱”的深靛蓝 HUD，但外壳、侧栏、顶栏必须沿用暖杏主题；
  * - B 端企业云供、管理后台、企业登录保持原深绿/专业工作台；
  * - 3D 厨房只给外框和抽屉换肤，场景暖光由组件自身保持。
  */
 const isConsumerTheme = computed(() => {
   if (isAdminArea.value || isSupplyArea.value) return false
-  if (route.name === 'health-profile') return false
   if (route.name === 'admin-login' || route.name === 'supply-login') return false
   return true
 })
@@ -50,7 +54,6 @@ const onVisibilityChange = () => refreshSession()
 const onWindowFocus = () => refreshSession()
 
 let lastSessionRefresh = 0
-let weatherRefreshTimer: number | undefined
 let syncedProfileCity = ''
 
 function refreshSession(force = false) {
@@ -85,6 +88,9 @@ function onSupplyAuthExpired() {
 
 onMounted(() => {
   app.initNetwork()
+  // 今日饮食种子必须由全局入口补种：直接打开健康画像/3D 厨房时，
+  // 也要保证今日热量与仪表盘一致，而不是先显示 0；有今日方案时以方案为准。
+  seedDemoDietLog()
   window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
   window.addEventListener(SUPPLY_AUTH_EXPIRED_EVENT, onSupplyAuthExpired)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -95,15 +101,14 @@ onMounted(() => {
   app.loadSettings().catch(() => undefined)
   // 天气只在这里初始化一次，所有页面共享同一份实时结果。
   // 登录页/企业端/管理端不预取天气：登录前没有账号城市，IP 定位结果会污染
-  // 演示账号固定的北京快照，导致不同页面/不同会话城市漂移。
+  // 演示账号固定的唐山快照，避免不同页面/不同会话城市漂移。
   const entryPath = typeof window === 'undefined' ? '' : window.location.pathname
   const onEntryPage = /\/login\/?$/.test(entryPath)
   const onBackoffice = entryPath.startsWith('/admin') || entryPath.startsWith('/supply')
   if (!onEntryPage && !onBackoffice) {
+    // 天气只在进入时初始化一次；之后只允许用户点“定位/刷新”或切城，
+    // 不做定时轮询，避免后台刷新悄悄改写全局城市。
     void weatherStore.ensureLoaded()
-    weatherRefreshTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void weatherStore.refresh()
-    }, 15 * 60 * 1000)
   }
 })
 
@@ -114,27 +119,45 @@ watch(
 )
 
 // 天气降级统一由 store 发一条轻提示，避免不同页面各自提示或显示不同城市。
+// 5 秒内同一文案只展示一次，多个 WeatherWidget 实例不会各自弹一条。
 watch(
   () => weatherStore.notice,
   (next) => {
-    if (next?.text) ElMessage.warning(next.text)
+    if (next?.text) notifyOnce(next.text, 'warning', `weather:${next.text}`, 5000)
   },
 )
 
+// 今日方案按账号隔离：账号切换/资料刷新后同步缓存，并只预取一次；
+// 城市/天气变化不会触发这里，保证切城永远不改今日方案。
+watch(
+  () => auth.user?.id,
+  (userId) => {
+    todayPlanStore.syncUser(userId)
+    void todayPlanStore.ensureLoaded()
+  },
+  { immediate: true },
+)
+
 // 个人资料里的默认城市是健康画像/仪表盘/3D 厨房共用的天气城市来源。
-// 资料变化时强制切换全局天气，避免出现「画像写唐山、HUD 还是北京」的分叉。
+// 资料城市只在尚未建立全局城市时补位，不能覆盖用户手动选城或已保存城市。
 watch(
   () => String(auth.user?.default_city || '').trim(),
   (city) => {
     if (!city || city === syncedProfileCity) return
-    // 演示账号固定评审快照（北京 -1℃ 晴），保证全站/截图与讲解口径一致；
-    // 真实账号与演示账号切换其他城市仍走实时天气。
-    if (auth.user?.is_demo && city === '北京') {
-      weatherStore.applyDemoWeather()
+    const normalizedCity = city.replace(/市$/, '')
+    // 演示账号固定评审快照（唐山 -7℃ 晴），保证全站/截图与讲解口径一致；
+    // 旧库里残留的北京/廊坊等默认城市也不能改写演示口径。
+    if (auth.user?.is_demo) {
+      // 只有当用户还没有主动选城时才回到演示快照；
+      // 演示账号手动切换城市后，资料同步/刷新页面都不能把城市强行改回唐山。
+      if (!weatherStore.selection) {
+        weatherStore.applyDemoWeather()
+      }
       syncedProfileCity = city
       return
     }
-    void weatherStore.preferCityByName(city, { force: true }).then((ok) => {
+    // 资料城市只在尚未建立全局城市时补位；用户手动选城/已保存城市优先。
+    void weatherStore.preferCityByName(normalizedCity).then((ok) => {
       if (ok) syncedProfileCity = city
     })
   },
@@ -145,7 +168,8 @@ watch(
 watch(
   () => auth.user?.is_demo,
   (isDemo) => {
-    if (isDemo !== true) weatherStore.clearDemoWeather()
+    if (isDemo === true) seedDemoDietLog()
+    else weatherStore.clearDemoWeather()
   },
   { immediate: true },
 )
@@ -155,13 +179,13 @@ onBeforeUnmount(() => {
   window.removeEventListener(SUPPLY_AUTH_EXPIRED_EVENT, onSupplyAuthExpired)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('focus', onWindowFocus)
-  window.clearInterval(weatherRefreshTimer)
   syncConsumerTheme(false)
 })
 </script>
 
 <template>
   <OfflineBanner />
+  <WeatherCityConfirm />
   <router-view v-if="isAdminArea" />
   <SupplyLayout v-else-if="isSupplyArea">
     <router-view v-slot="{ Component }">

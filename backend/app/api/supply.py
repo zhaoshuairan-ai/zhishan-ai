@@ -325,8 +325,32 @@ def supply_binding_requests():
         supply_service.list_binding_requests(
             status=request.args.get("status", ""),
             scope=_scope_arg(),
+            user=g.current_user,
         )
     )
+
+
+@bp.post("/supply/binding/approval-mode")
+@login_required
+def set_supply_binding_approval_mode():
+    payload = json_body()
+    result = supply_service.set_binding_approval_mode(
+        str(payload.get("approval_mode") or ""),
+        user=g.current_user,
+        scope=_scope_arg(default_role="admin"),
+    )
+    return ok(result, result["message"])
+
+
+@bp.post("/supply/binding/requests/demo")
+@login_required
+def supply_demo_binding_request():
+    """指挥台演示入口：一键生成/重置一条待审批解绑申请。"""
+    result = supply_service.ensure_demo_binding_request(
+        user=g.current_user,
+        scope=_scope_arg(default_role="admin"),
+    )
+    return ok(result, result["message"], 201 if result.get("created") else 200)
 
 
 @bp.post("/supply/binding/requests/<int:request_id>/withdraw")
@@ -350,6 +374,19 @@ def review_supply_binding_request(request_id: int):
         note=str(payload.get("review_note") or ""),
         user=g.current_user,
         scope=_scope_arg(default_role="admin"),
+    )
+    return ok(result, result["message"])
+
+
+@bp.post("/supply/binding/requests/<int:request_id>/comment")
+@login_required
+def comment_supply_binding_request(request_id: int):
+    payload = json_body()
+    result = supply_service.comment_binding_request(
+        request_id,
+        note=str(payload.get("supplier_note") or ""),
+        user=g.current_user,
+        scope=_scope_arg(),
     )
     return ok(result, result["message"])
 
@@ -612,6 +649,18 @@ def ship_supply_request(request_id: int):
         actor=_actor(),
     )
     return ok({"request": item}, "批次已发货，物流信息已同步")
+
+
+@bp.post("/supply/requests/<int:request_id>/logistics")
+@login_required
+def update_supply_logistics(request_id: int):
+    item = supply_service.update_logistics_info(
+        request_id,
+        json_body(required=False),
+        scope=_scope_arg(default_role="supplier"),
+        actor=_actor(),
+    )
+    return ok({"request": item}, "物流信息已补录，订单状态与历史轨迹不变")
 
 
 @bp.post("/supply/requests/<int:request_id>/receive")

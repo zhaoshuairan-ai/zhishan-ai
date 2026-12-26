@@ -17,7 +17,7 @@ export function notifyOnce(
   message: string,
   type: NoticeType = 'warning',
   key = `${type}:${message}`,
-  cooldown = 2600,
+  cooldown = 5000,
 ): void {
   const text = String(message || '').trim()
   if (!text) return
@@ -27,7 +27,7 @@ export function notifyOnce(
   ElMessage({
     message: text,
     type,
-    duration: 2200,
+    duration: 3000,
     grouping: true,
     showClose: true,
   })

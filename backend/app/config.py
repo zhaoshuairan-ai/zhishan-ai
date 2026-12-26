@@ -116,6 +116,11 @@ class Config:
     # 企业内部仍通过 /api/supply/auth/demo-session 切换。只创建预置 demo 账号会话，
     # 不触碰正式账号数据。正式部署请设置 SUPPLY_DEMO_MODE=0。
     SUPPLY_DEMO_MODE = _as_bool(os.getenv("SUPPLY_DEMO_MODE"), True)
+    # 绑定申请终审角色：command=三端模式（总部指挥台）；
+    # supplier_owner=双端模式（无指挥台部署，由供货网络 Owner 终审）。
+    SUPPLY_BINDING_APPROVAL_MODE = _env(
+        "SUPPLY_BINDING_APPROVAL_MODE", "command"
+    ).strip().lower() or "command"
 
     # ---------- OCR ----------
     # auto: 有本地 OCR 引擎用本地；否则有视觉模型用视觉模型；再否则 demo

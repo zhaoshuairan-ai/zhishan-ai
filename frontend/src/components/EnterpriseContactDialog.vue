@@ -60,6 +60,26 @@ const latestResult = computed(() => {
   if (!item || item.status === 'pending') return null
   return item
 })
+const approvalMode = computed(
+  () => props.identity?.binding_approval_mode || portal.identity?.binding_approval_mode || 'command',
+)
+const dualMode = computed(() => approvalMode.value === 'supplier_owner')
+const ownerConfigured = computed(
+  () => props.identity?.supplier_owner_configured ?? portal.identity?.supplier_owner_configured ?? true,
+)
+const selfServiceFallback = computed(
+  () => dualMode.value && !ownerConfigured.value,
+)
+const reviewerLabel = computed(() => {
+  if (!dualMode.value) return '总部指挥台'
+  return ownerConfigured.value ? '供货商 Owner' : '门店自助解绑'
+})
+const bindingBlockers = computed(
+  () => props.identity?.binding_blockers || portal.identity?.binding_blockers || null,
+)
+const selfServiceBlocked = computed(
+  () => selfServiceFallback.value && Boolean(bindingBlockers.value?.blocked),
+)
 
 const roleTitle = computed(() => {
   if (isAdmin.value) return '指挥台联系资料'
@@ -178,20 +198,26 @@ async function save() {
 
 async function requestUnbind() {
   if (unbindPending.value) {
-    ElMessage.info('解绑/调整申请正在总部审批，审批前绑定关系保持不变')
+    ElMessage.info('解绑/调整申请正在审批，审批前绑定关系保持不变')
     return
   }
   if (releaseReason.value.length > 300) {
     ElMessage.warning('申请原因不能超过 300 字')
     return
   }
+  if (isStore.value && selfServiceBlocked.value) {
+    ElMessage.error(bindingBlockers.value?.message || '存在未完成订单/锁定批次，需先处理或由供货商确认')
+    return
+  }
   try {
     await ElMessageBox.confirm(
       isStore.value
-        ? `将向总部提交「${props.identity?.store_name || '本店'}」的解绑/调整申请。审批前绑定关系、订单、库存与审计记录均保持不变；审批通过后需使用新的 ST 邀请码或由总部重新分配。`
-        : '将向总部提交供货网络调整申请。审批前供货网络与门店绑定关系保持不变；最终审批权在总部。',
-      isStore.value ? '发起解绑 / 调整绑定申请' : '申请总部调整绑定关系',
-      { confirmButtonText: '提交总部审批', cancelButtonText: '取消', type: 'warning' },
+        ? (selfServiceFallback.value
+          ? `当前网络未配置供货商 Owner，将立即解除「${props.identity?.store_name || '本店'}」的绑定。系统会校验未完成订单与锁定批次；历史订单、库存、批次与审计全部保留。`
+          : `将向${reviewerLabel.value}提交「${props.identity?.store_name || '本店'}」的解绑/调整申请。审批前绑定关系、订单、库存与审计记录均保持不变；通过后需使用新的 ST 邀请码或重新分配。`)
+        : `将向${reviewerLabel.value}提交供货网络调整申请。审批前供货网络与门店绑定关系保持不变。`,
+      isStore.value ? '发起解绑 / 调整绑定申请' : '申请调整绑定关系',
+      { confirmButtonText: selfServiceFallback.value ? '确认自助解绑' : `提交${reviewerLabel.value}审批`, cancelButtonText: '取消', type: 'warning' },
     )
   } catch {
     return
@@ -357,10 +383,11 @@ async function withdrawRequest() {
           <div>
             <strong>
               <el-icon><Warning /></el-icon>
-              {{ unbindPending ? '解绑 / 调整申请 · 待总部审批' : '需要更换绑定关系？' }}
+              {{ unbindPending ? `解绑 / 调整申请 · 待${reviewerLabel}审批` : '需要更换绑定关系？' }}
             </strong>
             <p>
-              这里与「保存联系资料」是两件事：保存只更新联系人信息，不会改变绑定；解绑/调整必须提交总部审批。
+              这里与「保存联系资料」是两件事：保存只更新联系人信息，不会改变绑定；解绑/调整按当前
+              {{ dualMode ? '双端' : '三端' }}模式提交{{ reviewerLabel }}处理。
             </p>
           </div>
           <span class="release-status-chip" :class="requestTone(latestRequest?.status || 'none')">
@@ -394,7 +421,7 @@ async function withdrawRequest() {
           <div class="release-actions">
             <span class="release-hint">
               <el-icon><Lock /></el-icon>
-              总部终审前不会自动解绑，也不会清空历史订单、库存与审计。
+              {{ reviewerLabel }}终审前不会自动解绑，也不会清空历史订单、库存与审计。
             </span>
             <div>
               <el-button :loading="requestLoading" @click="loadBindingRequests">刷新状态</el-button>
@@ -407,19 +434,19 @@ async function withdrawRequest() {
           <div v-if="latestResult" class="latest-result" :class="requestTone(latestResult.status)">
             <div>
               <strong>
-                {{ latestResult.status === 'approved' ? '总部已通过申请' : latestResult.status === 'rejected' ? '总部已驳回申请' : '申请已撤回' }}
+                {{ latestResult.reviewer_role === 'store_self_service' ? '已自助解绑' : latestResult.status === 'approved' ? `${reviewerLabel}已通过申请` : latestResult.status === 'rejected' ? `${reviewerLabel}已驳回申请` : '申请已撤回' }}
               </strong>
               <p v-if="latestResult.status === 'approved' && isStore">
-                绑定已解除。请使用总部新生成的 ST 邀请码重新绑定，或联系总部在「供货网络绑定」中重新分配。历史订单、库存、审计全部保留。
+                绑定已解除。请使用新的 ST 邀请码重新绑定，或联系{{ dualMode ? '供货商 Owner/总部' : '总部' }}在「供货网络绑定」中重新分配。历史订单、库存、审计全部保留。
               </p>
               <p v-else-if="latestResult.status === 'approved'">
-                总部已受理调整。具体门店绑定由总部重新分配，历史订单、库存与审计不受影响。
+                调整申请已受理。具体门店绑定由{{ dualMode ? '供货商 Owner/总部' : '总部' }}重新分配，历史订单、库存与审计不受影响。
               </p>
               <p v-else-if="latestResult.status === 'rejected'">
                 驳回原因：{{ latestResult.review_note || '未填写' }}。可修改申请原因后重新提交。
               </p>
               <p v-else>申请已撤回，绑定关系保持不变；可修改原因后重新提交。</p>
-              <small>审批人：{{ latestResult.reviewer_name || '总部' }} · {{ latestResult.reviewed_at ? formatSupplyTime(latestResult.reviewed_at) : '时间待同步' }}</small>
+              <small>审批人：{{ latestResult.reviewer_name || reviewerLabel }}<template v-if="latestResult.reviewer_role_label"> · {{ latestResult.reviewer_role_label }}</template> · {{ latestResult.reviewed_at ? formatSupplyTime(latestResult.reviewed_at) : '时间待同步' }}</small>
             </div>
             <span class="status-badge" :class="requestTone(latestResult.status)">{{ latestResult.status_label }}</span>
           </div>
@@ -439,10 +466,24 @@ async function withdrawRequest() {
             <div class="release-actions">
               <span class="release-hint">
                 <el-icon><InfoFilled /></el-icon>
-                提交后总部指挥台立即出现待办；门店/供货商不能单方面解绑。
+                <template v-if="selfServiceFallback && bindingBlockers?.blocked">
+                  {{ bindingBlockers.message }}。当前有 {{ bindingBlockers.open_order_count }} 个未完成订单、{{ bindingBlockers.locked_batches }} 个锁定批次。
+                </template>
+                <template v-else-if="selfServiceFallback">
+                  当前网络未配置供货商 Owner；无未完成订单/锁定批次时，门店可自助解绑。
+                </template>
+                <template v-else>
+                  提交后{{ reviewerLabel }}立即出现待办；门店/供货商不能单方面解绑。
+                </template>
               </span>
-              <el-button type="primary" plain :loading="releaseLoading" @click="requestUnbind">
-                {{ isStore ? '发起解绑 / 调整绑定申请' : '发起总部调整申请' }}
+              <el-button
+                type="primary"
+                plain
+                :loading="releaseLoading"
+                :disabled="selfServiceBlocked"
+                @click="requestUnbind"
+              >
+                {{ isStore ? (selfServiceFallback ? '校验并自助解绑' : '发起解绑 / 调整绑定申请') : '发起调整申请' }}
               </el-button>
             </div>
           </div>
@@ -465,7 +506,7 @@ async function withdrawRequest() {
 
     <template #footer>
       <div class="contact-footer">
-        <span>「保存联系资料」只更新联系人/电话并写审计，不改变绑定关系；解绑/调整请单独发起总部审批。</span>
+        <span>「保存联系资料」只更新联系人/电话并写审计，不改变绑定关系；解绑/调整按当前{{ dualMode ? '双端' : '三端' }}模式单独提交{{ reviewerLabel }}处理。</span>
         <div>
           <el-button @click="visible = false">取消</el-button>
           <el-button type="primary" :loading="saving" @click="save">保存联系资料</el-button>

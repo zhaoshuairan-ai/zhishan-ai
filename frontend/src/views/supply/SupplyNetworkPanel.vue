@@ -45,6 +45,12 @@ const networkOpenRequests = computed(() =>
 const activeInviteCount = computed(
   () => invites.value.filter((invite) => invite.is_valid).length,
 )
+const openBreakdown = computed(() =>
+  stores.value
+    .filter((store) => store.supplier_id)
+    .map((store) => `${store.name.replace(/店$/, '')}${storeOpenRequests(store.id)}`)
+    .join('/'),
+)
 const selectedAccount = computed(() =>
   unbound.value.find((account) => account.username === assignForm.value.username) || null,
 )
@@ -119,6 +125,12 @@ async function loadUnbound(): Promise<void> {
   try {
     const data = await supplyApi.unboundAccounts()
     unbound.value = data.accounts || []
+    if (
+      assignForm.value.username &&
+      !unbound.value.some((account) => account.username === assignForm.value.username)
+    ) {
+      assignForm.value = { username: '', target_type: 'store', target_id: null }
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '待分配账号读取失败')
   } finally {
@@ -220,12 +232,13 @@ async function copyCode(code: string): Promise<void> {
 
 async function unbind(storeId: number, storeName: string, networkName: string): Promise<void> {
   const open = storeOpenRequests(storeId)
+  const impact = openBreakdown.value || `${storeName}${open}`
   try {
     await ElMessageBox.confirm(
-      `解除「${storeName}」与「${networkName}」的绑定后：\n\n· 该门店将无法再提交新的要货需求；\n· 历史订单、库存、批次溯源与审计记录全部保留；\n· 当前仍有 ${open} 单未完成，需先在门店端/供货端处理或转移，不能随解绑删除；\n· 重新绑定需使用新的有效 ST 邀请码。\n\n是否继续解除绑定？`,
-      '解除门店绑定',
+      `解除「${storeName}」与「${networkName}」的绑定后：\n\n· 该门店将无法再提交新的要货需求；\n· 存在未完成需求（${impact}），其中本店 ${open} 单；\n· 强制解绑后历史订单/库存/批次/审计保留，未完成单转“待重新分配”，由总部协调新的供货网络承接；\n· 重新绑定需使用新的有效 ST 邀请码。\n\n是否继续？`,
+      open > 0 ? '存在未完成需求 · 强制解绑影响确认' : '总部强制解绑 · 二次确认',
       {
-        confirmButtonText: open > 0 ? `仍有 ${open} 单，确认解除` : '确认解除',
+        confirmButtonText: open > 0 ? '继续强制解绑' : '确认强制解绑',
         cancelButtonText: '取消',
         type: 'warning',
         distinguishCancelAndClose: true,
@@ -234,10 +247,27 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
   } catch {
     return
   }
+  try {
+    await ElMessageBox.confirm(
+      `请再次确认：以总部指挥台身份解除「${storeName}」与「${networkName}」的绑定。\n` +
+        (open > 0
+          ? `本次有 ${open} 单未完成，将标记为待重新分配并保留在原供货网络处理队列。\n`
+          : '') +
+        '执行后会写入审计日志，历史订单/库存/批次全部保留。',
+      '二次确认 · 强制解绑',
+      { confirmButtonText: '确认解除', cancelButtonText: '返回', type: 'warning' },
+    )
+  } catch {
+    return
+  }
   actionId.value = storeId
   try {
     await supplyApi.unbindStore(storeId, scope)
-    ElMessage.success('门店绑定已解除，历史数据与审计已保留')
+    ElMessage.success(
+      open > 0
+        ? `门店绑定已强制解除，${open} 条未完成单已转待重新分配并写入审计`
+        : '门店绑定已解除，历史数据与审计已保留',
+    )
     emit('refresh')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '解除绑定失败')
@@ -301,6 +331,10 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
         </button>
       </div>
       <div class="assign-form">
+        <p v-if="!unbound.length && !unboundLoading" class="assign-empty">
+          <el-icon><InfoFilled /></el-icon>
+          当前无待分配普通账号；账号注册后会出现在这里，选择账号与目标后才能确认分配。
+        </p>
         <button type="button" class="selected-account" @click="openPending">
           <template v-if="selectedAccount">
             <span class="account-avatar">{{ (selectedAccount.display_name || selectedAccount.username).slice(0, 1) }}</span>
@@ -342,7 +376,7 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
               <span class="target-option-note">{{ target.network }}</span>
             </el-option>
           </el-select>
-          <el-button type="primary" :loading="assigning" :disabled="!selectedAccount || !assignForm.target_id" @click="assignAccount">
+          <el-button type="primary" :loading="assigning" :disabled="!unbound.length || !selectedAccount || !assignForm.target_id" @click="assignAccount">
             确认分配
           </el-button>
         </div>
@@ -382,7 +416,18 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
           <div>
             <span>有效邀请码</span>
             <strong>{{ networkInvites(network.id, 'store').filter((item) => item.is_valid).length + networkInvites(network.id, 'supplier').filter((item) => item.is_valid).length }}</strong>
+            <small>
+              ST有效{{ networkInvites(network.id, 'store').filter((item) => item.is_valid).length }}
+              / SUP有效{{ networkInvites(network.id, 'supplier').filter((item) => item.is_valid).length }}
+            </small>
           </div>
+        </div>
+
+        <div class="network-store-chips" aria-label="绑定门店全量列表">
+          <span v-for="store in networkStores(network.id)" :key="`chip-${store.id}`">
+            {{ store.name }} <small>{{ store.code }}</small>
+          </span>
+          <span v-if="!networkStores(network.id).length" class="empty-chip">暂无绑定门店</span>
         </div>
 
         <div class="code-summary">
@@ -495,6 +540,19 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
 .pending-entry b { color: #0f6f50; font-size: 11px; }
 .pending-entry span { color: #8da498; font-size: 8px; font-weight: 500; }
 .assign-form { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.assign-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px dashed #d6e6dc;
+  border-radius: 8px;
+  color: #6d8377;
+  background: #f8fcf9;
+  font-size: 8.5px;
+  line-height: 1.5;
+}
 .selected-account { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 1px solid #d9e9df; border-radius: 9px; background: #fff; text-align: left; cursor: pointer; }
 .selected-account > span:nth-child(2) { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .selected-account b { color: #295843; font-size: 10px; }
@@ -524,6 +582,11 @@ async function unbind(storeId: number, storeName: string, networkName: string): 
 .network-stats div { padding: 9px 11px; border-radius: 10px; background: #f7fbf8; }
 .network-stats span { display: block; color: #668172; font-size: 8px; }
 .network-stats strong { display: block; margin-top: 3px; color: #1c4b36; font-size: 18px; font-weight: 750; }
+.network-stats small { display: block; margin-top: 2px; color: #81988a; font-size: 7.5px; line-height: 1.4; }
+.network-store-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 8px; }
+.network-store-chips span { padding: 2px 6px; border: 1px solid #dcebe2; border-radius: 999px; color: #335e49; background: #f5fbf7; font-size: 8px; }
+.network-store-chips small { color: #8aa093; font-size: 7.5px; }
+.network-store-chips .empty-chip { color: #8a9d91; border-style: dashed; }
 .code-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px; }
 .code-summary > div { display: flex; align-items: center; gap: 6px; padding: 7px 9px; border: 1px dashed #dfeae3; border-radius: 8px; background: #fbfdfb; }
 .mini-badge { padding: 2px 5px; border-radius: 5px; font-size: 8px; font-weight: 800; }

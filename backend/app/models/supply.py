@@ -5,7 +5,7 @@ import json
 import math
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..extensions import db
@@ -48,6 +48,19 @@ BINDING_REQUEST_TYPES = {
     "adjust": "调整绑定关系",
 }
 
+# 三端模式由总部终审；双端模式在没有指挥台的部署里由供货网络 Owner 终审。
+# 供货网络也没有 Owner 时，门店可在无未完成订单/锁定批次的前提下自助解绑。
+BINDING_APPROVAL_MODES = {
+    "command": "三端模式 · 总部终审",
+    "supplier_owner": "双端模式 · 供货商 Owner 终审",
+}
+
+BINDING_REVIEW_ROLES = {
+    "admin": "总部指挥台",
+    "supplier_owner": "供货网络 Owner",
+    "store_self_service": "门店自助",
+}
+
 AUDIT_ACTIONS = {
     "login": "登录",
     "view_dashboard": "查看看板",
@@ -55,7 +68,7 @@ AUDIT_ACTIONS = {
     "view_store": "查看门店",
     "view_batch": "查看批次",
     "create_invite": "生成邀请码",
-    "refresh_invite": "刷新邀请码",
+    "refresh_invite": "重置邀请码",
     "revoke_invite": "作废邀请码",
     "register_enterprise": "注册企业账号",
     "join_store": "绑定门店",
@@ -66,6 +79,9 @@ AUDIT_ACTIONS = {
     "withdraw_unbind_request": "撤回解绑申请",
     "approve_unbind_request": "通过解绑申请",
     "reject_unbind_request": "驳回解绑申请",
+    "comment_binding_request": "提交绑定处理意见",
+    "update_binding_approval_mode": "切换绑定审批模式",
+    "self_service_unbind": "门店自助解绑",
     "force_unbind": "总部强制解绑",
     "review_custom_ingredient": "审核自定义食材",
     "update_profile": "更新个人资料",
@@ -81,6 +97,7 @@ AUDIT_ACTIONS = {
     "accept_request": "确认接单",
     "allocate_request": "确认配货",
     "ship_request": "发货",
+    "update_logistics": "补录物流信息",
     "receive_request": "门店签收",
     "update_inventory": "修改库存效期",
     "forbidden": "越权拦截",
@@ -143,6 +160,8 @@ class SupplySupplier(db.Model):
     supply_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     unbind_requested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     unbind_reason: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    # 空值表示沿用部署配置 SUPPLY_BINDING_APPROVAL_MODE，便于无指挥台部署整体切换。
+    approval_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="", index=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
@@ -177,6 +196,7 @@ class SupplySupplier(db.Model):
             "supply_note": self.supply_note or "",
             "unbind_requested_at": _iso(self.unbind_requested_at),
             "unbind_reason": self.unbind_reason or "",
+            "approval_mode": self.approval_mode or "",
             "status": self.status,
             "bound_store_count": len(bound),
             "bound_stores": [store.to_public() for store in bound],
@@ -488,10 +508,11 @@ class SupplyStoreApplication(db.Model):
 
 
 class SupplyBindingRequest(db.Model):
-    """门店 / 供货商发起的解绑或调整绑定申请，只能由总部审批。
+    """门店 / 供货商发起的解绑或调整绑定申请。
 
-    门店与供货商都没有单方面解绑权限；提交申请只写入本表，不改变
-    stores.supplier_id，历史订单、库存与审计也不随申请清空。
+    默认三端模式由总部指挥台终审；双端模式由供货网络 Owner 终审。
+    提交申请只写入本表，不改变 stores.supplier_id，历史订单、库存与
+    审计也不随申请清空。供货商处理意见只留痕，不改变审批状态。
     """
 
     __tablename__ = "supply_binding_requests"
@@ -511,9 +532,17 @@ class SupplyBindingRequest(db.Model):
     request_type: Mapped[str] = mapped_column(String(20), nullable=False, default="unbind")
     reason: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    # 提交时的审批模式快照；切换模式时会同步尚未处理的申请，避免状态文案与审批入口错位。
+    approval_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="command", index=True)
     review_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     reviewed_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
     reviewer_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    reviewer_role: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    # 供货商处理意见/异议备注：只留痕，不参与通过/驳回判定。
+    supplier_note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    supplier_noted_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
+    supplier_noted_by_name: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    supplier_noted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     before_binding: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     after_binding: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False, index=True)
@@ -525,7 +554,13 @@ class SupplyBindingRequest(db.Model):
 
     @property
     def status_label(self) -> str:
+        if self.status == "pending" and self.approval_mode == "supplier_owner":
+            return "待供货商 Owner 审批"
         return BINDING_REQUEST_STATUS.get(self.status, self.status)
+
+    @property
+    def approval_mode_label(self) -> str:
+        return BINDING_APPROVAL_MODES.get(self.approval_mode, self.approval_mode)
 
     @property
     def request_type_label(self) -> str:
@@ -552,9 +587,17 @@ class SupplyBindingRequest(db.Model):
             "reason": self.reason,
             "status": self.status,
             "status_label": self.status_label,
+            "approval_mode": self.approval_mode,
+            "approval_mode_label": self.approval_mode_label,
             "review_note": self.review_note,
             "reviewed_by_user_id": self.reviewed_by_user_id,
             "reviewer_name": self.reviewer_name,
+            "reviewer_role": self.reviewer_role,
+            "reviewer_role_label": BINDING_REVIEW_ROLES.get(self.reviewer_role, self.reviewer_role),
+            "supplier_note": self.supplier_note,
+            "supplier_noted_by_user_id": self.supplier_noted_by_user_id,
+            "supplier_noted_by_name": self.supplier_noted_by_name,
+            "supplier_noted_at": _iso(self.supplier_noted_at),
             "before_binding": self.before_binding,
             "after_binding": self.after_binding,
             "created_at": _iso(self.created_at),
@@ -677,7 +720,16 @@ class SupplyRequest(db.Model):
     ingredient_reviewed_by_user_id: Mapped[int | None] = mapped_column(nullable=True)
     ingredient_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     quantity: Mapped[float] = mapped_column(Float, nullable=False, default=1)
+    # 门店采购单位（条/盒/袋等）；standard_* 始终保留 kg 标准量，供库存/溯源/统计使用。
     unit: Mapped[str] = mapped_column(String(20), nullable=False, default="kg")
+    standard_unit: Mapped[str] = mapped_column(String(20), nullable=False, default="kg")
+    unit_factor: Mapped[float] = mapped_column(Float, nullable=False, default=1)
+    standard_quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    allocated_standard_quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0)
+    # 总部强制解绑后，原网络仍需继续处理未完成单；该标记用于提示“待重新分配”。
+    reassign_required: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, index=True
+    )
     expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     expected_ship_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     urgency: Mapped[str] = mapped_column(String(20), nullable=False, default="normal", index=True)
@@ -738,6 +790,17 @@ class SupplyRequest(db.Model):
             "ingredient_reviewed_at": _iso(self.ingredient_reviewed_at),
             "quantity": round(self.quantity, 2),
             "unit": self.unit,
+            "purchase_unit": self.unit,
+            "standard_unit": self.standard_unit or "kg",
+            "unit_factor": round(self.unit_factor or 1, 4),
+            "standard_quantity": round(
+                self.standard_quantity
+                if self.standard_quantity is not None and self.standard_quantity > 0
+                else self.quantity * (self.unit_factor or 1),
+                3,
+            ),
+            "allocated_standard_quantity": round(self.allocated_standard_quantity or 0, 3),
+            "reassign_required": bool(self.reassign_required),
             "expected_at": _iso(self.expected_at),
             "expected_ship_at": _iso(self.expected_ship_at),
             "urgency": self.urgency,

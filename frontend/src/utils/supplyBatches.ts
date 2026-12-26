@@ -17,8 +17,11 @@ export interface StoreBatch {
   ingredient_names: string[]
   category: string
   category_label: string
+  /** 批次标准量（kg），采购数量见 purchase_quantity/purchase_unit。 */
   quantity: number
   unit: string
+  purchase_quantity: number
+  purchase_unit: string
   supplier_name: string
   trace_origin: string
   requests: SupplyRequest[]
@@ -44,6 +47,7 @@ export interface StoreBatch {
   receipt_temperature_status: 'normal' | 'abnormal' | ''
   receipt_temperature_status_label: string
   receipt_diff_quantity: number
+  receipt_diff_unit: string
   receipt_note: string
   received_by_request: SupplyRequest[]
 }
@@ -125,11 +129,27 @@ export function buildStoreBatches(requests: SupplyRequest[]): StoreBatch[] {
       ingredient_names: names,
       category: rows[0]?.category || 'other',
       category_label: rows[0]?.category_label || '其他',
-      quantity: rows.reduce(
-        (sum, item) => sum + Number(item.supplier_quantity ?? item.quantity ?? 0),
-        0,
+      quantity: Number(
+        rows
+          .reduce(
+            (sum, item) =>
+              sum +
+              Number(
+                item.allocated_standard_quantity ||
+                  item.standard_quantity ||
+                  item.supplier_quantity ||
+                  item.quantity ||
+                  0,
+              ),
+            0,
+          )
+          .toFixed(3),
       ),
-      unit: rows[0]?.unit || 'kg',
+      unit: 'kg',
+      purchase_quantity: Number(
+        rows.reduce((sum, item) => sum + Number(item.supplier_quantity ?? item.quantity ?? 0), 0).toFixed(2),
+      ),
+      purchase_unit: rows[0]?.unit || 'kg',
       supplier_name: rows.find((item) => item.supplier_name)?.supplier_name || '待绑定供货商',
       trace_origin: rows.find((item) => item.trace_origin)?.trace_origin || '',
       requests: rows,
@@ -160,6 +180,7 @@ export function buildStoreBatches(requests: SupplyRequest[]): StoreBatch[] {
         (max, item) => Math.max(max, Number(item.receipt_diff_quantity || 0)),
         0,
       ),
+      receipt_diff_unit: receivedRows[0]?.unit || rows[0]?.unit || 'kg',
       receipt_note: receivedRows.find((item) => item.receipt_note)?.receipt_note || '',
       received_by_request: receivedRows,
     })

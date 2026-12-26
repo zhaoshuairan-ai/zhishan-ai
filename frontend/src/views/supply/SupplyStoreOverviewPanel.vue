@@ -5,9 +5,11 @@ import type { SupplyPortalView } from '@/stores/supplyPortal'
 import {
   countSupplyStatuses,
   isOpenSupplyRequest,
+  supplyQuantityLabel,
   SUPPLY_STATUS_LABELS,
   SUPPLY_STATUS_ORDER,
 } from '@/utils/supply'
+import { isTodaySupplyTime } from '@/utils/supplyBatches'
 import SupplyStoreBindingCard from './SupplyStoreBindingCard.vue'
 
 const props = defineProps<{
@@ -19,10 +21,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   refresh: []
   navigate: [view: SupplyPortalView, status?: SupplyRequestStatus]
+  'open-receipt': [payload: { requestId?: number; batchNo?: string }]
+  'open-trace': [payload: { requestId?: number; batchNo?: string }]
 }>()
 
 const store = computed(() => props.dashboard?.stores?.[0] || null)
-const metrics = computed(() => props.dashboard?.metrics || null)
 const collaboration = computed(() => props.dashboard?.collaboration?.store || null)
 const requests = computed(() =>
   [...(props.dashboard?.requests || [])].sort((a, b) =>
@@ -33,6 +36,15 @@ const recent = computed(() => requests.value.slice(0, 5))
 // 所有门店端数字都从同一份 dashboard.requests 计算，杜绝 KPI / 步骤条 / 列表三套口径。
 const counts = computed(() => countSupplyStatuses(requests.value))
 const totalRequests = computed(() => requests.value.length)
+const todayReceived = computed(
+  () =>
+    requests.value.filter(
+      (item) => item.status === 'received' && isTodaySupplyTime(item.received_at),
+    ).length,
+)
+const todayRequests = computed(
+  () => requests.value.filter((item) => isTodaySupplyTime(item.created_at)).length,
+)
 const flowSteps = computed(() =>
   SUPPLY_STATUS_ORDER.map((key) => ({
     key,
@@ -80,11 +92,32 @@ const openScopeNote = computed(() =>
     ? `含历史跨日 ${historicalOpen.value} 单 · 总计 ${openRequests.value} 单`
     : '全部为今日/进行中 · 不含已签收',
 )
+/** KPI 副文案必须直接展开四种未完成状态，不再使用“进行中”这类模糊口径。 */
+const openBreakdown = computed(
+  () =>
+    `未完成需求 ${openRequests.value} 单（待接单 ${counts.value.pending}/已接单 ${counts.value.accepted}/配货中 ${counts.value.allocating}/已发货 ${counts.value.shipped}，不含已签收）`,
+)
+
+function openRecent(item: (typeof recent.value)[number]): void {
+  if (item.status === 'shipped') {
+    emit('open-receipt', { requestId: item.id, batchNo: item.batch_no || undefined })
+    return
+  }
+  if (item.status === 'received') {
+    emit('open-trace', { requestId: item.id, batchNo: item.batch_no || undefined })
+    return
+  }
+  emit('navigate', 'store', item.status)
+}
 
 function navigateForStatus(status: string): void {
-  // 已发货进入签收页；其余状态进入本店要货列表并预设状态筛选，不改变原有订单流转。
-  if (status === 'received' || status === 'shipped') {
+  // 已发货进入签收页；已签收进入只读溯源档案；其余状态进入要货列表并预设筛选。
+  if (status === 'shipped') {
     emit('navigate', 'receipt')
+    return
+  }
+  if (status === 'received') {
+    emit('navigate', 'trace')
     return
   }
   emit('navigate', 'store', status as SupplyRequestStatus)
@@ -140,14 +173,14 @@ function shortDate(value: string | null): string {
       <section class="overview-kpis" aria-label="本店核心指标">
         <article class="overview-kpi">
           <span class="kpi-label">今日已签收</span>
-          <strong>{{ metrics?.today_received ?? 0 }}<em>单</em></strong>
-          <small>今日新需求 {{ metrics?.today_requests ?? 0 }} 单 · 累计 {{ totalRequests }} 单</small>
+          <strong>{{ todayReceived }}<em>单</em></strong>
+          <small>今日新需求 {{ todayRequests }} 单 · 累计 {{ totalRequests }} 单</small>
         </article>
 
         <article class="overview-kpi">
           <span class="kpi-label">未完成需求</span>
           <strong>{{ openRequests }}<em>单</em></strong>
-          <small :title="`${openScopeNote}；口径：待接单/已接单/配货中/已发货`">{{ openScopeNote }}</small>
+          <small :title="openScopeNote">{{ openBreakdown }}</small>
         </article>
 
         <article class="overview-kpi">
@@ -227,11 +260,15 @@ function shortDate(value: string | null): string {
               :key="item.id"
               type="button"
               class="recent-row"
-              @click="emit('navigate', 'store')"
+              :title="item.status === 'shipped' ? '去配货签收定位该需求' : item.status === 'received' ? '去本店溯源查看批次' : '去本店要货查看需求'"
+              @click="openRecent(item)"
             >
               <span class="recent-main">
                 <strong>{{ item.ingredient_name }}</strong>
-                <small>{{ item.request_no }} · {{ item.quantity }}{{ item.unit }}</small>
+                <small>
+                  {{ item.request_no }} ·
+                  {{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}
+                </small>
               </span>
               <span class="recent-status" :class="`tone-${statusTone[item.status]}`">
                 {{ item.status_label }}

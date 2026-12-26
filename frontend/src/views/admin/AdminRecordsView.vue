@@ -4,73 +4,49 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi, type AdminRecordDetail, type AdminRecordItem, type FeedbackItem } from '@/api/admin'
 import { ApiError } from '@/api/client'
 import { useBreakpoint } from '@/composables/useBreakpoint'
+import { formatShanghaiDate, formatShanghaiDateTime } from '@/utils/datetime'
 
 const { isMobile } = useBreakpoint()
 const loading = ref(false)
 const errorMessage = ref('')
 const items = ref<AdminRecordItem[]>([])
 const page = ref(1)
+const pages = ref(1)
+const total = ref(0)
+const statusCounts = ref({ all: 0, analyzed: 0, pending_review: 0, failed: 0 })
+const summary = ref({ tasks: 0, real_records: 0, system_records: 0 })
 const filters = reactive({ q: '', status: '' })
 
 const DISPLAY_PAGE_SIZE = 20
-const HIDDEN_FOOD_NAMES = new Set(['清蒸鲈鱼', '未命名食品'])
-
-const cleanedItems = computed(() => {
-  const seen = new Set<string>()
-
-  return [...items.value]
-    .filter((record) => {
-      const name = String(
-        record.food_name || record.food_name_raw || '',
-      ).trim()
-
-      if (!name) return false
-      if (HIDDEN_FOOD_NAMES.has(name)) return false
-
-      const key = name.toLowerCase()
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-    .sort((a, b) => {
-      const timeA = Date.parse(a.created_at || '') || 0
-      const timeB = Date.parse(b.created_at || '') || 0
-      return timeB - timeA || b.id - a.id
-    })
-})
-
-const total = computed(() => cleanedItems.value.length)
-const pages = computed(() =>
-  Math.max(1, Math.ceil(total.value / DISPLAY_PAGE_SIZE)),
-)
 const sequenceStart = computed(
   () => (page.value - 1) * DISPLAY_PAGE_SIZE,
 )
 
-const visibleItems = computed(() =>
-  cleanedItems.value.slice(
-    sequenceStart.value,
-    sequenceStart.value + DISPLAY_PAGE_SIZE,
-  ),
-)
+const visibleItems = computed(() => items.value)
 
 function recordCode(
   record: { created_at?: string | null },
   sequence: number,
 ) {
-  const date = String(record.created_at || '')
-    .slice(0, 10)
-    .replace(/-/g, '')
-  return `REC-${date || '00000000'}-${String(sequence).padStart(3, '0')}`
+  const date = formatShanghaiDate(record.created_at).replace(/-/g, '')
+  return `REC-${date === '—' ? '00000000' : date}-${String(sequence).padStart(3, '0')}`
 }
 
 function businessCode(
   record: { id: number; created_at?: string | null },
 ) {
-  const index = cleanedItems.value.findIndex(
+  const index = items.value.findIndex(
     (item) => item.id === record.id,
   )
-  return recordCode(record, index >= 0 ? index + 1 : 1)
+  return recordCode(record, index >= 0 ? sequenceStart.value + index + 1 : 1)
+}
+
+function needsReview(record: AdminRecordItem) {
+  return (
+    record.status === 'pending_review' ||
+    record.overall_check === 'suspected' ||
+    record.overall_check === 'needs_review'
+  )
 }
 
 const drawerOpen = ref(false)
@@ -246,10 +222,14 @@ async function load(reset = false) {
     const data = await adminApi.records({
       q: filters.q.trim(),
       status: filters.status,
-      page: 1,
-      per_page: 100,
+      page: page.value,
+      per_page: DISPLAY_PAGE_SIZE,
     })
     items.value = data.items
+    total.value = data.total
+    pages.value = data.pages
+    statusCounts.value = data.status_counts
+    summary.value = data.summary
     if (page.value > pages.value) page.value = pages.value
   } catch (error) {
     errorMessage.value = (error as ApiError).message || '加载失败'
@@ -260,6 +240,7 @@ async function load(reset = false) {
 
 function changePage(nextPage: number) {
   page.value = nextPage
+  void load()
 }
 
 async function openDetail(record: AdminRecordItem) {
@@ -308,7 +289,7 @@ async function saveNote() {
 async function removeRecord(record: { id: number; food_name: string }) {
   try {
     await ElMessageBox.confirm(
-      `确认删除记录 #${record.id}「${record.food_name}」？删除后记录、OCR 与分析结果都将无法恢复。`,
+      `确认删除记录 #${record.id}「${record.food_name}」？删除后该记录的 OCR、AI 分析与核查结果都将无法恢复，操作会写入平台操作审计。`,
       '删除分析记录',
       { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'error' }
     )
@@ -341,7 +322,7 @@ async function resolveFeedback(item: FeedbackItem) {
 }
 
 function formatTime(value: string | null) {
-  return value ? value.replace('T', ' ').slice(0, 19) : '—'
+  return formatShanghaiDateTime(value)
 }
 
 onMounted(() => load())
@@ -357,17 +338,24 @@ onMounted(() => load())
       <el-button :loading="loading" @click="load()">刷新</el-button>
     </header>
 
+    <div class="scope-summary card">
+      <span>分析任务 <strong>{{ summary.tasks }}</strong> 次</span>
+      <span>真实记录 <strong>{{ summary.real_records }}</strong> 条</span>
+      <span>系统 / 重试任务 <strong>{{ summary.system_records }}</strong> 次</span>
+      <span class="scope-sep">状态：分析完成 <strong>{{ statusCounts.analyzed }}</strong> · 待复核 <strong>{{ statusCounts.pending_review }}</strong> · 失败 <strong>{{ statusCounts.failed }}</strong></span>
+    </div>
+
     <div class="filter-bar card">
       <el-input v-model="filters.q" placeholder="搜索食品名称或品牌" clearable @keyup.enter="load(true)" />
-      <el-select v-model="filters.status" placeholder="状态">
-        <el-option label="全部状态" value="" />
+      <el-select v-model="filters.status" placeholder="状态" @change="load(true)">
+        <el-option :label="`全部状态（${statusCounts.all}）`" value="" />
         <el-option label="已上传" value="uploaded" />
         <el-option label="已识别" value="ocr_done" />
         <el-option label="已校正" value="corrected" />
-        <el-option label="分析完成" value="analyzed" />
-        <el-option label="待复核" value="pending_review" />
+        <el-option :label="`分析完成（${statusCounts.analyzed}）`" value="analyzed" />
+        <el-option :label="`待复核（${statusCounts.pending_review}）`" value="pending_review" />
         <el-option label="已人工修正" value="reviewed" />
-        <el-option label="处理失败" value="failed" />
+        <el-option :label="`处理失败（${statusCounts.failed}）`" value="failed" />
       </el-select>
       <el-button type="primary" @click="load(true)">查询</el-button>
     </div>
@@ -376,28 +364,29 @@ onMounted(() => load())
 
     <div v-if="!isMobile()" v-loading="loading" class="card table-card">
       <el-table :data="visibleItems" row-key="id" size="small" stripe>
-        <el-table-column label="序号" width="64" align="center">
+        <el-table-column label="序号" width="58" align="center">
           <template #default="{ $index }">
             {{ sequenceStart + $index + 1 }}
           </template>
         </el-table-column>
 
-        <el-table-column label="记录编号" width="176">
+        <el-table-column label="记录编号" width="164">
           <template #default="{ row }">
             <span class="record-code">{{ businessCode(row) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="食品" min-width="150">
+        <el-table-column label="食品" min-width="146">
           <template #default="{ row }">
             <div class="food-cell">
               <strong>{{ row.food_name }}</strong>
               <small v-if="row.brand">（{{ row.brand }}）</small>
+              <span v-if="row.data_source !== 'real'" class="system-task-pill">系统任务</span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="username" label="所属用户" min-width="100" />
-        <el-table-column label="状态" width="112">
+        <el-table-column prop="username" label="所属用户" min-width="96" />
+        <el-table-column label="状态" width="104">
           <template #default="{ row }">
             <el-tag
               size="small"
@@ -408,7 +397,7 @@ onMounted(() => load())
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="核查" width="126">
+        <el-table-column label="核查" width="108">
           <template #default="{ row }">
             <el-tag
               size="small"
@@ -419,15 +408,24 @@ onMounted(() => load())
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="备注" width="120">
+        <el-table-column label="备注" width="112">
           <template #default="{ row }">{{ noteText(row) }}</template>
         </el-table-column>
-        <el-table-column label="创建时间" width="160">
-          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="190" fixed="right">
+        <el-table-column label="创建时间" width="158">
           <template #default="{ row }">
-            <el-button class="record-action-btn" size="small" text type="warning" @click="openReview(row)">审核</el-button>
+            <span class="datetime-cell">{{ formatTime(row.created_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="176" fixed="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="needsReview(row)"
+              class="record-action-btn"
+              size="small"
+              text
+              type="warning"
+              @click="openReview(row)"
+            >去复核</el-button>
             <el-button class="record-action-btn" size="small" text type="primary" @click="openDetail(row)">查看</el-button>
             <el-button class="record-action-btn" size="small" text type="danger" @click="removeRecord(row)">删除</el-button>
           </template>
@@ -449,7 +447,14 @@ onMounted(() => load())
           <span>备注：{{ noteText(record) }}</span>
         </div>
         <div class="record-actions">
-          <el-button class="record-action-btn" size="small" plain type="warning" @click="openReview(record)">审核</el-button>
+          <el-button
+            v-if="needsReview(record)"
+            class="record-action-btn"
+            size="small"
+            plain
+            type="warning"
+            @click="openReview(record)"
+          >去复核</el-button>
           <el-button class="record-action-btn" size="small" plain type="primary" @click="openDetail(record)">查看详情</el-button>
           <el-button class="record-action-btn" size="small" plain type="danger" @click="removeRecord(record)">删除</el-button>
         </div>
@@ -841,7 +846,45 @@ onMounted(() => load())
 }
 
 .filter-bar .el-select {
-  width: 150px;
+  width: 168px;
+}
+
+.scope-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  color: #8a6d5e;
+  font-size: 11.5px;
+}
+
+.scope-summary strong {
+  color: #3d2a21;
+  font-variant-numeric: tabular-nums;
+}
+
+.scope-sep {
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 138, 91, 0.24);
+}
+
+.datetime-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: #6b4f42;
+}
+
+.system-task-pill {
+  display: inline-flex;
+  margin-top: 2px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eef0ff;
+  color: #4f46e5;
+  font-size: 9.5px;
+  line-height: 16px;
 }
 
 .table-card {

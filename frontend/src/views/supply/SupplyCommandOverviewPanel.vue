@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import type { SupplyDashboard, SupplyInvite, SupplyMetrics, SupplyRequest } from '@/api/types'
 import type { SupplyPortalView } from '@/stores/supplyPortal'
-import { isOpenSupplyRequest } from '@/utils/supply'
+import { isOpenSupplyRequest, supplyQuantityLabel } from '@/utils/supply'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -53,9 +53,36 @@ const metrics = computed(() => props.dashboard?.metrics || EMPTY)
 const requests = computed(() => props.dashboard?.requests || [])
 const stores = computed(() => props.dashboard?.stores || [])
 const inventory = computed(() => props.dashboard?.inventory || [])
-const invites = computed(() => props.dashboard?.invites || [])
+const inviteRows = ref<SupplyInvite[]>(props.dashboard?.invites || [])
+const inviteLoaded = ref(false)
+const invites = computed(() =>
+  inviteLoaded.value ? inviteRows.value : props.dashboard?.invites || [],
+)
 const networks = computed(() => props.dashboard?.supplier_options || [])
 const inviteBusy = ref<number | null>(null)
+
+async function loadInvites(): Promise<void> {
+  try {
+    const data = await supplyApi.invites({}, { role: 'admin' })
+    inviteRows.value = data.items
+    inviteLoaded.value = true
+  } catch {
+    // 看板兜底仍显示服务端 dashboard.invites，不把已有数据清空。
+  }
+}
+
+function handleWindowFocus(): void {
+  if (document.visibilityState === 'visible') void loadInvites()
+}
+
+onMounted(() => {
+  void loadInvites()
+  window.addEventListener('focus', handleWindowFocus)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', handleWindowFocus)
+})
 const pendingBinding = computed(
   () => props.dashboard?.binding_request_summary?.pending_count || 0,
 )
@@ -102,9 +129,24 @@ const pendingWarnings = computed(() => {
 const auditTotal = computed(() => props.dashboard?.audit_summary?.total ?? 0)
 const auditToday = computed(() => props.dashboard?.audit_summary?.today ?? 0)
 
+function overdueInfo(item: SupplyRequest): { overdue: boolean; label: string } {
+  if (!item.expected_at || item.status === 'received') return { overdue: false, label: '' }
+  const expected = new Date(item.expected_at).getTime()
+  if (Number.isNaN(expected) || expected >= Date.now()) return { overdue: false, label: '' }
+  const totalMinutes = Math.max(1, Math.floor((Date.now() - expected) / 60000))
+  if (totalMinutes < 60) return { overdue: true, label: `已超期 ${totalMinutes}分钟` }
+  if (totalMinutes < 24 * 60) {
+    const hours = Math.floor(totalMinutes / 60)
+    const minutes = totalMinutes % 60
+    return { overdue: true, label: `已超期 ${hours}小时${minutes ? `${minutes}分` : ''}` }
+  }
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  return { overdue: true, label: `已超期 ${days}天${hours ? `${hours}小时` : ''}` }
+}
+
 function isOverdue(item: SupplyRequest): boolean {
-  if (!item.expected_at || item.status === 'received') return false
-  return new Date(item.expected_at).getTime() < Date.now()
+  return overdueInfo(item).overdue
 }
 
 function trendUnit(row: { key: string }): string {
@@ -114,7 +156,7 @@ function trendUnit(row: { key: string }): string {
 function trendComparison(row: { key: string; trend: { current: number; previous: number } }): string {
   const unit = trendUnit(row)
   if (row.key === 'shortage') {
-    return `今日新增缺口 ${metrics.value.today_shortage} 项；当前待处理预警 ${pendingWarnings.value} 条（含跨日未处理）`
+    return `今日新增缺口 ${metrics.value.today_shortage} 项；当前待处理预警 ${pendingWarnings.value} 条（加急${metrics.value.urgent_open}/缺口${metrics.value.shortage_open}，含跨日未处理）`
   }
   if (row.key === 'fulfillment') {
     return `已签收 ${metrics.value.received} / 累计 ${metrics.value.requests} 单`
@@ -152,20 +194,113 @@ function promptUrgent(item: SupplyRequest): void {
 
 const urgentRequests = computed(() =>
   [...requests.value]
-    .filter((item) => item.status !== 'received' && (item.urgency === 'urgent' || item.stock_status === 'shortage' || item.substitute_name))
-    .sort((a, b) => (a.urgency === b.urgency ? b.quantity - a.quantity : a.urgency === 'urgent' ? -1 : 1))
-    .slice(0, 6),
+    .filter(
+      (item) =>
+        item.status !== 'received' &&
+        (item.urgency === 'urgent' ||
+          item.stock_status === 'shortage' ||
+          !!item.substitute_name ||
+          isOverdue(item)),
+    )
+    .sort((a, b) => {
+      if (a.urgency !== b.urgency) return a.urgency === 'urgent' ? -1 : 1
+      const aOverdue = isOverdue(a) ? 1 : 0
+      const bOverdue = isOverdue(b) ? 1 : 0
+      if (aOverdue !== bOverdue) return bOverdue - aOverdue
+      return Number(b.standard_quantity || b.quantity) - Number(a.standard_quantity || a.quantity)
+    })
+    .slice(0, 8),
+)
+const overdueOpenCount = computed(
+  () => requests.value.filter((item) => item.status !== 'received' && isOverdue(item)).length,
 )
 
-function unitSummary(list: SupplyRequest[]): string {
-  const grouped = new Map<string, number>()
+interface DemandUnitRow {
+  unit: string
+  quantity: number
+  standard: number
+  count: number
+  mixedFactor: boolean
+}
+
+function demandUnitRows(list: SupplyRequest[]): DemandUnitRow[] {
+  const grouped = new Map<
+    string,
+    { quantity: number; standard: number; count: number; factors: Set<string> }
+  >()
   for (const item of list) {
     const unit = item.unit || '单位'
-    grouped.set(unit, (grouped.get(unit) || 0) + Number(item.quantity || 0))
+    const quantity = Number(item.quantity || 0)
+    const standard = Number(
+      item.standard_quantity || (unit === 'kg' ? quantity : 0),
+    )
+    const row = grouped.get(unit) || {
+      quantity: 0,
+      standard: 0,
+      count: 0,
+      factors: new Set<string>(),
+    }
+    row.quantity += quantity
+    row.standard += standard
+    row.count += 1
+    if (quantity > 0) {
+      row.factors.add(String(Number((standard / quantity).toFixed(3))))
+    }
+    grouped.set(unit, row)
   }
   return [...grouped.entries()]
-    .map(([unit, quantity]) => `${Number(quantity.toFixed(1))}${unit}`)
-    .join(' / ')
+    .map(([unit, row]) => ({
+      unit,
+      quantity: Number(row.quantity.toFixed(2)),
+      standard: Number(row.standard.toFixed(2)),
+      count: row.count,
+      mixedFactor: row.factors.size > 1,
+    }))
+    .sort((a, b) => (a.unit === 'kg' ? -1 : b.unit === 'kg' ? 1 : a.unit.localeCompare(b.unit, 'zh-CN')))
+}
+
+function formatDemandNumber(value: number): string {
+  return String(Number(value.toFixed(2)))
+}
+
+function demandUnitText(row: DemandUnitRow): string {
+  const quantity = formatDemandNumber(row.quantity)
+  if (row.unit === 'kg') return `${quantity}kg`
+  if (!row.standard) return `${quantity}${row.unit}`
+  const factor = row.quantity ? row.standard / row.quantity : 0
+  const factorText = row.mixedFactor
+    ? '按各商品标准规格折算'
+    : `${formatDemandNumber(factor)}kg/${row.unit}`
+  return `${quantity}${row.unit}（约${formatDemandNumber(row.standard)}kg，${factorText}）`
+}
+
+function combineUnitRows(rows: DemandUnitRow[]): DemandUnitRow[] {
+  const grouped = new Map<
+    string,
+    { quantity: number; standard: number; count: number; factors: Set<string> }
+  >()
+  for (const row of rows) {
+    const bucket = grouped.get(row.unit) || {
+      quantity: 0,
+      standard: 0,
+      count: 0,
+      factors: new Set<string>(),
+    }
+    bucket.quantity += row.quantity
+    bucket.standard += row.standard
+    bucket.count += row.count
+    if (row.quantity > 0) {
+      bucket.factors.add(String(Number((row.standard / row.quantity).toFixed(3))))
+    }
+    grouped.set(row.unit, bucket)
+  }
+  return [...grouped.entries()].map(([unit, row]) => ({
+    unit,
+    quantity: Number(row.quantity.toFixed(2)),
+    standard: Number(row.standard.toFixed(2)),
+    count: row.count,
+    mixedFactor: row.factors.size > 1,
+  }))
 }
 
 function localDateKey(value?: string | null): string {
@@ -187,6 +322,7 @@ const storeDemand = computed(() => {
       const created = localDateKey(item.created_at)
       return Boolean(created && todayKey.value && created < todayKey.value)
     }).length
+    const unitRows = demandUnitRows(list)
     return {
       id: store.id,
       name: store.name,
@@ -196,7 +332,8 @@ const storeDemand = computed(() => {
       open: openList.length,
       historicalOpen,
       received: list.length - openList.length,
-      units: unitSummary(list) || '暂无要货',
+      units: unitRows.map(demandUnitText).join(' / ') || '暂无要货',
+      unitRows,
       urgent: openList.filter((item) => item.urgency === 'urgent').length,
     }
   })
@@ -207,44 +344,47 @@ const storeDemand = computed(() => {
 })
 
 const storeTotals = computed(() => {
-  const allUnits = new Map<string, number>()
-  for (const item of requests.value) {
-    const unit = item.unit || '单位'
-    allUnits.set(unit, (allUnits.get(unit) || 0) + Number(item.quantity || 0))
-  }
+  // 汇总只从明细行累加，保证“门店需求分布”的合计与逐店展示永远同源。
+  const totalUnitRows = combineUnitRows(
+    storeDemand.value.flatMap((store) => store.unitRows),
+  )
   return {
     count: storeDemand.value.reduce((sum, store) => sum + store.count, 0),
     open: storeDemand.value.reduce((sum, store) => sum + store.open, 0),
     historicalOpen: storeDemand.value.reduce((sum, store) => sum + store.historicalOpen, 0),
     received: storeDemand.value.reduce((sum, store) => sum + store.received, 0),
-    units: [...allUnits.entries()]
-      .map(([unit, quantity]) => `${Number(quantity.toFixed(1))}${unit}`)
-      .join(' / '),
+    units: totalUnitRows.map(demandUnitText).join(' / '),
+    unitRows: totalUnitRows,
   }
 })
 
 const inviteSummary = computed(() => {
-  const store = invites.value.filter((item) => item.code_type === 'store' && item.is_valid)
-  const supplier = invites.value.filter((item) => item.code_type === 'supplier' && item.is_valid)
+  const store = invites.value.filter((item) => item.code_type === 'store')
+  const supplier = invites.value.filter((item) => item.code_type === 'supplier')
   return {
-    store: store.length,
-    supplier: supplier.length,
+    store: store.filter((item) => item.is_valid).length,
+    storeRevoked: store.filter((item) => item.status === 'revoked').length,
+    storeTotal: store.length,
+    supplier: supplier.filter((item) => item.is_valid).length,
+    supplierRevoked: supplier.filter((item) => item.status === 'revoked').length,
+    supplierTotal: supplier.length,
   }
 })
 
 function pickInvite(type: 'store' | 'supplier'): SupplyInvite | null {
-  return (
-    invites.value.find((item) => item.code_type === type && item.is_valid) ||
-    invites.value.find((item) => item.code_type === type && item.status === 'active') ||
-    null
-  )
+  return invites.value.find((item) => item.code_type === type && item.is_valid) || null
 }
 
 const activeStoreInvite = computed(() => pickInvite('store'))
 const activeSupplierInvite = computed(() => pickInvite('supplier'))
-const exampleStore = computed(
-  () => stores.value.find((store) => store.supplier_id) || stores.value[0] || null,
-)
+function inviteTarget(invite: SupplyInvite | null): string {
+  if (!invite) return '—'
+  return (
+    invite.binding_target_label ||
+    invite.binding_target ||
+    (invite.code_type === 'store' ? '待绑定门店' : invite.network_name || '待绑定供货网络')
+  )
+}
 
 function inviteUsage(invite: SupplyInvite): string {
   return invite.single_use ? '一次性' : '多次使用'
@@ -282,10 +422,11 @@ async function refreshInvite(invite: SupplyInvite | null): Promise<void> {
   inviteBusy.value = invite.id
   try {
     await supplyApi.refreshInvite(invite.id)
-    ElMessage.success('邀请码已刷新')
+    ElMessage.success('有效期与余量已重置，邀请码未更换')
+    await loadInvites()
     emit('refresh')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '刷新邀请码失败')
+    ElMessage.error(error instanceof Error ? error.message : '重置邀请码失败')
   } finally {
     inviteBusy.value = null
   }
@@ -305,7 +446,8 @@ async function revokeInvite(invite: SupplyInvite | null): Promise<void> {
   inviteBusy.value = invite.id
   try {
     await supplyApi.revokeInvite(invite.id)
-    ElMessage.success('邀请码已作废')
+    ElMessage.success('邀请码已作废；已绑定关系与历史审计保留')
+    await loadInvites()
     emit('refresh')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '作废邀请码失败')
@@ -376,10 +518,6 @@ function formatDate(value?: string | null): string {
 function trendClass(display: string): string {
   if (display.startsWith('+') || display.startsWith('-')) return display.startsWith('+') ? 'up' : 'down'
   return 'flat'
-}
-
-function formatQty(value: number, unit: string): string {
-  return `${Number(value.toFixed(1))}${unit}`
 }
 
 function openRequest(item: SupplyRequest): void {
@@ -527,6 +665,16 @@ function openRequest(item: SupplyRequest): void {
             <span><b>{{ storeTotals.received }}</b> 单已签收</span>
           </div>
           <p class="store-units">单位分列：{{ storeTotals.units || '暂无要货' }}</p>
+          <div v-if="storeTotals.unitRows.length" class="unit-summary-chips">
+            <span v-for="row in storeTotals.unitRows" :key="row.unit">
+              <b>{{ formatDemandNumber(row.quantity) }}{{ row.unit }}</b>
+              <small v-if="row.unit !== 'kg' && row.standard">
+                约 {{ formatDemandNumber(row.standard) }}kg · {{ row.count }} 单
+              </small>
+              <small v-else>{{ row.count }} 单</small>
+            </span>
+          </div>
+          <p class="unit-merge-note">袋 / 箱按各自单位汇总，不跨单位折算；kg 为统一标准量。</p>
           <div class="store-demand-list">
             <div
               v-for="row in storeDemand"
@@ -570,7 +718,9 @@ function openRequest(item: SupplyRequest): void {
               <span class="card-kicker">URGENT & SHORTAGE</span>
               <h3>加急 / 缺口预警</h3>
             </div>
-            <span class="soft-chip danger">{{ urgentRequests.length }} 条待处理</span>
+            <span class="soft-chip danger">
+              {{ urgentRequests.length }} 条待处理<template v-if="overdueOpenCount"> · 超期 {{ overdueOpenCount }}</template>
+            </span>
           </header>
           <div class="alert-summary">
             <span class="alert-summary-urgent">加急 {{ metrics.urgent_open }}</span>
@@ -579,7 +729,7 @@ function openRequest(item: SupplyRequest): void {
           </div>
           <p class="alert-explain">
             今日新增缺口 {{ metrics.today_shortage }} 项（当前待处理预警 {{ pendingWarnings }} 条，含跨日未处理；
-            加急 {{ metrics.urgent_open }} 单与缺口预警可能重叠，不重复相加）。
+            加急 {{ metrics.urgent_open }} 单与缺口预警可能重叠，不重复相加<template v-if="overdueOpenCount">；其中已超期 {{ overdueOpenCount }} 条</template>）。
           </p>
           <div class="alert-list">
             <article
@@ -589,6 +739,7 @@ function openRequest(item: SupplyRequest): void {
               :class="{
                 'is-urgent': item.urgency === 'urgent',
                 'is-shortage': item.stock_status === 'shortage' || !!item.substitute_name,
+                'is-overdue': isOverdue(item),
               }"
             >
               <div class="alert-main">
@@ -596,15 +747,19 @@ function openRequest(item: SupplyRequest): void {
                   <span v-if="item.urgency === 'urgent'" class="tag coral">加急</span>
                   <span v-if="item.stock_status === 'shortage' || item.substitute_name" class="tag amber">缺口</span>
                   <span v-if="item.substitute_name" class="tag mint">替代建议</span>
-                  <span v-if="isOverdue(item)" class="tag expired">已超期</span>
+                  <span v-if="isOverdue(item)" class="tag expired">{{ overdueInfo(item).label }}</span>
                   <span class="tag plain">{{ item.status_label }}</span>
                 </span>
                 <span class="alert-name">{{ item.store_name }} · {{ item.ingredient_name }}</span>
                 <span class="alert-meta">
-                  需求 {{ formatQty(item.quantity, item.unit) }} · 期望 {{ formatDate(item.expected_at) }}
+                  需求
+                  {{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}
+                  · 期望 {{ formatDate(item.expected_at) }}
                 </span>
                 <span v-if="item.substitute_name" class="alert-substitute">
-                  替代建议：<b>{{ item.substitute_name }} {{ formatQty(item.quantity, item.unit) }}</b>
+                  替代建议：<b>{{ item.substitute_name }}
+                    {{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}
+                  </b>
                 </span>
               </div>
               <div class="alert-actions">
@@ -692,7 +847,7 @@ function openRequest(item: SupplyRequest): void {
             <article class="invite-type store">
               <div class="invite-type-head">
                 <span class="invite-icon">ST</span>
-                <span class="invite-title"><b>门店邀请码</b><small>演示备注：华北优鲜供应链 · ST-XXXX</small></span>
+                <span class="invite-title"><b>门店邀请码</b><small>有效 {{ inviteSummary.store }} · 作废 {{ inviteSummary.storeRevoked }} · 共 {{ inviteSummary.storeTotal }}</small></span>
                 <strong>{{ inviteSummary.store }}<small>个有效</small></strong>
               </div>
               <template v-if="activeStoreInvite">
@@ -704,10 +859,12 @@ function openRequest(item: SupplyRequest): void {
                   <span><em>有效期</em>{{ activeStoreInvite.remaining_time_label }}</span>
                   <span><em>使用方式</em>{{ inviteUsage(activeStoreInvite) }} · {{ activeStoreInvite.usage_label }}</span>
                   <span><em>已绑定</em>{{ inviteBound(activeStoreInvite) }}</span>
-                  <span><em>绑定目标</em>{{ exampleStore ? `${exampleStore.name} ${exampleStore.code}（示例）` : '单个门店（示例）' }}</span>
+                  <span><em>绑定目标</em>{{ inviteTarget(activeStoreInvite) }}</span>
                 </div>
               </template>
-              <p v-else class="invite-empty">暂无有效门店邀请码</p>
+              <p v-else class="invite-empty">
+                暂无有效门店邀请码<span v-if="inviteSummary.storeRevoked">（已作废 {{ inviteSummary.storeRevoked }} 个）</span>
+              </p>
               <div class="invite-actions">
                 <button type="button" :disabled="!activeStoreInvite" @click="copyInvite(activeStoreInvite)">复制</button>
                 <button type="button" @click="openInviteManager">管理/查看</button>
@@ -731,7 +888,7 @@ function openRequest(item: SupplyRequest): void {
             <article class="invite-type supplier">
               <div class="invite-type-head">
                 <span class="invite-icon">SUP</span>
-                <span class="invite-title"><b>供货商邀请码</b><small>SUP-XXXX · 绑定供货网络</small></span>
+                <span class="invite-title"><b>供货商邀请码</b><small>有效 {{ inviteSummary.supplier }} · 作废 {{ inviteSummary.supplierRevoked }} · 共 {{ inviteSummary.supplierTotal }}</small></span>
                 <strong>{{ inviteSummary.supplier }}<small>个有效</small></strong>
               </div>
               <template v-if="activeSupplierInvite">
@@ -743,6 +900,7 @@ function openRequest(item: SupplyRequest): void {
                   <span><em>有效期</em>{{ activeSupplierInvite.remaining_time_label }}</span>
                   <span><em>使用方式</em>{{ inviteUsage(activeSupplierInvite) }} · {{ activeSupplierInvite.usage_label }}</span>
                   <span><em>已绑定</em>{{ inviteBound(activeSupplierInvite) }}</span>
+                  <span><em>绑定目标</em>{{ inviteTarget(activeSupplierInvite) }}</span>
                 </div>
               </template>
               <p v-else class="invite-empty">暂无有效供货商邀请码</p>
@@ -1272,9 +1430,45 @@ function openRequest(item: SupplyRequest): void {
 }
 
 .store-units {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   color: #6f8678;
   font-size: 10px;
+  line-height: 1.5;
+}
+
+.unit-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0 0 10px;
+}
+
+.unit-summary-chips span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 1px solid #e3efe8;
+  border-radius: 7px;
+  color: #4f6d5d;
+  background: #f7fcf9;
+  font-size: 8.5px;
+}
+
+.unit-summary-chips b {
+  color: #175f47;
+  font-size: 10px;
+}
+
+.unit-summary-chips small {
+  color: #82988b;
+  font-size: 8px;
+}
+
+.unit-merge-note {
+  margin: -3px 0 10px;
+  color: #8aa094;
+  font-size: 8px;
   line-height: 1.5;
 }
 
@@ -1442,6 +1636,13 @@ function openRequest(item: SupplyRequest): void {
 
 .alert-row.is-urgent.is-shortage {
   border-left-color: #d95f43;
+}
+
+.alert-row.is-overdue {
+  border-color: #efc4ba;
+  border-left-color: #c9442f;
+  background: #fff6f2;
+  box-shadow: inset 0 0 0 1px rgba(201, 68, 47, 0.05);
 }
 
 .alert-main {

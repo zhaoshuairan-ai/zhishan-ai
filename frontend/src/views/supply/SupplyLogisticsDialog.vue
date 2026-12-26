@@ -6,6 +6,7 @@ import {
   formatSupplyTime,
   logisticsSummary,
   shippedEtaLabel,
+  supplyQuantityLabel,
   SUPPLY_STATUS_LABELS,
 } from '@/utils/supply'
 
@@ -55,7 +56,10 @@ function copyTracking() {
         <span class="logistics-mark"><el-icon><Van /></el-icon></span>
         <div>
           <strong>{{ title || '物流与批次详情' }}</strong>
-          <small v-if="item">{{ item.request_no }} · {{ item.ingredient_name }} · {{ item.quantity }}{{ item.unit }}</small>
+          <small v-if="item">
+            {{ item.request_no }} · {{ item.ingredient_name }} ·
+            {{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}
+          </small>
         </div>
         <span v-if="item" class="logistics-status">{{ SUPPLY_STATUS_LABELS[item.status] }}</span>
       </div>

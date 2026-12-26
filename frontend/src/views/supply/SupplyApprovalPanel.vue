@@ -9,7 +9,8 @@ import type {
   SupplyDashboard,
   SupplyRequest,
 } from '@/api/types'
-import { formatSupplyTime } from '@/utils/supply'
+import { buildSupplyIngredients } from '@/data/supplyIngredients'
+import { formatSupplyTime, supplyQuantityLabel } from '@/utils/supply'
 
 const props = defineProps<{
   mode: 'admin' | 'supplier'
@@ -39,9 +40,25 @@ const actionId = ref<number | null>(null)
 const detailOpen = ref(false)
 const detail = ref<SupplyBindingRequest | null>(null)
 const customBusy = ref<number | null>(null)
+const approvalMode = ref<'command' | 'supplier_owner'>(
+  portal.identity?.binding_approval_mode || 'command',
+)
+const modeBusy = ref(false)
+const demoBusy = ref(false)
+const canReview = ref(false)
+const canComment = ref(false)
+const ownerConfigured = ref(true)
+const reviewTarget = ref('总部指挥台')
+const commentDraft = ref('')
+const commentBusy = ref(false)
 
+const standardNames = new Set(buildSupplyIngredients().map((item) => item.name))
 const customRequests = computed(() =>
-  (props.dashboard?.requests || []).filter((item) => item.ingredient_source === 'custom'),
+  (props.dashboard?.requests || []).filter(
+    (item) =>
+      item.ingredient_source === 'custom' &&
+      !standardNames.has(item.ingredient_name.replace(/[（(].*?[）)]/g, '').trim()),
+  ),
 )
 const pendingCustom = computed(() =>
   customRequests.value.filter((item) => item.ingredient_review_status === 'pending'),
@@ -49,6 +66,14 @@ const pendingCustom = computed(() =>
 const handledCustom = computed(() =>
   customRequests.value.filter((item) => item.ingredient_review_status !== 'pending').slice(0, 5),
 )
+const dualMode = computed(() => approvalMode.value === 'supplier_owner')
+const modeSwitchVisible = computed(() => isAdmin.value)
+const reviewerText = computed(() => {
+  if (isAdmin.value) return dualMode.value ? '双端 · 供货商 Owner 终审（总部兜底）' : '三端 · 总部终审'
+  if (!dualMode.value) return '只读 · 总部终审'
+  if (canReview.value) return '供货商 Owner · 可终审'
+  return ownerConfigured.value ? '只读 · 本网络 Owner 终审' : '只读 · 网络无 Owner'
+})
 const visibleRequests = computed(() =>
   statusFilter.value === 'all'
     ? requests.value
@@ -68,7 +93,15 @@ async function loadRequests() {
     const data = await supplyApi.bindingRequests({})
     requests.value = data.items
     summary.value = data.summary
+    approvalMode.value = data.approval_mode
+    canReview.value = data.can_review
+    canComment.value = data.can_comment
+    ownerConfigured.value = data.owner_configured
+    reviewTarget.value = data.reviewer_label
     portal.pendingBindingCount = data.summary.pending_count
+    if (detail.value) {
+      detail.value = data.items.find((item) => item.id === detail.value?.id) || detail.value
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '绑定申请加载失败')
   } finally {
@@ -81,16 +114,70 @@ function reloadAll() {
   void loadRequests()
 }
 
-async function approve(item: SupplyBindingRequest) {
-  const message = item.requester_role === 'store'
-    ? `通过后将立即解除「${item.store_name}」与「${item.supplier_name}」的绑定。历史订单、库存、批次和审计记录全部保留；门店需使用新的 ST 邀请码或由总部重新分配。`
-    : `通过后记录总部已受理「${item.supplier_name}」的调整申请。现有门店绑定不会自动清空，需总部在供货网络页重新分配。`
+async function setMode(mode: 'command' | 'supplier_owner') {
+  if (mode === approvalMode.value || modeBusy.value) return
+  const target = mode === 'command' ? '三端模式：供货商只读，总部指挥台终审' : '双端模式：供货网络 Owner 可终审；无 Owner 时门店可在无未完成订单/锁定批次时自助解绑'
   try {
-    await ElMessageBox.confirm(message, '总部审批 · 通过申请', {
-      confirmButtonText: '确认通过',
+    await ElMessageBox.confirm(
+      `将演示环境切换为${target}。当前仅为演示模式，切换只影响审批权归属，不修改正式门店/供货网络绑定；连接口只同步待审批申请，历史订单、库存、批次与审计不会改变。`,
+      '切换绑定审批模式',
+      { confirmButtonText: '确认切换', cancelButtonText: '取消', type: 'warning' },
+    )
+    await ElMessageBox.confirm(
+      mode === 'command'
+        ? '切换后供货商端只能查看和提交处理意见，不能通过/驳回。确认继续？'
+        : '切换后本网络 Owner 可通过/驳回；总部仍保留兜底审批权。确认继续？',
+      '再次确认',
+      { confirmButtonText: '确认切换', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  modeBusy.value = true
+  try {
+    const result = await supplyApi.setBindingApprovalMode(mode)
+    approvalMode.value = result.approval_mode
+    ElMessage.success(result.message)
+    reloadAll()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '审批模式切换失败')
+  } finally {
+    modeBusy.value = false
+  }
+}
+
+async function createDemoBinding() {
+  if (demoBusy.value) return
+  demoBusy.value = true
+  try {
+    const result = await supplyApi.demoBindingRequest()
+    ElMessage.success(result.message)
+    statusFilter.value = 'pending'
+    await loadRequests()
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '生成演示待审批失败')
+  } finally {
+    demoBusy.value = false
+  }
+}
+
+async function approve(item: SupplyBindingRequest) {
+  const roleLabel = isAdmin.value ? '总部审批' : '供货商 Owner 审批'
+  const message = item.requester_role === 'store'
+    ? `通过后将立即解除「${item.store_name}」与「${item.supplier_name}」的绑定。系统会校验未完成订单与锁定批次；历史订单、库存、批次和审计记录全部保留，门店需使用新的 ST 邀请码或重新分配。`
+    : `通过后记录已受理「${item.supplier_name}」的调整申请。系统会校验该网络下未完成订单与锁定批次；现有门店绑定不会自动清空。`
+  try {
+    await ElMessageBox.confirm(message, `${roleLabel} · 通过申请`, {
+      confirmButtonText: '继续',
       cancelButtonText: '取消',
       type: 'warning',
     })
+    await ElMessageBox.confirm(
+      `请再次确认以「${reviewTarget.value}」身份通过 ${item.request_no}。审批结果会同步门店端、供货商端、绑定关系与审计日志。`,
+      '二次确认',
+      { confirmButtonText: '确认通过', cancelButtonText: '取消', type: 'warning' },
+    )
   } catch {
     return
   }
@@ -108,13 +195,14 @@ async function approve(item: SupplyBindingRequest) {
 }
 
 async function reject(item: SupplyBindingRequest) {
+  const roleLabel = isAdmin.value ? '总部审批' : '供货商 Owner 审批'
   let note = ''
   try {
     const result = await ElMessageBox.prompt(
       '驳回后原绑定关系保持不变，申请人可修改原因后重新提交。',
-      '总部审批 · 驳回申请',
+      `${roleLabel} · 驳回申请`,
       {
-        confirmButtonText: '确认驳回',
+        confirmButtonText: '下一步',
         cancelButtonText: '取消',
         inputPlaceholder: '填写驳回原因，申请人会看到该备注',
         inputType: 'textarea',
@@ -122,6 +210,11 @@ async function reject(item: SupplyBindingRequest) {
       },
     )
     note = String(result.value || '').trim()
+    await ElMessageBox.confirm(
+      `请再次确认驳回 ${item.request_no}。驳回原因会同步到申请人，并写入审计。`,
+      '二次确认',
+      { confirmButtonText: '确认驳回', cancelButtonText: '取消', type: 'warning' },
+    )
   } catch {
     return
   }
@@ -135,6 +228,28 @@ async function reject(item: SupplyBindingRequest) {
     ElMessage.error(error instanceof Error ? error.message : '驳回失败，请稍后重试')
   } finally {
     actionId.value = null
+  }
+}
+
+async function submitComment() {
+  const item = detail.value
+  const note = commentDraft.value.trim()
+  if (!item) return
+  if (!note) {
+    ElMessage.warning('请填写处理意见/异议备注')
+    return
+  }
+  commentBusy.value = true
+  try {
+    const result = await supplyApi.commentBindingRequest(item.id, note)
+    detail.value = result.request
+    commentDraft.value = ''
+    ElMessage.success(result.message)
+    reloadAll()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '处理意见提交失败')
+  } finally {
+    commentBusy.value = false
   }
 }
 
@@ -211,6 +326,7 @@ async function reviewCustom(item: SupplyRequest, decision: 'approve' | 'reject')
 
 function openDetail(item: SupplyBindingRequest) {
   detail.value = item
+  commentDraft.value = ''
   detailOpen.value = true
 }
 
@@ -231,31 +347,63 @@ onMounted(() => {
   <section class="approval-panel">
     <header class="approval-hero">
       <div>
-        <span class="approval-kicker">{{ isAdmin ? 'COMMAND GOVERNANCE' : 'SUPPLIER READ-ONLY' }}</span>
+        <span class="approval-kicker">
+          {{ isAdmin ? (dualMode ? 'COMMAND · DUAL MODE' : 'COMMAND GOVERNANCE') : (dualMode ? 'SUPPLIER OWNER REVIEW' : 'SUPPLIER READ-ONLY') }}
+        </span>
         <h2>{{ isAdmin ? '绑定关系与自定义食材审批' : '与我网络相关的绑定申请' }}</h2>
-        <p v-if="isAdmin">
-          解绑/调整必须由总部终审；通过门店申请才会真正解除绑定。审批、强制解绑都会写入审计，并同步回门店端。
+        <p v-if="isAdmin && dualMode">
+          当前为双端模式：没有指挥台的部署由供货网络 Owner 终审，总部保留兜底审批权。通过/驳回均二次确认，并校验未完成订单与锁定批次。
+        </p>
+        <p v-else-if="isAdmin">
+          当前为三端模式：供货商端只读，解绑/调整由总部终审。通过门店申请才会真正解除绑定；审批、强制解绑都会写入审计并同步门店端。
+        </p>
+        <p v-else-if="dualMode">
+          当前为双端模式，最终审批权在本供货网络 Owner。{{ canReview ? '你是本网络 Owner，可对待审批申请通过/驳回；' : '你的账号只读，可提交处理意见；' }}结果会同步门店端与审计。
         </p>
         <p v-else>
-          门店或本网络提交的申请在这里只读展示，最终审批权在总部；审批结果会同步到门店端和审计日志。
+          当前为三端模式，门店或本网络提交的申请在这里只读展示，最终审批权在总部；可提交处理意见/异议备注，审批结果会同步门店端和审计日志。
         </p>
       </div>
       <div class="approval-actions">
         <span class="scope-pill">
           <el-icon><Lock /></el-icon>
-          {{ isAdmin ? '总部终审权限' : '只读 · 总部终审' }}
+          {{ reviewerText }}
         </span>
+        <div v-if="modeSwitchVisible" class="mode-switch" aria-label="切换绑定审批模式">
+          <button
+            type="button"
+            :class="{ active: approvalMode === 'command' }"
+            :disabled="modeBusy"
+            @click="setMode('command')"
+          >三端 · 总部终审</button>
+          <button
+            type="button"
+            :class="{ active: approvalMode === 'supplier_owner' }"
+            :disabled="modeBusy"
+            @click="setMode('supplier_owner')"
+          >双端 · Owner 终审</button>
+        </div>
+        <el-button
+          v-if="isAdmin"
+          :loading="demoBusy"
+          @click="createDemoBinding"
+        >
+          <el-icon><Plus /></el-icon>生成演示待审批
+        </el-button>
         <el-button :loading="listLoading || loading" @click="reloadAll">
           <el-icon><Refresh /></el-icon>刷新
         </el-button>
       </div>
     </header>
+    <p v-if="isAdmin" class="mode-demo-note">
+      当前演示模式：切换仅影响审批权归属演示，不改正式绑定；每次切换均二次确认并写审计，避免误触。
+    </p>
 
     <section class="summary-grid">
       <article class="summary-card pending">
-        <span>待总部审批</span>
+        <span>{{ dualMode ? '待供货商 Owner 审批' : '待总部审批' }}</span>
         <strong>{{ summary.pending }}</strong>
-        <small>门店提交后总部立即可见</small>
+        <small>{{ dualMode ? (ownerConfigured ? '本网络 Owner 可终审' : '无 Owner 时门店按规则自助解绑') : '门店提交后总部立即可见' }}</small>
       </article>
       <article class="summary-card approved">
         <span>已通过</span>
@@ -347,15 +495,25 @@ onMounted(() => {
             <footer class="request-foot">
               <span v-if="item.status === 'pending'" class="foot-hint">
                 <el-icon><Clock /></el-icon>
-                {{ isAdmin ? '等待总部审批，通过后才会改变绑定' : '总部审批中，本网络仅可查看' }}
+                {{ dualMode ? (canReview ? '等待你以供货商 Owner 身份终审' : '供货网络 Owner 审批中，本账号仅可查看/提交意见') : '总部审批中，本网络仅可查看/提交意见' }}
               </span>
               <span v-else class="foot-hint done">
                 <el-icon><CircleCheck /></el-icon>
-                {{ item.review_note || '已处理' }}<template v-if="item.reviewer_name"> · {{ item.reviewer_name }}</template>
+                <template v-if="item.status === 'rejected'">
+                  驳回原因：{{ item.review_note || '未填写' }}
+                  · 审批人 {{ item.reviewer_name || '—' }}
+                  · {{ timeText(item.reviewed_at) }}
+                </template>
+                <template v-else-if="item.status === 'approved'">
+                  审批通过 · {{ item.reviewer_name || '—' }} · {{ timeText(item.reviewed_at) }}
+                </template>
+                <template v-else>
+                  申请人已撤回<template v-if="item.updated_at"> · {{ timeText(item.updated_at) }}</template>
+                </template>
               </span>
               <div class="request-actions">
                 <el-button text @click="openDetail(item)">查看详情</el-button>
-                <template v-if="isAdmin && item.status === 'pending'">
+                <template v-if="(isAdmin || canReview) && item.status === 'pending'">
                   <el-button type="primary" :loading="actionId === item.id" @click="approve(item)">通过</el-button>
                   <el-button plain @click="reject(item)">驳回</el-button>
                 </template>
@@ -374,7 +532,7 @@ onMounted(() => {
           <span class="card-count">{{ pendingCustom.length }} 条待审</span>
         </header>
         <p class="custom-note">
-          门店在标准食材库未命中时可自定义录入；提交后必须在此审核，审核动作不会改变要货状态机与库存。
+          门店在标准食材库未命中时才可自定义录入；此处与门店端自定义食材状态同源。已归入标准库的食材（如鲳鱼）不会出现在待审核。
         </p>
         <div v-if="!pendingCustom.length" class="panel-empty compact">
           <el-icon><CircleCheck /></el-icon>
@@ -385,7 +543,10 @@ onMounted(() => {
           <article v-for="item in pendingCustom" :key="item.id" class="custom-item">
             <div class="custom-top">
               <b>{{ item.ingredient_name }}</b>
-              <span>{{ item.category_label }} · {{ item.quantity }}{{ item.unit }}</span>
+              <span>
+                {{ item.category_label }} ·
+                {{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}
+              </span>
             </div>
             <p>{{ item.store_name }} · {{ item.request_no }}</p>
             <small>{{ item.note || '未填写备注' }}</small>
@@ -419,10 +580,32 @@ onMounted(() => {
           <div><dt>申请人</dt><dd>{{ detail.requester_name }} · {{ detail.requester_phone_masked || '电话未留' }}</dd></div>
           <div><dt>申请时间</dt><dd>{{ timeText(detail.created_at) }}</dd></div>
           <div><dt>当前绑定</dt><dd>{{ detail.before_binding || '—' }}</dd></div>
+          <div><dt>审批模式</dt><dd>{{ detail.approval_mode_label }}</dd></div>
+          <div><dt>审批角色</dt><dd>{{ detail.reviewer_role_label || (dualMode ? '供货网络 Owner' : '总部指挥台') }}</dd></div>
+          <div><dt>审批人</dt><dd>{{ detail.reviewer_name || (detail.status === 'pending' ? '待审批' : '—') }}</dd></div>
+          <div><dt>审批时间</dt><dd>{{ detail.status === 'pending' ? '待审批' : timeText(detail.reviewed_at) }}</dd></div>
           <div class="wide"><dt>申请原因</dt><dd>{{ detail.reason || '未填写' }}</dd></div>
-          <div class="wide"><dt>审批结果</dt><dd>{{ detail.after_binding || '待总部审批' }}</dd></div>
-          <div class="wide"><dt>审批备注</dt><dd>{{ detail.review_note || '—' }}<template v-if="detail.reviewer_name"> · 操作人 {{ detail.reviewer_name }}</template></dd></div>
+          <div class="wide"><dt>审批结果</dt><dd>{{ detail.after_binding || (dualMode ? '待供货商 Owner 审批' : '待总部审批') }}</dd></div>
+          <div class="wide"><dt>{{ detail.status === 'rejected' ? '驳回原因' : '审批备注' }}</dt><dd>{{ detail.review_note || '—' }}</dd></div>
+          <div v-if="detail.supplier_note" class="wide supplier-opinion">
+            <dt>供货商处理意见/异议</dt>
+            <dd>{{ detail.supplier_note }}<template v-if="detail.supplier_noted_by_name"> · {{ detail.supplier_noted_by_name }}</template><template v-if="detail.supplier_noted_at"> · {{ timeText(detail.supplier_noted_at) }}</template></dd>
+          </div>
         </dl>
+        <div v-if="canComment && detail.status === 'pending'" class="opinion-form">
+          <label>
+            <span>供货商处理意见 / 异议备注</span>
+            <el-input
+              v-model="commentDraft"
+              type="textarea"
+              :rows="2"
+              maxlength="300"
+              show-word-limit
+              placeholder="可填写核实情况、异议或补充说明；只留痕，不改变审批状态"
+            />
+          </label>
+          <el-button type="primary" plain :loading="commentBusy" @click="submitComment">提交处理意见</el-button>
+        </div>
         <div v-if="isAdmin && detail.status === 'pending' && detail.requester_role === 'store'" class="force-zone">
           <div>
             <strong>总部强制解绑</strong>
@@ -431,7 +614,7 @@ onMounted(() => {
           <el-button type="danger" plain :loading="actionId === detail.id" @click="forceUnbind(detail)">强制解绑</el-button>
         </div>
         <div v-if="isAdmin && detail.status === 'approved' && detail.requester_role === 'store'" class="rebind-guide">
-          总部已通过解绑。门店需使用新的 ST 邀请码，或在
+          解绑已通过。门店需使用新的 ST 邀请码，或在
           <button type="button" @click="detailOpen = false; emit('navigate', 'command-invites')">双邀请码管理</button>
           生成新码后重新绑定。
         </div>
@@ -439,9 +622,13 @@ onMounted(() => {
       <template #footer>
         <div class="detail-footer">
           <el-button @click="detailOpen = false">关闭</el-button>
-          <template v-if="isAdmin && detail?.status === 'pending' && detail.requester_role === 'store'">
+          <template v-if="(isAdmin || canReview) && detail?.status === 'pending'">
             <el-button plain @click="detail && reject(detail)">驳回</el-button>
-            <el-button type="primary" :loading="actionId === detail?.id" @click="detail && approve(detail)">通过并解绑</el-button>
+            <el-button
+              type="primary"
+              :loading="actionId === detail?.id"
+              @click="detail && approve(detail)"
+            >{{ detail?.requester_role === 'store' ? '通过并解绑' : '通过申请' }}</el-button>
           </template>
         </div>
       </template>
@@ -462,6 +649,7 @@ onMounted(() => {
 .approval-hero p { max-width: 760px; margin: 0; color: #688173; font-size: 12px; line-height: 1.7; }
 .approval-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .scope-pill { display: inline-flex; align-items: center; gap: 5px; padding: 7px 10px; border: 1px solid rgba(47, 123, 92, 0.18); border-radius: 999px; background: rgba(255, 255, 255, 0.7); color: #2f6b50; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.mode-demo-note { margin: -4px 0 0; padding: 7px 10px; border: 1px dashed rgba(179, 134, 58, 0.34); border-radius: 9px; color: #7e6229; background: #fffaf0; font-size: 9px; line-height: 1.55; }
 
 .summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .summary-card { padding: 16px 18px; border: 1px solid rgba(36, 92, 70, 0.11); border-radius: 16px; background: rgba(255, 255, 255, 0.82); box-shadow: 0 10px 24px rgba(30, 82, 58, 0.05); }
@@ -557,6 +745,16 @@ onMounted(() => {
 .rebind-guide button { padding: 0; border: 0; background: none; color: #1f7552; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
 .detail-footer { display: flex; justify-content: flex-end; gap: 6px; }
 .detail-footer :deep(.el-button) { margin-left: 0; }
+.supplier-opinion dd { color: #805a2c; }
+.opinion-form { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid rgba(47, 123, 92, 0.16); border-radius: 12px; background: #f7fcf8; }
+.opinion-form label { display: flex; flex-direction: column; gap: 5px; }
+.opinion-form label span { color: #527360; font-size: 10px; font-weight: 700; }
+.opinion-form :deep(.el-button) { align-self: flex-end; margin-left: 0; }
+
+.mode-switch { display: inline-flex; padding: 3px; border: 1px solid rgba(47, 123, 92, 0.16); border-radius: 999px; background: rgba(255, 255, 255, 0.72); }
+.mode-switch button { padding: 6px 9px; border: 0; border-radius: 999px; background: transparent; color: #71867a; font-size: 9px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.mode-switch button.active { background: #226b4d; color: #fff; }
+.mode-switch button:disabled { cursor: wait; opacity: 0.65; }
 
 @media (max-width: 1080px) {
   .approval-grid { grid-template-columns: 1fr; }
@@ -565,7 +763,9 @@ onMounted(() => {
 
 @media (max-width: 680px) {
   .approval-hero { flex-direction: column; padding: 17px; }
-  .approval-actions { width: 100%; justify-content: space-between; }
+  .approval-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .mode-switch { order: 3; width: 100%; }
+  .mode-switch button { flex: 1; }
   .summary-grid { gap: 8px; }
   .summary-card { padding: 12px; }
   .summary-card strong { font-size: 21px; }

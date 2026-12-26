@@ -357,7 +357,7 @@ const router = createRouter({
 
           component: () => import('@/views/admin/AdminAuditLogsView.vue'),
 
-          meta: { title: '操作审计', admin: true },
+          meta: { title: '平台操作审计', admin: true },
 
         },
 
