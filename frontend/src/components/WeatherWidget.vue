@@ -147,7 +147,8 @@ function onDocumentClick(event: MouseEvent) {
 
 onMounted(() => {
   document.addEventListener('click', onDocumentClick)
-  // 不主动弹定位授权；先用高德 IP 定位拿到当前城市，用户需要更精确时可点击“定位当前城市”。
+  // 不主动弹定位授权；首次进入只加载已保存/默认城市的天气，
+  // IP 定位最多生成一条可拒绝的建议，用户也可随时点“定位当前城市”。
   void store.ensureLoaded()
 })
 
@@ -203,10 +204,19 @@ onBeforeUnmount(() => {
           </span>
         </button>
 
-        <button type="button" class="weather-locate" @click.stop="locate">
+        <button
+          type="button"
+          class="weather-locate"
+          :disabled="locating"
+          :aria-busy="locating"
+          @click.stop="locate"
+        >
           <span aria-hidden="true">◎</span>
-          定位当前城市
+          {{ locating ? '正在定位…' : '定位当前城市' }}
         </button>
+        <p v-if="store.errorMessage" class="weather-locate-hint" role="status">
+          {{ store.errorMessage }}
+        </p>
       </div>
     </Transition>
   </div>
@@ -398,9 +408,22 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.weather-locate:hover {
+.weather-locate:hover:not(:disabled) {
   background: #f4faf7;
   color: #1f7a5f;
+}
+
+.weather-locate:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.weather-locate-hint {
+  margin: 0;
+  padding: 0 10px 9px;
+  color: #9a6a35;
+  font-size: 10.5px;
+  line-height: 1.45;
 }
 
 .weather-menu-enter-active,

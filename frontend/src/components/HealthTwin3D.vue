@@ -31,6 +31,7 @@ const props = withDefaults(
     weather?: WeatherInput | null
     inventory?: InventoryInput | null
     todayCalories?: number
+    calorieTarget?: number
     scanTick?: number
     aiTip?: string
     aiTipLoading?: boolean
@@ -44,6 +45,7 @@ const props = withDefaults(
     weather: null,
     inventory: null,
     todayCalories: 0,
+    calorieTarget: 1700,
     scanTick: 0,
     aiTip: '',
     aiTipLoading: false,
@@ -1321,6 +1323,7 @@ onBeforeUnmount(() => {
     :weather="weather"
     :inventory="inventory"
     :today-calories="todayCalories"
+    :calorie-target="calorieTarget"
     :scan-tick="scanTick"
     :ai-tip="aiTip"
     :ai-tip-loading="aiTipLoading"

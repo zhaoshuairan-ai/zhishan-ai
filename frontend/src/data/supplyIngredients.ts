@@ -21,11 +21,35 @@ export type SupplyIngredientCategory =
   | 'condiment'
   | 'other'
 
+export interface SupplyUnitOption {
+  unit: string
+  /** 1 个该单位约等于多少 kg，用于标准计量换算。 */
+  kg_per_unit: number
+}
+
+export interface SupplyUnitProfile {
+  primary_unit: string
+  unit_options: SupplyUnitOption[]
+  unit_factors: Record<string, number>
+  spec_note: string
+  /** 整鱼等按条报货时的单条重量区间（kg），用于生成“2kg≈4-5条”。 */
+  piece_min_kg?: number
+  piece_max_kg?: number
+}
+
 export interface SupplyIngredientOption {
   name: string
   category: SupplyIngredientCategory
   categoryLabel: string
+  /** 主采购单位（兼容旧字段）。 */
   unit: string
+  primary_unit: string
+  alternate_units: string[]
+  unit_options: SupplyUnitOption[]
+  unit_factors: Record<string, number>
+  spec_note: string
+  piece_min_kg?: number
+  piece_max_kg?: number
   aliases: string[]
   source: 'inventory' | 'recipe' | 'common'
   stock_quantity?: number
@@ -47,8 +71,8 @@ export const SUPPLY_CATEGORY_META: Array<{ value: SupplyIngredientCategory; labe
   { value: 'other', label: '其他' },
 ]
 
-/** 采购单位选项：标准食材选中后锁定，不允许与目录单位冲突。 */
-export const SUPPLY_UNIT_OPTIONS = ['kg', '箱', '袋', '桶', '瓶', '盒', '份', '个', '把', '斤']
+/** 采购单位白名单：只允许标准库配置的单位，不允许自由文本输入。 */
+export const SUPPLY_UNIT_OPTIONS = ['kg', '箱', '袋', '桶', '瓶', '盒', '份', '个', '把', '斤', '条', '只']
 
 const CATEGORY_LABELS = Object.fromEntries(
   SUPPLY_CATEGORY_META.map((item) => [item.value, item.label]),
@@ -111,6 +135,9 @@ const COMMON_INGREDIENTS: Array<[string, SupplyIngredientCategory, string]> = [
   ['梨', 'fruit', 'kg'],
   ['葡萄', 'fruit', 'kg'],
   ['柠檬', 'fruit', 'kg'],
+  ['鲳鱼', 'seafood', 'kg'],
+  ['带鱼', 'seafood', 'kg'],
+  ['黄花鱼', 'seafood', 'kg'],
 ]
 
 function inferCategory(name: string): SupplyIngredientCategory {
@@ -133,8 +160,139 @@ function inferCategory(name: string): SupplyIngredientCategory {
   return 'other'
 }
 
+interface UnitProfileSeed {
+  primary: string
+  units: Record<string, number>
+  spec_note?: string
+  piece_min_kg?: number
+  piece_max_kg?: number
+}
+
+const CATEGORY_UNIT_UNITS: Record<SupplyIngredientCategory, Record<string, number>> = {
+  vegetable: { kg: 1 },
+  fruit: { kg: 1 },
+  meat: { kg: 1 },
+  seafood: { kg: 1 },
+  egg_dairy: { 箱: 6, 盒: 0.6, 个: 0.06, kg: 1 },
+  staple: { 袋: 25, kg: 1 },
+  bean: { kg: 1, 盒: 0.3 },
+  condiment: { 瓶: 0.5, 桶: 5, kg: 1 },
+  other: { 份: 0.5, 盒: 0.6, 个: 0.06, kg: 1 },
+}
+
+const CATEGORY_PRIMARY_UNIT: Record<SupplyIngredientCategory, string> = {
+  vegetable: 'kg',
+  fruit: 'kg',
+  meat: 'kg',
+  seafood: 'kg',
+  egg_dairy: '箱',
+  staple: '袋',
+  bean: 'kg',
+  condiment: '瓶',
+  other: '份',
+}
+
+/** 具体标准食材的规格配置；系数按单条/单盒均重维护。 */
+const ITEM_UNIT_PROFILES: Record<string, UnitProfileSeed> = {
+  鲳鱼: {
+    primary: 'kg',
+    units: { kg: 1, 条: 0.45 },
+    spec_note: '约400-500g/条',
+    piece_min_kg: 0.4,
+    piece_max_kg: 0.5,
+  },
+  鲈鱼: {
+    primary: 'kg',
+    units: { kg: 1, 条: 0.6 },
+    spec_note: '约500-700g/条',
+    piece_min_kg: 0.5,
+    piece_max_kg: 0.7,
+  },
+  黄花鱼: {
+    primary: 'kg',
+    units: { kg: 1, 条: 0.3 },
+    spec_note: '约250-350g/条',
+    piece_min_kg: 0.25,
+    piece_max_kg: 0.35,
+  },
+  带鱼: {
+    primary: 'kg',
+    units: { kg: 1, 条: 0.5 },
+    spec_note: '约400-600g/条',
+    piece_min_kg: 0.4,
+    piece_max_kg: 0.6,
+  },
+  鸡蛋: {
+    primary: '盒',
+    units: { 盒: 0.6, 个: 0.06, 箱: 6, kg: 1 },
+    spec_note: '约10枚/盒，55-65g/枚',
+  },
+  鸭蛋: {
+    primary: '盒',
+    units: { 盒: 0.7, 个: 0.07, 箱: 7, kg: 1 },
+    spec_note: '约10枚/盒，65-75g/枚',
+  },
+  鹌鹑蛋: {
+    primary: '盒',
+    units: { 盒: 0.3, 个: 0.01, 箱: 3, kg: 1 },
+    spec_note: '约30枚/盒，约10g/枚',
+  },
+  东北大米: { primary: '袋', units: { 袋: 25, kg: 1 }, spec_note: '25kg/袋' },
+  大米: { primary: '袋', units: { 袋: 25, kg: 1 }, spec_note: '25kg/袋' },
+  面粉: { primary: '袋', units: { 袋: 25, kg: 1 }, spec_note: '25kg/袋' },
+  低脂牛奶: {
+    primary: '箱',
+    units: { 箱: 6, 盒: 0.5, kg: 1 },
+    spec_note: '约12盒/箱，250ml/盒',
+  },
+  牛奶: {
+    primary: '箱',
+    units: { 箱: 6, 盒: 0.5, kg: 1 },
+    spec_note: '约12盒/箱，250ml/盒',
+  },
+  豆腐: { primary: '盒', units: { 盒: 0.3, kg: 1 }, spec_note: '约300g/盒' },
+}
+
+function knownUnitProfile(name: string): UnitProfileSeed | undefined {
+  if (ITEM_UNIT_PROFILES[name]) return ITEM_UNIT_PROFILES[name]
+  if (name.includes('鸡蛋') && !name.includes('皮蛋')) return ITEM_UNIT_PROFILES.鸡蛋
+  if (name.includes('鸭蛋') && !name.includes('咸鸭蛋')) return ITEM_UNIT_PROFILES.鸭蛋
+  if (name.includes('鹌鹑蛋')) return ITEM_UNIT_PROFILES.鹌鹑蛋
+  // 兼容“冷冻鲳鱼/鲜鲈鱼”等库存名，避免同一 SKU 因前缀不同丢失条/公斤换算。
+  for (const [key, profile] of Object.entries(ITEM_UNIT_PROFILES)) {
+    if (key.length >= 2 && name.includes(key)) return profile
+  }
+  return undefined
+}
+
 /**
- * 规范采购单位：生鲜按 kg、蛋奶按箱、主食按袋、调味按瓶/桶。
+ * 标准食材库单位配置：主单位 + 可选辅助单位 + kg 换算系数 + 规格说明。
+ * 所有单位都来自这张配置表，表单里不提供自由输入。
+ */
+export function supplyUnitProfile(name: string, category: SupplyIngredientCategory): SupplyUnitProfile {
+  const categoryUnits = CATEGORY_UNIT_UNITS[category] || CATEGORY_UNIT_UNITS.other
+  const known = knownUnitProfile(name)
+  // 具体 SKU 的配置是完整单位白名单，不把分类默认单位混入。
+  const units = known ? { ...known.units } : { ...categoryUnits }
+  const primary = known?.primary || CATEGORY_PRIMARY_UNIT[category] || 'kg'
+  const unitOptions = Object.entries(units).map(([unit, factor]) => ({
+    unit,
+    kg_per_unit: Number(factor.toFixed(4)),
+  }))
+  return {
+    primary_unit: units[primary] ? primary : unitOptions[0]?.unit || 'kg',
+    unit_options: unitOptions,
+    unit_factors: Object.fromEntries(
+      Object.entries(units).map(([unit, factor]) => [unit, Number(factor.toFixed(4))]),
+    ),
+    spec_note: known?.spec_note || '',
+    piece_min_kg: known?.piece_min_kg,
+    piece_max_kg: known?.piece_max_kg,
+  }
+}
+
+/**
+ * 规范采购单位：优先使用标准库主单位。生鲜按 kg、鸡蛋按盒、主食按袋、调味按瓶/桶。
  * 旧目录里“份”只允许用于其他类，避免出现“列表单位份、右侧单位 kg”。
  */
 export function canonicalSupplyUnit(
@@ -142,19 +300,12 @@ export function canonicalSupplyUnit(
   category: SupplyIngredientCategory,
   fallback?: string,
 ): string {
-  if (/鸡蛋|鸭蛋|鹅蛋|鹌鹑蛋|牛奶|酸奶|奶油|黄油/.test(name)) return '箱'
-  if (/大米|香米|面粉|面条|挂面|粉丝|粉条/.test(name)) return '袋'
-  if (/油/.test(name)) return '桶'
-  if (/酱油|生抽|老抽|醋|料酒|蚝油|香油|盐|糖|酱/.test(name)) return '瓶'
-  if (category === 'vegetable' || category === 'fruit' || category === 'meat' || category === 'seafood' || category === 'bean') {
-    return 'kg'
+  const profile = supplyUnitProfile(name, category)
+  if (profile.unit_options.some((item) => item.unit === profile.primary_unit)) {
+    return profile.primary_unit
   }
-  if (category === 'egg_dairy') return '箱'
-  if (category === 'staple') return '袋'
-  if (category === 'condiment') return '瓶'
-  // 其他类允许“份/盒/个”等记录单位，但必须来自目录而不是随输入自由变化。
-  if (fallback && SUPPLY_UNIT_OPTIONS.includes(fallback) && fallback !== '份') return fallback
-  return fallback === '份' || !fallback ? '份' : fallback
+  if (fallback && SUPPLY_UNIT_OPTIONS.includes(fallback)) return fallback
+  return profile.unit_options[0]?.unit || '份'
 }
 
 function cleanName(raw: string): string {
@@ -190,7 +341,8 @@ function upsertOption(
 ): SupplyIngredientOption {
   const key = aliasKey(name)
   const existing = map.get(key)
-  const unit = canonicalSupplyUnit(name, category, fallbackUnit)
+  const profile = supplyUnitProfile(name, category)
+  const unit = profile.primary_unit || canonicalSupplyUnit(name, category, fallbackUnit)
   if (existing) {
     existing.aliases = [...new Set([...existing.aliases, ...aliasesFor(name)])].filter(
       (item) => item !== existing.name,
@@ -203,6 +355,15 @@ function upsertOption(
     category,
     categoryLabel: CATEGORY_LABELS[category],
     unit,
+    primary_unit: unit,
+    alternate_units: profile.unit_options
+      .map((item) => item.unit)
+      .filter((item) => item !== unit),
+    unit_options: profile.unit_options,
+    unit_factors: profile.unit_factors,
+    spec_note: profile.spec_note,
+    piece_min_kg: profile.piece_min_kg,
+    piece_max_kg: profile.piece_max_kg,
     aliases: aliasesFor(name),
     source,
   }
@@ -269,7 +430,8 @@ export function matchSupplyIngredient(
   const haystack = [
     option.name,
     option.categoryLabel,
-    option.unit,
+    option.primary_unit,
+    ...option.unit_options.map((item) => item.unit),
     option.supplier_name || '',
     ...option.aliases,
   ]

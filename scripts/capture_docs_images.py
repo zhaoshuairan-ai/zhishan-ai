@@ -92,13 +92,16 @@ def login_supply(page: Page, portal: str, username: str) -> None:
     data = payload["data"]
     page.evaluate(
         """([token, user]) => {
-          localStorage.setItem('fsai_token', token);
-          localStorage.setItem('fsai_user', JSON.stringify(user));
+          localStorage.setItem('fsai_supply_token', token);
+          localStorage.setItem('fsai_supply_user', JSON.stringify(user));
           localStorage.removeItem('fsai_supply_role');
           localStorage.removeItem('fsai_supply_current_store');
         }""",
         [data["token"], data["user"]],
     )
+    # 只改 localStorage 不会刷新已初始化的 Pinia 身份，必须整页重载。
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_timeout(1200)
 
 
 def open_page(page: Page, path: str, wait: int = 1800) -> None:
@@ -180,10 +183,14 @@ def capture_user(browser) -> None:
 
     open_page(page, "/supply/login", 1400)
     shot(page, "supply-login-store.jpg")
-    page.get_by_role("button", name="供货商端").first.click()
+    page.get_by_role("button", name=re.compile("供货商")).first.click()
     page.wait_for_timeout(500)
     shot(page, "supply-login-supplier.jpg")
-    page.get_by_role("button", name="指挥台").first.click()
+    page.get_by_role("button", name=re.compile("退出")).first.click()
+    page.wait_for_timeout(350)
+    page.get_by_role("button", name="退出登录").click()
+    page.wait_for_timeout(1200)
+    page.get_by_role("button", name=re.compile("指挥台")).first.click()
     page.wait_for_timeout(500)
     shot(page, "supply-login-admin.jpg")
 
@@ -208,8 +215,7 @@ def capture_user(browser) -> None:
     shot(page, "supply-supplier-logistics-desktop.jpg")
     open_page(page, "/supply?view=supplier-bind", 2400)
     shot(page, "supply-binding-desktop.jpg")
-    open_page(page, "/supply?view=trace", 2400)
-    page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
+    open_page(page, "/supply?view=trace", 2800)
     shot(page, "supply-trace-desktop.jpg")
 
     login_supply(page, "store", "store_demo")
@@ -217,8 +223,7 @@ def capture_user(browser) -> None:
     shot(page, "supply-store-desktop.jpg")
     open_page(page, "/supply?view=receipt", 2400)
     shot(page, "supply-receipt-desktop.jpg")
-    open_page(page, "/supply?view=trace", 2200)
-    page.locator(".batch-card").first.wait_for(state="visible", timeout=15000)
+    open_page(page, "/supply?view=trace", 2800)
     shot(page, "supply-store-trace-desktop.jpg")
 
     desktop.close()

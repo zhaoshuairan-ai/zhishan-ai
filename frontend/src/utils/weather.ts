@@ -13,8 +13,8 @@ export interface WeatherLike {
 
 /** 演示/降级统一口径：任何页面都不能再出现“上海 正在同步实时天气”。 */
 export const CANONICAL_DEMO_WEATHER: WeatherLike = {
-  city: '北京',
-  temperature: -1,
+  city: '唐山',
+  temperature: -7,
   description: '晴',
   condition: 'sunny',
   severe: false,
@@ -47,7 +47,7 @@ function descText(weather: WeatherLike): string {
 }
 
 export function weatherCity(weather: WeatherLike): string {
-  return String(weather.city || '').trim() || '北京'
+  return String(weather.city || '').trim() || '唐山'
 }
 
 export function weatherSentence(weather: WeatherLike): string {

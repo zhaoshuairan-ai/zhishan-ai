@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import type { SupplyDashboard, SupplyInvite } from '@/api/types'
@@ -48,13 +48,20 @@ const typeCounts = computed(() => ({
   supplier: invites.value.filter((item) => item.code_type === 'supplier').length,
 }))
 
-const summary = computed(() => ({
-  total: invites.value.length,
-  store: typeCounts.value.store,
-  supplier: typeCounts.value.supplier,
-  active: invites.value.filter((item) => item.is_valid).length,
-  revoked: invites.value.filter((item) => item.status === 'revoked').length,
-}))
+const summary = computed(() => {
+  const store = invites.value.filter((item) => item.code_type === 'store')
+  const supplier = invites.value.filter((item) => item.code_type === 'supplier')
+  return {
+    total: invites.value.length,
+    store: typeCounts.value.store,
+    storeActive: store.filter((item) => item.is_valid).length,
+    storeRevoked: store.filter((item) => item.status === 'revoked').length,
+    supplier: typeCounts.value.supplier,
+    supplierActive: supplier.filter((item) => item.is_valid).length,
+    active: invites.value.filter((item) => item.is_valid).length,
+    revoked: invites.value.filter((item) => item.status === 'revoked').length,
+  }
+})
 
 const filtered = computed(() => {
   const query = keyword.value.trim().toLowerCase()
@@ -81,6 +88,9 @@ const filtered = computed(() => {
 
 const storeInvites = computed(() => filtered.value.filter((item) => item.code_type === 'store'))
 const supplierInvites = computed(() => filtered.value.filter((item) => item.code_type === 'supplier'))
+const hasValidStoreInvite = computed(() =>
+  invites.value.some((item) => item.code_type === 'store' && item.is_valid),
+)
 
 function typeLabel(type: 'store' | 'supplier'): string {
   return type === 'store' ? '门店邀请码' : '供货商邀请码'
@@ -90,6 +100,15 @@ function typeTarget(type: 'store' | 'supplier'): string {
   return type === 'store'
     ? '绑定一个门店；门店账号登录后只能看到本店数据'
     : '绑定一个供货网络；供货账号登录后只能看到该网络门店'
+}
+
+function inviteTarget(invite: SupplyInvite | null): string {
+  if (!invite) return '—'
+  return (
+    invite.binding_target_label ||
+    invite.binding_target ||
+    (invite.code_type === 'store' ? '待绑定门店' : invite.network_name || '待绑定供货网络')
+  )
 }
 
 function formatTime(value?: string | null): string {
@@ -165,10 +184,13 @@ async function submitCreate(): Promise<void> {
 }
 
 async function copyCode(invite: SupplyInvite): Promise<void> {
-  if (invite.status === 'revoked') return
   try {
     await navigator.clipboard.writeText(invite.code)
-    ElMessage.success(`已复制 ${invite.code}`)
+    if (invite.status === 'revoked') {
+      ElMessage.info(`已复制 ${invite.code}，仅供记录查看，不能用于绑定`)
+    } else {
+      ElMessage.success(`已复制 ${invite.code}`)
+    }
   } catch {
     ElMessage.info(`请手动复制：${invite.code}`)
   }
@@ -236,7 +258,18 @@ async function revokeInvite(invite: SupplyInvite): Promise<void> {
   }
 }
 
-onMounted(loadInvites)
+function handleWindowFocus(): void {
+  if (document.visibilityState === 'visible') void loadInvites()
+}
+
+onMounted(() => {
+  void loadInvites()
+  window.addEventListener('focus', handleWindowFocus)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', handleWindowFocus)
+})
 </script>
 
 <template>
@@ -252,7 +285,7 @@ onMounted(loadInvites)
       </div>
       <div class="head-actions">
         <el-button :loading="loadingInvites" @click="loadInvites">
-          <el-icon><Refresh /></el-icon>刷新
+          <el-icon><Refresh /></el-icon>刷新数据
         </el-button>
         <el-button @click="openCreate('store')"><el-icon><Shop /></el-icon>生成门店码</el-button>
         <el-button type="primary" @click="openCreate('supplier')">
@@ -263,9 +296,9 @@ onMounted(loadInvites)
 
     <div class="summary-grid">
       <article class="summary-card"><span>全部邀请码</span><strong>{{ summary.total }}</strong><small>ST + SUP，含已作废</small></article>
-      <article class="summary-card store"><span>门店邀请码 ST</span><strong>{{ summary.store }}</strong><small>绑定单个门店</small></article>
-      <article class="summary-card supplier"><span>供货商邀请码 SUP</span><strong>{{ summary.supplier }}</strong><small>绑定供货网络</small></article>
-      <article class="summary-card active"><span>当前有效</span><strong>{{ summary.active }}</strong><small>有效 {{ summary.active }} · 已作废 {{ summary.revoked }}</small></article>
+      <article class="summary-card store"><span>门店邀请码 ST</span><strong>{{ summary.store }}</strong><small>ST 有效 {{ summary.storeActive }} · 已作废 {{ summary.storeRevoked }}</small></article>
+      <article class="summary-card supplier"><span>供货商邀请码 SUP</span><strong>{{ summary.supplier }}</strong><small>SUP 有效 {{ summary.supplierActive }} · 与 ST 分开统计</small></article>
+      <article class="summary-card active"><span>全部有效 / 作废</span><strong>{{ summary.active }} / {{ summary.revoked }}</strong><small>含 ST 与 SUP；同一数据源</small></article>
     </div>
 
     <div class="filter-bar">
@@ -306,10 +339,15 @@ onMounted(loadInvites)
           <div>
             <span class="group-badge store">ST</span>
             <h3>门店邀请码</h3>
-            <small>ST-XXXX · 只能绑定门店 · 目标示例：城东店 ST-EAST-01</small>
+            <small>ST-XXXX · 只能绑定门店 · 核销后展示真实绑定门店</small>
           </div>
           <button type="button" class="link-btn" @click="openCreate('store')">+ 生成门店码</button>
         </header>
+        <div v-if="!hasValidStoreInvite" class="invite-empty-state">
+          <strong>当前暂无有效 ST 门店码</strong>
+          <p>已作废码不可恢复、不可重置、不可刷新；请点击「+ 生成门店码」新建。</p>
+          <button type="button" @click="openCreate('store')">+ 生成门店码</button>
+        </div>
         <div class="invite-grid">
           <article
             v-for="invite in storeInvites"
@@ -326,10 +364,9 @@ onMounted(loadInvites)
             <div class="code-line">
               <strong>{{ invite.code }}</strong>
               <button
-                v-if="invite.status !== 'revoked'"
                 type="button"
                 class="icon-btn"
-                title="复制邀请码"
+                title="复制邀请码（已作废码仅供记录查看）"
                 @click="copyCode(invite)"
               >
                 <el-icon><CopyDocument /></el-icon>
@@ -339,7 +376,7 @@ onMounted(loadInvites)
               {{ invite.label || '未命名邀请码' }} · {{ invite.network_name }}
             </p>
             <dl class="meta-list">
-              <div><dt>绑定目标</dt><dd>单个门店（示例：城东店）</dd></div>
+              <div><dt>绑定目标</dt><dd>{{ inviteTarget(invite) }}</dd></div>
               <div><dt>剩余时间</dt><dd :class="{ 'danger-text': invite.status === 'revoked' }">{{ invite.status === 'revoked' ? '已失效' : invite.remaining_time_label }}</dd></div>
               <div>
                 <dt>使用次数</dt>
@@ -354,7 +391,7 @@ onMounted(loadInvites)
             <div class="card-actions">
               <template v-if="invite.status === 'revoked'">
                 <button type="button" class="record-btn" @click="openRecord(invite)">查看记录</button>
-                <span class="revoked-hint">已失效，不可复制/重置</span>
+                <span class="revoked-hint">已作废，不可恢复、不可重置、不可刷新</span>
               </template>
               <template v-else>
                 <button type="button" :disabled="actionId === invite.id" @click="resetInvite(invite, 'expiry')">重置有效期</button>
@@ -379,7 +416,7 @@ onMounted(loadInvites)
           <div>
             <span class="group-badge supplier">SUP</span>
             <h3>供货商邀请码</h3>
-            <small>SUP-XXXX · 只能绑定供货网络 · 演示备注：华北优鲜供应链</small>
+            <small>SUP-XXXX · 只能绑定供货网络 · 当前网络：{{ activeNetworkName }}</small>
           </div>
           <button type="button" class="link-btn" @click="openCreate('supplier')">+ 生成供货商码</button>
         </header>
@@ -399,10 +436,9 @@ onMounted(loadInvites)
             <div class="code-line">
               <strong>{{ invite.code }}</strong>
               <button
-                v-if="invite.status !== 'revoked'"
                 type="button"
                 class="icon-btn"
-                title="复制邀请码"
+                title="复制邀请码（已作废码仅供记录查看）"
                 @click="copyCode(invite)"
               >
                 <el-icon><CopyDocument /></el-icon>
@@ -412,7 +448,7 @@ onMounted(loadInvites)
               {{ invite.label || '未命名邀请码' }} · {{ invite.network_name }}
             </p>
             <dl class="meta-list">
-              <div><dt>绑定目标</dt><dd>一个供货网络</dd></div>
+              <div><dt>绑定目标</dt><dd>{{ inviteTarget(invite) }}</dd></div>
               <div><dt>剩余时间</dt><dd :class="{ 'danger-text': invite.status === 'revoked' }">{{ invite.status === 'revoked' ? '已失效' : invite.remaining_time_label }}</dd></div>
               <div>
                 <dt>使用次数</dt>
@@ -427,7 +463,7 @@ onMounted(loadInvites)
             <div class="card-actions">
               <template v-if="invite.status === 'revoked'">
                 <button type="button" class="record-btn" @click="openRecord(invite)">查看记录</button>
-                <span class="revoked-hint">已失效，不可复制/重置</span>
+                <span class="revoked-hint">已作废，不可恢复、不可重置、不可刷新</span>
               </template>
               <template v-else>
                 <button type="button" :disabled="actionId === invite.id" @click="resetInvite(invite, 'expiry')">重置有效期</button>
@@ -511,7 +547,7 @@ onMounted(loadInvites)
         <dl class="record-list">
           <div><dt>所属网络</dt><dd>{{ viewing.network_name }}</dd></div>
           <div><dt>用途备注</dt><dd>{{ viewing.label || '—' }}</dd></div>
-          <div><dt>绑定目标</dt><dd>{{ viewing.code_type === 'store' ? '单个门店' : '一个供货网络' }}</dd></div>
+          <div><dt>绑定目标</dt><dd>{{ inviteTarget(viewing) }}</dd></div>
           <div><dt>有效期</dt><dd :class="{ 'danger-text': viewing.status === 'revoked' }">{{ viewing.status === 'revoked' ? '已失效' : viewing.remaining_time_label }}</dd></div>
           <div><dt>使用情况</dt><dd>{{ viewing.usage_label }}</dd></div>
           <div><dt>使用方式</dt><dd>{{ viewing.single_use ? '一次性' : '可多次' }}</dd></div>
@@ -560,6 +596,10 @@ onMounted(loadInvites)
 .group-head h3 { margin: 0; color: #1d4734; font-size: 13px; font-weight: 720; }
 .group-head small { color: #879c8e; font-size: 8px; }
 .link-btn { padding: 0; border: 0; color: #1c7557; background: transparent; font-size: 9px; font-weight: 700; cursor: pointer; }
+.invite-empty-state { margin-bottom: 9px; padding: 10px 12px; border: 1px dashed #e5cf9f; border-radius: 9px; background: #fffcf5; text-align: center; }
+.invite-empty-state strong { display: block; color: #7e5c21; font-size: 10px; }
+.invite-empty-state p { margin: 3px 0 7px; color: #9b8256; font-size: 8.5px; line-height: 1.55; }
+.invite-empty-state button { padding: 5px 10px; border: 0; border-radius: 6px; color: #fff; background: #1b6f53; font-size: 8.5px; font-weight: 700; cursor: pointer; }
 .invite-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
 .invite-card { padding: 12px; border: 1px solid #e5eee8; border-radius: 12px; background: #fbfdfb; }
 .invite-card.supplier { background: #fafdff; }

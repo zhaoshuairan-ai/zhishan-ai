@@ -235,6 +235,10 @@ def test_supplier_binding_uses_sup_invite_and_keeps_scope(client, app, supply_da
 def test_admin_can_assign_unbound_account_to_store_and_supplier(client, app, supply_data):
     name, _, _ = register(client, "assign")
     with app.app_context():
+        # 指挥台待分配池只收企业版注册后尚未分配身份的真实账号。
+        account = User.query.filter_by(username=name).one()
+        account.enterprise_portal = "store"
+        db.session.commit()
         admin_token = issue_session(User.query.filter_by(username="demo").one())[0]
         store = Store.query.filter_by(code="ST-EAST-01").one()
         store_id = store.id

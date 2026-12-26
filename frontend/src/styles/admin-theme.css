@@ -1,0 +1,588 @@
+/* =========================================================
+   平台运营 / AI 治理后台 · 暖杏奶油玻璃
+   仅作用于 body.admin-theme，不影响 C 端家庭空间与 B 端企业版。
+   ========================================================= */
+body.admin-theme {
+  --admin-page-bg: linear-gradient(135deg, #fff9f4 0%, #fff1e6 58%, #ffe9dc 100%);
+  --admin-side-bg: linear-gradient(180deg, #fff8f1 0%, #ffebdd 100%);
+  --admin-card: rgba(255, 255, 255, 0.84);
+  --admin-card-solid: #fffdf9;
+  --admin-border: rgba(255, 138, 91, 0.22);
+  --admin-border-strong: rgba(242, 84, 45, 0.3);
+  --admin-text: #3d2a21;
+  --admin-text-2: #6b4f42;
+  --admin-muted: #9a8175;
+  --admin-coral: #ff7a45;
+  --admin-coral-deep: #f2542d;
+  --admin-indigo: #6366f1;
+  --admin-indigo-soft: #eef0ff;
+  --admin-green: #22c55e;
+  --admin-amber: #f59e0b;
+  --admin-red: #ef4444;
+  --admin-shadow: 0 12px 30px rgba(150, 70, 35, 0.1);
+  --admin-shadow-hover: 0 18px 40px rgba(150, 70, 35, 0.16);
+
+  --brand: #f2542d;
+  --brand-600: #d94a25;
+  --brand-700: #a93618;
+  --brand-100: #ffe4d7;
+  --brand-50: #fff4ed;
+  --accent: #6366f1;
+  --bg: #fff5ec;
+  --card: rgba(255, 255, 255, 0.84);
+  --card-border: rgba(255, 138, 91, 0.22);
+  --card-shadow: 0 12px 30px rgba(150, 70, 35, 0.1);
+  --text: #3d2a21;
+  --text-1: #3d2a21;
+  --text-2: #6b4f42;
+  --muted: #9a8175;
+  --border: rgba(255, 138, 91, 0.22);
+  --border-strong: rgba(242, 84, 45, 0.3);
+  --surface-2: #fff8f2;
+  --surface-3: #ffefe5;
+  --ok: #22c55e;
+  --ok-bg: #eafaf0;
+  --warn: #f59e0b;
+  --warn-bg: #fff7e6;
+  --danger: #ef4444;
+  --danger-bg: #fff0ee;
+  --info: #6366f1;
+  --info-bg: #eef0ff;
+
+  --el-color-primary: #f2542d;
+  --el-color-primary-light-3: #f57c59;
+  --el-color-primary-light-5: #f9a086;
+  --el-color-primary-light-7: #fcc4b1;
+  --el-color-primary-light-8: #fdd8ca;
+  --el-color-primary-light-9: #ffede5;
+  --el-color-primary-dark-2: #d94a25;
+  --el-color-success: #22c55e;
+  --el-color-warning: #f59e0b;
+  --el-color-danger: #ef4444;
+  --el-color-info: #6366f1;
+  --el-text-color-primary: #3d2a21;
+  --el-text-color-regular: #6b4f42;
+  --el-text-color-secondary: #9a8175;
+  --el-border-color: rgba(255, 138, 91, 0.26);
+  --el-border-color-light: rgba(255, 138, 91, 0.18);
+  --el-fill-color-blank: #fffdf9;
+  --el-bg-color: #fffdf9;
+  --el-bg-color-page: #fff5ec;
+  --el-mask-color: rgba(67, 38, 26, 0.38);
+
+  background: var(--admin-page-bg) !important;
+  color: var(--admin-text);
+}
+
+body.admin-theme #app,
+body.admin-theme .admin-shell {
+  min-height: 100vh;
+  background: var(--admin-page-bg) !important;
+  color: var(--admin-text);
+}
+
+body.admin-theme .admin-shell {
+  background:
+    radial-gradient(circle at 92% 4%, rgba(99, 102, 241, 0.06), transparent 34%),
+    radial-gradient(circle at 6% 92%, rgba(255, 138, 91, 0.08), transparent 38%),
+    var(--admin-page-bg) !important;
+}
+
+body.admin-theme .admin-side {
+  background: var(--admin-side-bg) !important;
+  color: var(--admin-text-2) !important;
+  border-right: 1px solid var(--admin-border);
+  box-shadow: 10px 0 34px rgba(150, 70, 35, 0.07);
+  backdrop-filter: blur(20px) saturate(1.05);
+  -webkit-backdrop-filter: blur(20px) saturate(1.05);
+}
+
+body.admin-theme .admin-brand .brand-name {
+  color: #3d2a21;
+}
+
+body.admin-theme .admin-brand .brand-sub {
+  color: #9a8175;
+}
+
+body.admin-theme .admin-tag {
+  color: #6366f1 !important;
+  font-weight: 700;
+  letter-spacing: 2.2px;
+}
+
+body.admin-theme .admin-nav-item {
+  color: #6b4f42 !important;
+  border-radius: 999px;
+  min-height: 38px;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+body.admin-theme .admin-nav-item .el-icon {
+  color: #d9774a;
+  transition: color 0.16s ease;
+}
+
+body.admin-theme .admin-nav-item:hover {
+  background: rgba(255, 138, 91, 0.1) !important;
+  color: #a93618 !important;
+}
+
+body.admin-theme .admin-nav-item.active {
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d) !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 18px rgba(242, 84, 45, 0.24);
+}
+
+body.admin-theme .admin-nav-item.active .el-icon {
+  color: #ffffff;
+}
+
+body.admin-theme .admin-side-footer {
+  border-top: 1px solid var(--admin-border);
+}
+
+body.admin-theme .admin-user .avatar {
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d);
+  box-shadow: 0 6px 14px rgba(242, 84, 45, 0.22);
+}
+
+body.admin-theme .admin-user strong {
+  color: #3d2a21;
+}
+
+body.admin-theme .admin-user small {
+  color: #9a8175;
+}
+
+body.admin-theme .admin-side .side-link {
+  color: #6b4f42 !important;
+  justify-content: flex-start;
+}
+
+body.admin-theme .admin-side .side-link:hover {
+  color: #a93618 !important;
+  background: rgba(255, 138, 91, 0.1);
+}
+
+body.admin-theme .admin-weather {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  margin: 2px 0 6px;
+  border: 1px solid var(--admin-border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #6b4f42;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+body.admin-theme .admin-weather .el-icon {
+  color: #d9774a;
+}
+
+body.admin-theme .admin-back-btn {
+  color: #6b4f42;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid var(--admin-border);
+  border-radius: 999px;
+  padding: 5px 11px;
+}
+
+body.admin-theme .admin-back-btn:hover {
+  color: #a93618;
+  background: #fff4ed;
+}
+
+body.admin-theme .admin-mobile-head {
+  background: rgba(255, 248, 241, 0.9) !important;
+  border-bottom: 1px solid var(--admin-border);
+  backdrop-filter: blur(18px);
+}
+
+body.admin-theme .admin-mobile-head .icon-btn,
+body.admin-theme .admin-mobile-head .mobile-title {
+  color: #6b4f42;
+}
+
+body.admin-theme .el-drawer.drawer-admin,
+body.admin-theme .drawer-admin {
+  background: var(--admin-side-bg);
+  color: #6b4f42;
+}
+
+body.admin-theme .el-drawer {
+  --el-drawer-bg-color: #fffaf4;
+}
+
+body.admin-theme .el-dialog,
+body.admin-theme .el-message-box {
+  background: #fffdf9;
+  border: 1px solid var(--admin-border);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(120, 55, 25, 0.2);
+}
+
+body.admin-theme .el-dialog__title,
+body.admin-theme .el-message-box__title {
+  color: #3d2a21;
+  font-weight: 800;
+}
+
+body.admin-theme .admin-page {
+  color: var(--admin-text);
+}
+
+body.admin-theme .admin-page .page-title {
+  color: #3d2a21 !important;
+  letter-spacing: -0.2px;
+}
+
+body.admin-theme .admin-page .page-sub {
+  color: #8a6d5e !important;
+}
+
+body.admin-theme .admin-page .card,
+body.admin-theme .admin-page .stat-card,
+body.admin-theme .admin-page .chart-card {
+  border: 1px solid var(--admin-border) !important;
+  border-radius: 18px;
+  background: var(--admin-card) !important;
+  box-shadow: var(--admin-shadow) !important;
+  backdrop-filter: blur(18px) saturate(1.04);
+  -webkit-backdrop-filter: blur(18px) saturate(1.04);
+}
+
+body.admin-theme .admin-page .card + .card {
+  margin-top: 14px;
+}
+
+body.admin-theme .admin-page .card-title h3,
+body.admin-theme .admin-page .card-title strong {
+  color: #3d2a21;
+}
+
+body.admin-theme .admin-page .hint,
+body.admin-theme .admin-page .footer-note,
+body.admin-theme .admin-page .publish-note,
+body.admin-theme .admin-page .note {
+  color: #9a8175;
+}
+
+body.admin-theme .admin-page .stat-icon {
+  background: #fff0e8 !important;
+  color: #d9774a !important;
+  border-radius: 11px;
+}
+
+body.admin-theme .admin-page .stat-value {
+  color: #3d2a21 !important;
+}
+
+body.admin-theme .admin-page .stat-label {
+  color: #6b4f42 !important;
+}
+
+body.admin-theme .admin-page .stat-hint {
+  color: #9a8175 !important;
+}
+
+body.admin-theme .admin-page .el-button--primary {
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+  box-shadow: 0 7px 16px rgba(242, 84, 45, 0.2);
+}
+
+body.admin-theme .admin-page .el-button--primary:hover {
+  background: linear-gradient(135deg, #ff9a70, #ff7a4f) !important;
+  box-shadow: 0 9px 20px rgba(242, 84, 45, 0.28);
+}
+
+body.admin-theme .admin-page .el-button.is-text.el-button--primary {
+  background: transparent !important;
+  box-shadow: none;
+  color: #d94a25 !important;
+}
+
+body.admin-theme .admin-page .el-button.is-text.el-button--primary:hover {
+  background: #fff4ed !important;
+}
+
+body.admin-theme .admin-page .el-button.is-text.el-button--danger {
+  color: #dc2626 !important;
+}
+
+body.admin-theme .admin-page .el-button.is-text.el-button--warning {
+  color: #b45309 !important;
+}
+
+body.admin-theme .admin-page .el-tag {
+  border-radius: 999px;
+}
+
+body.admin-theme .admin-page .el-tag--info {
+  --el-tag-bg-color: var(--admin-indigo-soft);
+  --el-tag-border-color: rgba(99, 102, 241, 0.24);
+  --el-tag-text-color: #4f46e5;
+}
+
+body.admin-theme .admin-page .el-tag--success {
+  --el-tag-bg-color: #eafaf0;
+  --el-tag-border-color: #bbf7d0;
+  --el-tag-text-color: #15803d;
+}
+
+body.admin-theme .admin-page .el-tag--warning {
+  --el-tag-bg-color: #fff7e6;
+  --el-tag-border-color: #f7dba7;
+  --el-tag-text-color: #b45309;
+}
+
+body.admin-theme .admin-page .el-tag--danger {
+  --el-tag-bg-color: #fff0ee;
+  --el-tag-border-color: #fecaca;
+  --el-tag-text-color: #dc2626;
+}
+
+body.admin-theme .admin-page .el-input__wrapper,
+body.admin-theme .admin-page .el-textarea__inner,
+body.admin-theme .admin-page .el-select__wrapper {
+  background: #fffdf9;
+  box-shadow: 0 0 0 1px var(--admin-border) inset;
+  border-radius: 10px;
+}
+
+body.admin-theme .admin-page .el-input__wrapper.is-focus,
+body.admin-theme .admin-page .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px rgba(242, 84, 45, 0.55) inset;
+}
+
+body.admin-theme .admin-page .el-pagination {
+  --el-pagination-button-bg-color: transparent;
+  --el-pagination-hover-color: #d94a25;
+}
+
+body.admin-theme .admin-page .el-pagination.is-background .btn-next,
+body.admin-theme .admin-page .el-pagination.is-background .btn-prev,
+body.admin-theme .admin-page .el-pagination.is-background .el-pager li {
+  background: rgba(255, 255, 255, 0.7);
+  border-radius: 8px;
+}
+
+body.admin-theme .admin-page .el-pagination.is-background .el-pager li.is-active {
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d);
+  color: #fff;
+}
+
+/* 一级状态胶囊 / 用户 tabs */
+body.admin-theme .admin-page .stat-strip > span,
+body.admin-theme .admin-page .user-tab,
+body.admin-theme .admin-page .status-tab,
+body.admin-theme .admin-page .admin-subtab,
+body.admin-theme .admin-page .feedback-status-tab {
+  border-color: var(--admin-border) !important;
+  background: rgba(255, 255, 255, 0.72) !important;
+  color: #6b4f42 !important;
+  border-radius: 999px;
+}
+
+body.admin-theme .admin-page .user-tab b {
+  color: #3d2a21;
+}
+
+body.admin-theme .admin-page .stat-strip > span,
+body.admin-theme .admin-page .user-tab,
+body.admin-theme .admin-page .status-tab {
+  min-height: 32px;
+}
+
+body.admin-theme .admin-page .status-tab span,
+body.admin-theme .admin-page .user-tab b,
+body.admin-theme .admin-page .feedback-status-tab > span {
+  background: #fff0e8 !important;
+  color: #a93618 !important;
+}
+
+body.admin-theme .admin-page .user-tab.active,
+body.admin-theme .admin-page .status-tab.active,
+body.admin-theme .admin-page .admin-subtab.active,
+body.admin-theme .admin-page .feedback-status-tab.active {
+  border-color: transparent !important;
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d) !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 18px rgba(242, 84, 45, 0.2);
+}
+
+body.admin-theme .admin-page .user-tab.active b,
+body.admin-theme .admin-page .status-tab.active span,
+body.admin-theme .admin-page .feedback-status-tab.active > span {
+  background: rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+}
+
+body.admin-theme .admin-page .admin-subtabs {
+  border-bottom-color: var(--admin-border) !important;
+}
+
+body.admin-theme .admin-page .admin-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px 10px 0 0 !important;
+}
+
+body.admin-theme .admin-page .admin-subtab-count {
+  display: inline-flex;
+  align-items: center;
+  min-height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(255, 138, 91, 0.13);
+  color: #a93618;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+body.admin-theme .admin-page .admin-subtab.active .admin-subtab-count {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+/* 数据表格：浅奶油杏表头、深棕文字、固定操作列 */
+body.admin-theme .admin-page .table-card {
+  overflow: hidden;
+  padding: 8px 10px;
+}
+
+body.admin-theme .admin-page .el-table {
+  --el-table-border-color: rgba(255, 138, 91, 0.16);
+  --el-table-header-bg-color: #fff3e6;
+  --el-table-header-text-color: #5a3a2a;
+  --el-table-row-hover-bg-color: #fff8f0;
+  --el-table-current-row-bg-color: #fff4ea;
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-expanded-cell-bg-color: #fffaf4;
+  background: transparent;
+  color: #4b3429;
+}
+
+body.admin-theme .admin-page .el-table th.el-table__cell {
+  background: #fff3e6 !important;
+  color: #5a3a2a !important;
+  font-weight: 750;
+  height: 44px;
+  border-bottom: 1px solid rgba(217, 119, 74, 0.18);
+}
+
+body.admin-theme .admin-page .el-table th.el-table__cell .cell {
+  font-size: 12px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+body.admin-theme .admin-page .el-table td.el-table__cell {
+  height: 52px;
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(255, 138, 91, 0.11);
+}
+
+body.admin-theme .admin-page .el-table .cell {
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+body.admin-theme .admin-page .el-table__row--striped td.el-table__cell {
+  background: rgba(255, 248, 242, 0.55) !important;
+}
+
+body.admin-theme .admin-page .el-table__fixed-right::before,
+body.admin-theme .admin-page .el-table__fixed::before {
+  background: rgba(255, 138, 91, 0.14);
+}
+
+body.admin-theme .admin-page .el-table__fixed-right,
+body.admin-theme .admin-page .el-table__fixed {
+  box-shadow: -8px 0 18px rgba(150, 70, 35, 0.06);
+  background: #fffdf9;
+}
+
+body.admin-theme .admin-page .el-table__fixed-right .el-table__cell,
+body.admin-theme .admin-page .el-table__fixed .el-table__cell {
+  background: #fffdf9;
+}
+
+body.admin-theme .admin-page .el-table__row--striped .el-table__fixed-right .el-table__cell {
+  background: #fffaf5;
+}
+
+body.admin-theme .admin-page .el-table__body .el-button.is-text {
+  padding: 4px 5px;
+  margin-left: 0;
+  white-space: nowrap;
+}
+
+body.admin-theme .admin-page .el-table__body .el-button + .el-button {
+  margin-left: 3px;
+}
+
+body.admin-theme .admin-page .record-code {
+  color: #8a5a42 !important;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+body.admin-theme .admin-page .empty-text {
+  color: #9a8175 !important;
+}
+
+/* 概览、监控、审计里的浅色块 */
+body.admin-theme .admin-page .status-list li,
+body.admin-theme .admin-page .audit-list li,
+body.admin-theme .admin-page .metric,
+body.admin-theme .admin-page .shortcut,
+body.admin-theme .admin-page .prompt-edit-meta,
+body.admin-theme .admin-page .feedback-body {
+  background: #fff8f2 !important;
+  border-color: var(--admin-border) !important;
+}
+
+body.admin-theme .admin-page .shortcut:hover {
+  background: #fff1e6 !important;
+  border-color: rgba(242, 84, 45, 0.36) !important;
+}
+
+body.admin-theme .admin-page .monitor-health-section {
+  border-color: var(--admin-border) !important;
+}
+
+/* AI / 治理标签用靛蓝点缀 */
+body.admin-theme .admin-ai-tag,
+body.admin-theme .admin-governance-tag {
+  color: #4f46e5 !important;
+  background: var(--admin-indigo-soft) !important;
+  border-color: rgba(99, 102, 241, 0.28) !important;
+}
+
+body.admin-theme .admin-ai-tag .el-icon {
+  color: #6366f1;
+}
+
+/* 移动端同样保持奶油玻璃 */
+body.admin-theme .admin-page .record-card,
+body.admin-theme .admin-page .user-card,
+body.admin-theme .admin-page .kb-card,
+body.admin-theme .admin-page .audit-card {
+  background: var(--admin-card) !important;
+  border-color: var(--admin-border) !important;
+  box-shadow: var(--admin-shadow) !important;
+}
+
+@media (max-width: 1024px) {
+  body.admin-theme .admin-main {
+    background: transparent;
+  }
+}

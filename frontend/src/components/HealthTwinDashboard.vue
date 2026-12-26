@@ -34,6 +34,7 @@ const props = withDefaults(
     weather?: WeatherInput | null
     inventory?: InventoryInput | null
     todayCalories?: number
+    calorieTarget?: number
     scanTick?: number
     aiTip?: string
     aiTipLoading?: boolean
@@ -46,6 +47,7 @@ const props = withDefaults(
     weather: null,
     inventory: null,
     todayCalories: 0,
+    calorieTarget: 1700,
     scanTick: 0,
     aiTip: '',
     aiTipLoading: false,
@@ -143,7 +145,8 @@ const regionList = computed(() =>
 const weatherSummary = computed(() => {
   const weather = props.weather || {}
   const cityRaw = String(weather.city || '本地').trim()
-  const city = cityRaw && cityRaw !== '本地' && !cityRaw.endsWith('市') ? `${cityRaw}市` : cityRaw
+  // 全站统一写“唐山”，不再补“市”字，避免出现“唐山市 -7℃”。
+  const city = cityRaw.replace(/市$/, '') || '本地'
   const rawTemp = weather.temperature
   const hasTemp = rawTemp !== undefined && rawTemp !== null && rawTemp !== ''
   const tempText = hasTemp ? `${rawTemp}℃ ` : ''
@@ -169,8 +172,8 @@ const aiTipText = computed(() => {
 const compactInsights = computed(() => model.value.insights.slice(0, 3))
 
 const scoreColor = computed(() => {
-  if (model.value.scoreTone === 'good') return '#2de2b5'
-  if (model.value.scoreTone === 'info') return '#38bdf8'
+  if (model.value.scoreTone === 'good') return '#ffb27a'
+  if (model.value.scoreTone === 'info') return '#ff9a6a'
   if (model.value.scoreTone === 'warning') return '#ffc857'
   return '#ff6b72'
 })
@@ -185,6 +188,29 @@ const hasNoConstraints = computed(
     !model.value.goalLabels.length &&
     !model.value.allergyNames.length,
 )
+
+const todayCalories = computed(() => Math.max(0, Math.round(Number(props.todayCalories || 0))))
+const calorieTarget = computed(() => Math.max(1, Math.round(Number(props.calorieTarget || 1700))))
+const remainingCalories = computed(() => Math.max(0, calorieTarget.value - todayCalories.value))
+
+/**
+ * 风险卡片标题不能只写“3 项”，要直接说明命中的是哪几类约束。
+ * 演示画像固定得到：高血压 / 痛风高尿酸 / 花生。
+ */
+const riskCategoryText = computed(() => {
+  const parts: string[] = []
+  const push = (value: string) => {
+    const text = String(value || '').trim()
+    if (text && !parts.includes(text)) parts.push(text)
+  }
+  for (const label of model.value.conditionLabels) {
+    if (/高血压/.test(label)) push('高血压')
+    else if (/痛风|高尿酸/.test(label)) push('痛风高尿酸')
+    else push(label)
+  }
+  for (const name of model.value.allergyNames) push(name)
+  return parts.length ? parts.join('/') : '未命中'
+})
 
 const scoreBadge = computed(() => {
   if (hasNoConstraints.value) return '均衡状态'
@@ -408,6 +434,11 @@ defineExpose({
       <div class="hd-actions">
         <span class="hd-clock">{{ clockText }}</span>
         <span class="hd-live"><i /> LIVE</span>
+        <div class="hd-energy" aria-label="今日热量与目标">
+          <span><small>今日热量</small><b>{{ todayCalories }}</b><em>kcal</em></span>
+          <span><small>目标</small><b>{{ calorieTarget }}</b><em>kcal</em></span>
+          <span class="is-remaining"><small>剩余</small><b>{{ remainingCalories }}</b><em>kcal</em></span>
+        </div>
         <slot name="top-actions" />
         <button type="button" class="hd-btn ghost" @click="askChef">问 AI 厨师</button>
         <button type="button" class="hd-btn outline" @click="toggleExpanded">
@@ -466,6 +497,7 @@ defineExpose({
             class="orbit-label"
             :class="[`orbit-${region.key}`, { active: region.active, goal: region.goal, selected: selectedKey === region.key }]"
             :style="{ '--region-color': region.color }"
+            :title="`${region.label} · ${region.riskLabel}`"
             @mouseenter="hoverKey = region.key"
             @mouseleave="hoverKey = null"
             @click="selectRegion(region.key)"
@@ -500,7 +532,7 @@ defineExpose({
       <aside class="hd-right">
         <section class="hd-card score-card">
           <div class="hd-card-head">
-            <strong>综合膳食健康评分</strong>
+            <strong>综合评分</strong>
             <span>{{ model.scoreLabel }}</span>
           </div>
           <div class="score-main">
@@ -538,7 +570,7 @@ defineExpose({
                 :key="`grid-${index}`"
                 :points="points"
                 fill="none"
-                stroke="rgba(56, 189, 248, 0.16)"
+                stroke="rgba(255, 188, 146, 0.2)"
                 stroke-width="1"
               />
               <line
@@ -548,17 +580,17 @@ defineExpose({
                 :y1="axis.y1"
                 :x2="axis.x2"
                 :y2="axis.y2"
-                stroke="rgba(56, 189, 248, 0.18)"
+                stroke="rgba(255, 175, 130, 0.24)"
                 stroke-width="1"
               />
-              <polygon :points="radarArea" fill="rgba(56, 189, 248, 0.3)" stroke="#38bdf8" stroke-width="1.6" />
+              <polygon :points="radarArea" fill="rgba(255, 138, 92, 0.28)" stroke="#ffb27a" stroke-width="1.6" />
               <circle
                 v-for="axis in radarAxes"
                 :key="`dot-${axis.label}`"
                 :cx="radarCenter + Math.cos(-Math.PI / 2 + (radarAxes.indexOf(axis) * Math.PI * 2) / 6) * (axis.value / 100) * radarRadius"
                 :cy="radarCenter + Math.sin(-Math.PI / 2 + (radarAxes.indexOf(axis) * Math.PI * 2) / 6) * (axis.value / 100) * radarRadius"
                 r="2.2"
-                fill="#6ff2ff"
+                fill="#ffd6a8"
               />
               <text
                 v-for="axis in radarAxes"
@@ -596,9 +628,11 @@ defineExpose({
         </div>
 
         <section class="hd-card risk-card">
-          <div class="hd-card-head">
-            <strong>慢病风险与过敏原拦截</strong>
-            <span>{{ model.risks.length }} 项</span>
+          <div class="hd-card-head risk-card-head">
+            <strong>当前命中风险类别</strong>
+            <span :title="`拦截${model.risks.length}项 · ${riskCategoryText}`">
+              拦截{{ model.risks.length }}项 · {{ riskCategoryText }}
+            </span>
           </div>
           <div v-if="model.risks.length" class="risk-list">
             <button
@@ -607,14 +641,15 @@ defineExpose({
               type="button"
               class="risk-row"
               :class="[`tone-${risk.tone}`, { selected: selectedKey === risk.region }]"
+              :title="`${risk.label} · ${risk.detail}`"
               @click="selectRegion(risk.region)"
             >
               <span class="risk-row-head">
-                <strong>{{ risk.label }}</strong>
+                <strong :title="risk.label">{{ risk.label }}</strong>
                 <em>{{ risk.level }}</em>
               </span>
               <i class="risk-bar"><b :style="{ width: `${risk.bar}%` }" /></i>
-              <small>{{ risk.detail }}</small>
+              <small :title="risk.detail">{{ risk.detail }}</small>
             </button>
           </div>
           <p v-else class="hd-empty">当前未勾选慢病或过敏约束，保持均衡饮食即可。</p>
@@ -631,11 +666,11 @@ defineExpose({
         <svg class="trend-svg" viewBox="0 0 280 104" role="img" aria-label="近七日膳食评分与热量趋势">
           <defs>
             <linearGradient :id="`${instanceId}-bar`" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.95" />
-              <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.14" />
+              <stop offset="0%" stop-color="#ffb27a" stop-opacity="0.95" />
+              <stop offset="100%" stop-color="#ff7a59" stop-opacity="0.14" />
             </linearGradient>
           </defs>
-          <line x1="10" y1="80" x2="274" y2="80" stroke="rgba(56, 189, 248, 0.26)" stroke-width="1" />
+          <line x1="10" y1="80" x2="274" y2="80" stroke="rgba(255, 188, 146, 0.28)" stroke-width="1" />
           <rect
             v-for="bar in trendChart.bars"
             :key="bar.label"
@@ -650,7 +685,7 @@ defineExpose({
           <polyline
             :points="trendChart.line"
             fill="none"
-            stroke="#2de2b5"
+            stroke="#ffd6a8"
             stroke-width="2"
             stroke-linecap="round"
             stroke-linejoin="round"
@@ -671,7 +706,7 @@ defineExpose({
         <div class="trend-foot">
           <span>柱：膳食评分 · 线：热量</span>
           <strong>今日 {{ Math.round(model.trend.todayCalories) }} kcal</strong>
-          <span>均分 {{ model.trend.avgScore }}</span>
+          <span class="trend-average">近7日均分 {{ model.trend.avgScore }}</span>
         </div>
       </div>
 
@@ -1019,7 +1054,8 @@ defineExpose({
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(220px, 0.84fr) minmax(310px, 1.38fr) minmax(310px, 1.08fr);
+  /* 左右两列等宽，人体/全息舱落在内容区正中，不被左侧约束台挤偏。 */
+  grid-template-columns: minmax(220px, 0.98fr) minmax(300px, 1.35fr) minmax(300px, 0.98fr);
   grid-template-areas: "left center right";
   gap: 9px;
   align-items: stretch;
@@ -2294,6 +2330,535 @@ defineExpose({
   .orbit-label.active .orbit-dot,
   .readout-bl b {
     animation: none;
+  }
+}
+
+/* =========================================================
+   暖杏 / 珊瑚微光：保留靛蓝 HUD，但不再是一整片冷蓝
+   ========================================================= */
+.health-dashboard {
+  --hd-neon: #ffb27a;
+  --hd-mint: #ffd6a8;
+  color: #f4edff;
+  background:
+    radial-gradient(ellipse at 50% 6%, rgba(255, 167, 116, 0.14), transparent 38%),
+    radial-gradient(circle at 91% 82%, rgba(255, 122, 89, 0.1), transparent 42%),
+    radial-gradient(circle at 8% 70%, rgba(149, 128, 255, 0.12), transparent 44%),
+    linear-gradient(158deg, #141127 0%, #191532 44%, #211a3f 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 220, 195, 0.16),
+    inset 0 0 100px rgba(5, 3, 20, 0.5);
+}
+
+.hd-card,
+.hd-bottom-card {
+  border-color: rgba(255, 183, 142, 0.26);
+  background:
+    linear-gradient(180deg, rgba(37, 30, 68, 0.82), rgba(23, 19, 45, 0.86));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 201, 0.1),
+    inset 0 0 30px rgba(255, 145, 98, 0.045),
+    0 10px 26px rgba(5, 3, 20, 0.24);
+}
+
+.hd-card::before,
+.hd-bottom-card::before {
+  background: linear-gradient(90deg, #ffb27a, rgba(255, 122, 89, 0.2), transparent);
+}
+
+.hd-card-head strong {
+  color: #fff4ea;
+}
+
+.hd-card-head span {
+  color: #d7b9ad;
+}
+
+.hd-energy {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 3px 5px;
+  border: 1px solid rgba(255, 179, 136, 0.32);
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(90, 48, 50, 0.68), rgba(48, 32, 68, 0.76));
+  box-shadow: inset 0 0 14px rgba(255, 135, 86, 0.08);
+}
+
+.hd-energy > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 48px;
+  padding: 1px 4px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  white-space: nowrap;
+}
+
+.hd-energy small {
+  display: block;
+  margin-right: 2px;
+  color: #d8b9a9;
+  font-size: 7.4px;
+  font-weight: 700;
+}
+
+.hd-energy b {
+  color: #ffe1c4;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 12px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.hd-energy em {
+  color: #c7a797;
+  font-size: 7.2px;
+  font-style: normal;
+}
+
+.hd-energy .is-remaining b {
+  color: #ffbc8c;
+}
+
+.hd-btn {
+  border-color: rgba(255, 189, 150, 0.28);
+  color: #ffe6d2;
+  background: rgba(255, 161, 111, 0.08);
+}
+
+.hd-btn:hover {
+  border-color: rgba(255, 195, 158, 0.58);
+  color: #fff6ee;
+  background: rgba(255, 145, 92, 0.16);
+}
+
+.hd-btn.primary {
+  border-color: rgba(255, 172, 126, 0.72);
+  color: #32150e;
+  background: linear-gradient(135deg, #ffc08d, #ff8058);
+  box-shadow: 0 0 18px rgba(255, 122, 89, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.hd-btn.primary:hover {
+  color: #2a1009;
+  background: linear-gradient(135deg, #ffd0a4, #ff8d63);
+}
+
+.hd-btn.outline {
+  border-color: rgba(255, 188, 145, 0.5);
+  color: #ffe1c9;
+  background: rgba(255, 142, 89, 0.1);
+}
+
+.hd-btn.ghost {
+  border-color: rgba(255, 207, 172, 0.18);
+  color: #e6cbb9;
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.hd-live {
+  color: #ffc59c;
+  border-color: rgba(255, 174, 124, 0.28);
+  background: rgba(255, 137, 87, 0.1);
+}
+
+.hd-live i {
+  background: #ff8d63;
+  box-shadow: 0 0 8px rgba(255, 122, 89, 0.8);
+}
+
+.hd-logo {
+  border-color: rgba(255, 185, 142, 0.62);
+  color: #fff3e7;
+  background: linear-gradient(145deg, rgba(93, 58, 117, 0.9), rgba(53, 35, 79, 0.9));
+  box-shadow: 0 0 24px rgba(255, 151, 98, 0.24), inset 0 0 16px rgba(255, 186, 140, 0.16);
+}
+
+.hd-brand-copy h3 {
+  color: #fff5eb;
+  text-shadow: 0 0 22px rgba(255, 160, 112, 0.26);
+}
+
+.hd-kicker {
+  color: #d9a68b;
+}
+
+.hd-brand-copy p,
+.hd-weather,
+.hd-weather--bottom {
+  color: #f2c9ae !important;
+}
+
+.hd-bg-grid {
+  opacity: 0.26;
+  background-image:
+    linear-gradient(rgba(255, 190, 151, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 190, 151, 0.08) 1px, transparent 1px);
+}
+
+.hd-bg-glow {
+  background:
+    radial-gradient(circle, rgba(255, 162, 111, 0.16), rgba(112, 84, 166, 0.12) 35%, transparent 70%),
+    radial-gradient(circle at 56% 58%, rgba(255, 122, 89, 0.09), transparent 46%);
+}
+
+.hd-scanline,
+.hologram-scanline {
+  background: linear-gradient(180deg, transparent, rgba(255, 175, 128, 0.1) 45%, rgba(255, 139, 91, 0.17) 50%, transparent);
+}
+
+.score-ring {
+  filter: drop-shadow(0 0 14px rgba(255, 145, 94, 0.3));
+}
+
+.score-ring::before {
+  background: #1a1532;
+  box-shadow: inset 0 0 18px rgba(255, 161, 111, 0.18);
+}
+
+.score-ring-inner strong {
+  color: #fff4e8;
+  text-shadow: 0 0 16px rgba(255, 158, 104, 0.46);
+}
+
+.score-ring-inner small,
+.score-copy small,
+.score-copy p {
+  color: #cfae9f;
+}
+
+.score-badge {
+  color: #ffd6ad;
+  background: rgba(255, 173, 118, 0.15);
+}
+
+.dimension-row {
+  color: #cfb8d7;
+}
+
+.dimension-row > i {
+  background: rgba(255, 184, 143, 0.12);
+}
+
+.dimension-row b {
+  background: linear-gradient(90deg, #ffb27a, #ff7a59);
+}
+
+.dimension-row b.tone-warning {
+  background: linear-gradient(90deg, #ffcb7a, #ff9a4d);
+}
+
+.dimension-row b.tone-danger {
+  background: linear-gradient(90deg, #ff8a72, #ff5d67);
+}
+
+.dimension-row em {
+  color: #f6dfce;
+}
+
+.hologram-stage {
+  border-color: rgba(255, 169, 126, 0.3);
+  background:
+    radial-gradient(ellipse at 50% 46%, rgba(255, 156, 105, 0.12), transparent 43%),
+    radial-gradient(ellipse at 50% 94%, rgba(135, 113, 205, 0.16), transparent 40%),
+    linear-gradient(180deg, rgba(13, 10, 30, 0.82), rgba(21, 16, 42, 0.94));
+  box-shadow:
+    inset 0 0 90px rgba(4, 3, 17, 0.7),
+    inset 0 0 34px rgba(255, 145, 96, 0.07);
+}
+
+.hologram-goal-ring {
+  background: conic-gradient(
+    from -90deg,
+    rgba(255, 178, 122, 0.78) calc(var(--goal-ratio, 0) * 1turn),
+    rgba(255, 160, 112, 0.07) 0
+  );
+}
+
+.hologram-corner {
+  border-color: rgba(255, 183, 139, 0.72);
+}
+
+.hologram-readout {
+  color: #c99a80;
+}
+
+.readout-tr {
+  color: #ffc19b;
+}
+
+.readout-br {
+  color: #ffd08f;
+}
+
+.readout-bl i {
+  background: rgba(255, 178, 124, 0.16);
+}
+
+.readout-bl b {
+  background: linear-gradient(90deg, #ffc08d, #ff7a59);
+}
+
+.orbit-label {
+  border-color: rgba(255, 180, 137, 0.28);
+  color: #ebd4e2;
+  background: rgba(30, 24, 58, 0.9);
+  box-shadow: 0 6px 16px rgba(5, 3, 20, 0.32), inset 0 0 12px rgba(255, 153, 98, 0.05);
+}
+
+.orbit-label:hover,
+.orbit-label.selected {
+  background: rgba(57, 39, 78, 0.94);
+}
+
+.orbit-label.active {
+  color: #fff5ec;
+}
+
+.orbit-text strong {
+  color: #fff2e6;
+}
+
+.orbit-text small {
+  color: #e2c1b0;
+  /* 不再用省略号截断「高血压 · 少盐 · 中...」；完整换行展示。 */
+  display: -webkit-box;
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.35;
+}
+
+.hologram-hover {
+  border-color: rgba(255, 179, 134, 0.42);
+  background: rgba(28, 20, 49, 0.96);
+}
+
+.hologram-hover span {
+  color: #ffc39d;
+}
+
+.hologram-hover p {
+  color: #e6cfc2;
+}
+
+.hd-advice {
+  border-color: rgba(255, 177, 132, 0.32);
+  background: linear-gradient(135deg, rgba(55, 37, 70, 0.8), rgba(27, 21, 51, 0.82));
+}
+
+.hd-advice-kicker {
+  color: #ffc29a;
+}
+
+.hd-advice-copy strong {
+  color: #fff5eb;
+}
+
+.hd-advice-copy p {
+  color: #ddc2b2;
+}
+
+.radar-label {
+  fill: #fff8ee;
+  stroke: rgba(22, 15, 40, 0.95);
+}
+
+.nutrition-ring {
+  filter: drop-shadow(0 0 12px rgba(255, 161, 111, 0.2));
+}
+
+.nutrition-ring::before {
+  background: #1a1532;
+  box-shadow: inset 0 0 16px rgba(255, 161, 111, 0.16);
+}
+
+.nutrition-ring-inner span,
+.nutrition-legend span {
+  color: #f0d8c7;
+}
+
+.nutrition-ring-inner strong {
+  color: #fff7ee;
+  text-shadow: 0 0 10px rgba(255, 170, 116, 0.36);
+}
+
+.risk-card-head {
+  align-items: flex-start;
+}
+
+.risk-card-head strong {
+  flex: 0 0 auto;
+}
+
+.risk-card-head span {
+  max-width: 68%;
+  overflow: visible;
+  color: #ffd5b6;
+  line-height: 1.45;
+  text-align: right;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.risk-list {
+  scrollbar-color: rgba(255, 168, 120, 0.36) transparent;
+}
+
+.risk-row {
+  border-color: rgba(255, 179, 136, 0.2);
+  color: #e8d0c0;
+  background: rgba(33, 25, 57, 0.66);
+}
+
+.risk-row:hover,
+.risk-row.selected {
+  border-color: rgba(255, 180, 134, 0.58);
+  background: rgba(63, 42, 78, 0.78);
+}
+
+.risk-row-head strong {
+  color: #fff3e8;
+}
+
+.risk-row-head em {
+  color: #ffd6ac;
+  background: rgba(255, 170, 112, 0.16);
+}
+
+.risk-row.tone-warning .risk-row-head em {
+  color: #ffe09a;
+  background: rgba(255, 200, 87, 0.18);
+}
+
+.risk-row.tone-danger .risk-row-head em {
+  color: #ffc1b6;
+  background: rgba(255, 107, 114, 0.22);
+}
+
+.risk-bar {
+  background: rgba(255, 184, 143, 0.14);
+}
+
+.risk-bar b {
+  background: linear-gradient(90deg, #ffc08d, #ff7a59);
+}
+
+.risk-row.tone-warning .risk-bar b {
+  background: linear-gradient(90deg, #ffd079, #ff9a4d);
+}
+
+.risk-row.tone-danger .risk-bar b {
+  background: linear-gradient(90deg, #ff8a72, #ff5d67);
+}
+
+.risk-row small {
+  color: #dcbfae;
+}
+
+.hd-empty {
+  color: #d2b4a4;
+}
+
+.hd-tag {
+  border-color: rgba(255, 185, 142, 0.36);
+  color: #fff1e4;
+  background: rgba(83, 55, 76, 0.64);
+}
+
+.hd-tag.is-derived {
+  border-color: rgba(255, 196, 130, 0.38);
+  color: #fff0cf;
+  background: rgba(96, 67, 65, 0.48);
+}
+
+.hd-tag.is-derived em {
+  color: #3a1c0c;
+  background: #ffc68f;
+}
+
+.trend-label {
+  fill: #c9a995;
+}
+
+.trend-label.today {
+  fill: #ffd18f;
+}
+
+.trend-foot {
+  color: #d6b7a6;
+}
+
+.trend-foot strong {
+  color: #ffd7a3;
+}
+
+.trend-average {
+  color: #ffd2b2;
+  font-weight: 800;
+}
+
+.hd-bottom-note {
+  color: #e3cabb;
+}
+
+.hd-insight-list li {
+  color: #efdbcf;
+}
+
+.hd-insight-list li > i {
+  color: #ffd1ae;
+  background: rgba(255, 168, 112, 0.12);
+}
+
+.hd-rag-line {
+  border-color: rgba(255, 190, 143, 0.32);
+  background: rgba(255, 160, 102, 0.08);
+}
+
+.hd-rag-line > i {
+  color: #34170c;
+  background: #ffc08d;
+}
+
+.hd-rag-line > span {
+  color: #ffe8d7;
+}
+
+.hd-rag-line.is-loading > span {
+  color: #d4b4a1;
+}
+
+@media (max-width: 760px) {
+  .hd-energy {
+    order: 2;
+    width: 100%;
+    justify-content: space-between;
+    margin-top: 2px;
+  }
+
+  .hd-energy > span {
+    flex: 1 1 0;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .hd-top {
+    gap: 7px;
+  }
+
+  .hd-actions {
+    width: 100%;
+    align-items: center;
+  }
+
+  .risk-card-head span {
+    max-width: 62%;
   }
 }
 </style>

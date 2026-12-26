@@ -7,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { assistantApi, favoriteApi, pantryApi } from '@/api'
 import { ApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
+import { healthConstraintChips } from '@/utils/healthConstraints'
 import type {
   AssistantAnswer,
   AssistantMessage,
@@ -206,6 +207,17 @@ const kitchenContext = computed(() => recordOf(props.kitchenContext))
 const kitchenWeather = computed(() => recordOf(kitchenContext.value.weather))
 const kitchenInventory = computed(() => recordOf(kitchenContext.value.inventory))
 const kitchenProfile = computed(() => recordOf(kitchenContext.value.profile))
+const kitchenConstraints = computed(() =>
+  healthConstraintChips({
+    // 厨房上下文里 conditions/goals 已经是中文标签；过敏原是原始名称。
+    conditions: textList(kitchenProfile.value.conditions),
+    goals: textList(kitchenProfile.value.goals),
+    allergies: textList(kitchenProfile.value.allergies),
+  }),
+)
+const kitchenConstraintText = computed(() =>
+  kitchenConstraints.value.map((chip) => chip.label).join('、'),
+)
 
 function remainingText(days: unknown, statusText?: string) {
   const value = Number(days)
@@ -235,13 +247,10 @@ const kitchenGreeting = computed(() => {
     .slice(0, 3)
     .map((item: any) => `${String(item?.name || '食材')}${remainingText(item?.days_left, item?.status_text)}`)
     .join('、')
-  const allergies = textList(kitchenProfile.value.allergies)
-  const conditions = textList(kitchenProfile.value.conditions)
-  const profileBits = [
-    ...allergies.map((item) => (item.includes('过敏') ? item : `${item}过敏`)),
-    ...conditions,
-  ]
-  const profileText = profileBits.length ? `已记录${profileBits.join('、')}。` : ''
+  const profileBits = kitchenConstraints.value.map((chip) => chip.label)
+  const profileText = profileBits.length
+    ? `已记录 ${profileBits.length} 项约束：${profileBits.join('、')}。`
+    : ''
   const weather = kitchenWeather.value
   const weatherText = weather.city
     ? `${weather.city} ${weather.temperature ?? '--'}℃ ${weather.description || weather.condition || ''}`.trim()
@@ -255,8 +264,10 @@ const kitchenGreeting = computed(() => {
       weatherText,
       contextChips: [
         { label: '库存待录入', tone: 'muted' },
-        ...(allergies.length ? [{ label: `${allergies[0]}过敏`, tone: 'warning' }] : []),
-        ...(conditions.length ? [{ label: conditions[0], tone: 'muted' }] : []),
+        ...kitchenConstraints.value.map((chip) => ({
+          label: chip.label,
+          tone: chip.tone === 'allergy' ? 'allergy' : 'muted',
+        })),
         ...(weatherText ? [{ label: weatherText, tone: 'weather' }] : []),
       ],
     }
@@ -281,8 +292,10 @@ const kitchenGreeting = computed(() => {
       ...(expiring || expired
         ? [{ label: expiring ? `${expiring} 项临期` : `${expired} 项过期`, tone: 'warning' }]
         : []),
-      ...(allergies.length ? [{ label: `${allergies[0]}过敏`, tone: 'allergy' }] : []),
-      ...(conditions.length ? [{ label: conditions[0], tone: 'muted' }] : []),
+      ...kitchenConstraints.value.map((chip) => ({
+        label: chip.label,
+        tone: chip.tone === 'allergy' ? 'allergy' : 'muted',
+      })),
       ...(weatherText ? [{ label: weatherText, tone: 'weather' }] : []),
     ],
   }
@@ -294,16 +307,8 @@ const embeddedQuickPrompts = computed(() => {
     ? kitchenInventory.value.urgent_items
     : []
   const expiringName = String(urgentItems[0]?.name || '')
-  const allergies = textList(kitchenProfile.value.allergies)
-  const conditions = textList(kitchenProfile.value.conditions)
-  const mainAllergy = allergies[0] || ''
-  // 配餐约束优先展示痛风/高尿酸，其次才是高血压，避免只显示第一个画像标签。
-  const mainCondition =
-    conditions.find((item) => /痛风|高尿酸/.test(item)) || conditions[0] || ''
-  const restrictionBits = [
-    mainAllergy ? mainAllergy.replace(/过敏$/, '') : '',
-    mainCondition ? mainCondition.replace(/\/.*$/, '').replace(/（.*$/, '') : '',
-  ].filter(Boolean)
+  const constraintText = kitchenConstraintText.value
+  const constraintCount = kitchenConstraints.value.length
   return [
     {
       icon: '🍲',
@@ -319,8 +324,8 @@ const embeddedQuickPrompts = computed(() => {
     },
     {
       icon: '🛡️',
-      label: restrictionBits.length ? `避开${restrictionBits.join('/')}配餐` : '饮食禁忌配餐',
-      prompt: `请结合我的健康画像${restrictionBits.length ? `（重点避开${restrictionBits.join('、')}）` : ''}，安排今天的三餐并说明替换理由。`,
+      label: constraintCount ? `按 ${constraintCount} 项约束配餐` : '饮食禁忌配餐',
+      prompt: `请结合我的健康画像${constraintText ? `（当前约束：${constraintText}）` : ''}，安排今天的三餐并说明替换理由。`,
     },
     {
       icon: '🔎',

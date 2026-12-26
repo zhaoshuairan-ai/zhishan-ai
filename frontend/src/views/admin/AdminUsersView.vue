@@ -1,21 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminApi, type AdminUserItem } from '@/api/admin'
 import { ApiError } from '@/api/client'
 import { useAdminStore } from '@/stores/admin'
 import { useBreakpoint } from '@/composables/useBreakpoint'
+import { formatShanghaiDateTime } from '@/utils/datetime'
 
 const { isMobile } = useBreakpoint()
 const adminStore = useAdminStore()
 const loading = ref(false)
 const errorMessage = ref('')
 const items = ref<AdminUserItem[]>([])
-const stats = ref({ total: 0, active: 0, disabled: 0, admin: 0 })
+const stats = ref({
+  total: 0,
+  active: 0,
+  disabled: 0,
+  admin: 0,
+  account_types: { admin: 0, store: 0, supplier: 0, family: 0, personal: 0 },
+})
 const page = ref(1)
 const pages = ref(1)
 const total = ref(0)
-const filters = reactive({ q: '', status: '', role: '' })
+const filters = reactive({ q: '', status: '', role: '', account_type: '' })
 
 type UserTab = 'all' | 'active' | 'disabled' | 'admin'
 const activeTab = ref<UserTab>('all')
@@ -32,8 +39,16 @@ function syncActiveTab() {
   }
 }
 
+function onAccountTypeChange() {
+  activeTab.value = 'all'
+  filters.status = ''
+  filters.role = ''
+  load(true)
+}
+
 function selectTab(tab: UserTab) {
   activeTab.value = tab
+  filters.account_type = ''
 
   if (tab === 'active') {
     filters.status = 'active'
@@ -52,14 +67,37 @@ function selectTab(tab: UserTab) {
   load(true)
 }
 
-const visibleItems = computed(() =>
-  items.value.filter((user) => {
-    const name = String(user.username || '').trim()
-    if (!name) return false
-    if (/^\d{1,4}$/.test(name)) return false
-    return !/^(asd|asdf|qwe|test|111|123|abc|aaa)$/i.test(name)
-  }),
-)
+// 不做前端二次过滤：分页总数必须与顶部 16 条统计一致。
+const visibleItems = computed(() => items.value)
+
+const accountTypeOptions = [
+  { value: 'personal', label: '个人用户' },
+  { value: 'family', label: '家庭用户' },
+  { value: 'store', label: '企业 · 门店店长' },
+  { value: 'supplier', label: '企业 · 供货商' },
+  { value: 'admin', label: '平台管理员' },
+]
+
+function accountTagType(user: AdminUserItem) {
+  if (user.account_type === 'admin') return 'info'
+  if (user.account_type === 'store' || user.account_type === 'supplier') return 'warning'
+  if (user.account_type === 'family') return 'success'
+  return ''
+}
+
+function affiliationName(user: AdminUserItem) {
+  if (user.company_name) return user.company_name
+  if (user.account_type === 'family') return '家庭空间'
+  if (user.account_type === 'personal') return '个人空间'
+  return '—'
+}
+
+function recordHint(user: AdminUserItem) {
+  if (user.account_type === 'store' || user.account_type === 'supplier') {
+    return '企业账号不产生 C 端分析记录，0 条为正常'
+  }
+  return `${user.record_count} 条 C 端分析记录`
+}
 
 const tempPassword = ref('')
 const tempDialog = ref(false)
@@ -95,10 +133,6 @@ function showActionError() {
 const hasPrev = computed(() => page.value > 1)
 const hasNext = computed(() => page.value < pages.value)
 
-function roleLabel(role: string) {
-  return role === 'admin' ? '管理员' : '普通用户'
-}
-
 async function load(reset = false) {
   if (reset) page.value = 1
   loading.value = true
@@ -108,11 +142,21 @@ async function load(reset = false) {
       q: filters.q.trim(),
       status: filters.status,
       role: filters.role,
+      account_type: filters.account_type,
       page: page.value,
-      per_page: 20,
+      per_page: 16,
     })
     items.value = data.items
-    stats.value = data.stats
+    stats.value = {
+      ...data.stats,
+      account_types: data.stats.account_types || {
+        admin: 0,
+        store: 0,
+        supplier: 0,
+        family: 0,
+        personal: 0,
+      },
+    }
     pages.value = data.pages
     total.value = data.total
   } catch (error) {
@@ -129,10 +173,21 @@ async function toggleActive(user: AdminUserItem) {
   }
 
   const next = !user.is_active
-  const confirmed = window.confirm(
-    next ? `确定要恢复该用户吗？` : '确定要停用该用户吗？',
-  )
-  if (!confirmed) return
+  try {
+    await ElMessageBox.confirm(
+      next
+        ? `将恢复「${user.username}（${user.display_name}）」的登录权限，操作会写入平台操作审计。`
+        : `停用后「${user.username}（${user.display_name}）」将无法登录 C 端；历史记录与家庭数据保留，操作会写入平台操作审计。`,
+      next ? '恢复用户账号' : '停用用户账号',
+      {
+        confirmButtonText: next ? '确认恢复' : '确认停用',
+        cancelButtonText: '取消',
+        type: next ? 'info' : 'warning',
+      },
+    )
+  } catch {
+    return
+  }
 
   setUserBusy(user, 'status', true)
   try {
@@ -157,12 +212,21 @@ async function toggleRole(user: AdminUserItem) {
   }
 
   const next = user.role === 'admin' ? 'user' : 'admin'
-  const confirmed = window.confirm(
-    next === 'admin'
-      ? `确定将「${user.username}」设为管理员吗？`
-      : `确定取消「${user.username}」的管理员权限吗？`,
-  )
-  if (!confirmed) return
+  try {
+    await ElMessageBox.confirm(
+      next === 'admin'
+        ? `将「${user.username}」提升为平台管理员后可进入本后台，并拥有用户、记录、知识库与审计权限。是否继续？`
+        : `取消「${user.username}」的管理员权限后，其将无法再进入平台管理后台，C 端账号身份不受影响。是否继续？`,
+      next === 'admin' ? '设为平台管理员' : '取消管理员权限',
+      {
+        confirmButtonText: next === 'admin' ? '确认设为管理员' : '确认取消',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
 
   setUserBusy(user, 'role', true)
   try {
@@ -183,7 +247,20 @@ async function deleteUser(user: AdminUserItem) {
     return
   }
 
-  if (!window.confirm('确定要删除该用户吗？')) return
+  try {
+    await ElMessageBox.confirm(
+      `删除后将同时清理「${user.username}（UID ${user.id}）」的账号、${user.record_count} 条分析记录、反馈、健康画像、食材库存与关联图片，且不可恢复。系统会写入平台操作审计（保留用户名 + UID 快照）。`,
+      '删除用户账号',
+      {
+        confirmButtonText: '确认删除',
+        cancelButtonText: '取消',
+        type: 'error',
+        distinguishCancelAndClose: true,
+      },
+    )
+  } catch {
+    return
+  }
 
   setUserBusy(user, 'remove', true)
   try {
@@ -199,7 +276,13 @@ async function deleteUser(user: AdminUserItem) {
 }
 
 async function resetPassword(user: AdminUserItem) {
-  if (!window.confirm(`确定要重置「${user.username}」的密码吗？`)) {
+  try {
+    await ElMessageBox.confirm(
+      `将为「${user.username}」生成一次性临时密码；旧登录会话不会立即失效，操作会写入平台操作审计。`,
+      '重置用户密码',
+      { confirmButtonText: '确认重置', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
     return
   }
 
@@ -228,7 +311,7 @@ async function copyPassword() {
 }
 
 function formatTime(value: string | null) {
-  return value ? value.replace('T', ' ').slice(0, 19) : '—'
+  return formatShanghaiDateTime(value)
 }
 
 onMounted(() => load())
@@ -279,13 +362,33 @@ onMounted(() => load())
       </button>
     </div>
 
+    <p class="account-summary">
+      账号构成：平台管理员 {{ stats.account_types.admin }} · 企业门店店长 {{ stats.account_types.store }} ·
+      供货商 {{ stats.account_types.supplier }} · 家庭用户 {{ stats.account_types.family }} · 个人用户 {{ stats.account_types.personal }}。
+      企业账号不产生 C 端分析记录，记录数为 0 属正常。
+    </p>
+
     <div class="filter-bar card">
       <el-input v-model="filters.q" placeholder="搜索用户名或昵称" clearable @keyup.enter="load(true)" />
+      <el-select
+        v-model="filters.account_type"
+        placeholder="账号类型 / 企业角色"
+        clearable
+        @change="onAccountTypeChange"
+      >
+        <el-option label="全部账号类型" value="" />
+        <el-option
+          v-for="item in accountTypeOptions"
+          :key="item.value"
+          :label="item.label"
+          :value="item.value"
+        />
+      </el-select>
       <el-select
         v-model="filters.status"
         placeholder="账号状态"
         clearable
-        @change="syncActiveTab"
+        @change="syncActiveTab(); load(true)"
       >
         <el-option label="全部状态" value="" />
         <el-option label="启用" value="active" />
@@ -293,9 +396,9 @@ onMounted(() => load())
       </el-select>
       <el-select
         v-model="filters.role"
-        placeholder="角色"
+        placeholder="平台角色"
         clearable
-        @change="syncActiveTab"
+        @change="syncActiveTab(); load(true)"
       >
         <el-option label="全部角色" value="" />
         <el-option label="普通用户" value="user" />
@@ -308,27 +411,55 @@ onMounted(() => load())
 
     <!-- 桌面表格 -->
     <div v-if="!isMobile()" v-loading="loading" class="card table-card">
-      <el-table :data="visibleItems" size="small" stripe>
-        <el-table-column prop="id" label="ID" width="60" />
-        <el-table-column prop="username" label="用户名" min-width="120" />
-        <el-table-column prop="display_name" label="昵称" min-width="110" />
-        <el-table-column label="角色" width="90">
+      <el-table :data="visibleItems" row-key="id" size="small" stripe>
+        <el-table-column label="用户 / UID" min-width="160">
           <template #default="{ row }">
-            <el-tag :type="row.role === 'admin' ? 'warning' : 'info'" size="small">{{ roleLabel(row.role) }}</el-tag>
+            <div class="user-name-cell">
+              <strong>{{ row.username }}</strong>
+              <small>{{ row.display_name }} · UID {{ row.id }}</small>
+              <span v-if="row.is_demo" class="demo-pill">演示</span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column label="账号类型" width="136">
+          <template #default="{ row }">
+            <div class="account-type-cell">
+              <el-tag :type="accountTagType(row)" size="small">{{ row.account_type_label }}</el-tag>
+              <small>{{ row.role_label }}</small>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="所属企业 / 门店" min-width="132">
+          <template #default="{ row }">
+            <div class="affiliation-cell">
+              <strong>{{ affiliationName(row) }}</strong>
+              <small>{{ row.company_name ? row.company_label : '个人 / 家庭空间' }}</small>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="绑定网络" min-width="120">
+          <template #default="{ row }">
+            <span :class="{ 'muted-cell': !row.binding_network }">{{ row.binding_network || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="78">
           <template #default="{ row }">
             <el-tag :type="row.is_active ? 'success' : 'danger'" size="small">
               {{ row.is_active ? '启用' : '已停用' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="record_count" label="记录数" width="80" />
-        <el-table-column label="最近登录" width="160">
-          <template #default="{ row }">{{ formatTime(row.last_login_at) }}</template>
+        <el-table-column label="记录数" width="70" align="center">
+          <template #default="{ row }">
+            <span :title="recordHint(row)">{{ row.record_count }}</span>
+          </template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="最近登录" width="154">
+          <template #default="{ row }">
+            <span class="datetime-cell">{{ formatTime(row.last_login_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="250" fixed="right">
           <template #default="{ row }">
             <el-button
               size="small"
@@ -384,8 +515,13 @@ onMounted(() => load())
           </el-tag>
         </div>
         <div class="user-meta">
-          <span>{{ user.display_name }} · {{ roleLabel(user.role) }} · {{ user.record_count }} 条记录</span>
-          <span>最近登录：{{ formatTime(user.last_login_at) }}</span>
+          <span>{{ user.display_name }} · UID {{ user.id }} · {{ user.role_label }}</span>
+          <span>
+            <el-tag :type="accountTagType(user)" size="small">{{ user.account_type_label }}</el-tag>
+            · {{ affiliationName(user) }}
+          </span>
+          <span>绑定网络：{{ user.binding_network || '—' }}</span>
+          <span>{{ user.record_count }} 条记录 · 最近登录：{{ formatTime(user.last_login_at) }}</span>
         </div>
         <div class="user-actions">
           <el-button
@@ -435,7 +571,7 @@ onMounted(() => load())
     <div class="pager">
       <el-pagination
         v-model:current-page="page"
-        :page-size="20"
+        :page-size="16"
         :total="total"
         layout="prev, pager, next"
         :disabled="loading"
@@ -474,26 +610,29 @@ onMounted(() => load())
 .stat-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 20px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid #e8eff2;
-  padding: 0 4px;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 0 2px;
+  border-bottom: 0;
   font-size: 13px;
   color: var(--text-2);
 }
 
 .user-tab {
-  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 8px 2px 10px;
-  border: 0;
-  background: transparent;
-  color: #6f7f82;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid #f1ded2;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.7);
+  color: #6b4f42;
   font: inherit;
+  font-size: 12px;
+  font-weight: 650;
   cursor: pointer;
-  transition: color 0.18s ease;
+  transition: color 0.18s ease, background 0.18s ease;
 }
 
 .user-tab b {
@@ -502,35 +641,90 @@ onMounted(() => load())
   justify-content: center;
   padding: 1px 5px;
   border-radius: 999px;
-  background: #eef5f3;
-  color: #7d8f91;
+  background: #fff0e8;
+  color: #a93618;
   font-size: 10.5px;
   font-weight: 600;
 }
 
 .user-tab:hover {
-  color: #10b981;
+  color: #d94a25;
 }
 
 .user-tab.active {
-  color: #10b981;
+  color: #ffffff;
   font-weight: 700;
 }
 
 .user-tab.active b {
-  background: #ecfdf5;
-  color: #10b981;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
 }
 
 .user-tab.active::after {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
+  display: none;
+}
+
+.account-summary {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(255, 138, 91, 0.2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #8a6d5e;
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.user-name-cell,
+.account-type-cell,
+.affiliation-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.user-name-cell strong,
+.affiliation-cell strong {
+  color: #3d2a21;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-name-cell small,
+.account-type-cell small,
+.affiliation-cell small {
+  color: #9a8175;
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.account-type-cell :deep(.el-tag) {
+  align-self: flex-start;
+}
+
+.demo-pill {
+  align-self: flex-start;
+  padding: 0 5px;
   border-radius: 999px;
-  background: #10b981;
-  content: "";
+  background: #eef0ff;
+  color: #4f46e5;
+  font-size: 9.5px;
+  line-height: 15px;
+}
+
+.datetime-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: #6b4f42;
+}
+
+.muted-cell {
+  color: #9a8175;
 }
 
 .filter-bar {
@@ -546,7 +740,11 @@ onMounted(() => load())
 }
 
 .filter-bar .el-select {
-  width: 140px;
+  width: 156px;
+}
+
+.filter-bar .el-select:first-of-type {
+  width: 188px;
 }
 
 .table-card {

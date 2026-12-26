@@ -14,7 +14,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from flask import current_app, g, request
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, case, func, or_
 
 from ..extensions import db
 from ..models import (
@@ -27,6 +27,8 @@ from ..models import (
     RecordNote,
     RuleRevision,
     ServiceEvent,
+    Store,
+    SupplySupplier,
     User,
 )
 from ..models.knowledge import CATEGORIES
@@ -45,7 +47,11 @@ def _now() -> datetime:
 
 
 def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() + "Z" if value else None
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _client_ip() -> str:
@@ -232,8 +238,10 @@ def dashboard_stats() -> dict:
 
     records_total = AnalysisRecord.query.count()
     analyzed = AnalysisRecord.query.filter_by(status="analyzed").count()
+    pending_review = AnalysisRecord.query.filter_by(status="pending_review").count()
     failed = AnalysisRecord.query.filter_by(status="failed").count()
     real_records = AnalysisRecord.query.filter_by(data_source="real").count()
+    system_records = max(0, records_total - real_records)
     success_rate = round(analyzed / records_total * 100, 1) if records_total else 0.0
 
     knowledge_total = KnowledgeEntry.query.count()
@@ -241,11 +249,14 @@ def dashboard_stats() -> dict:
         KnowledgeEntry.status == "published",
         KnowledgeEntry.verification_status == "verified",
     ).count()
-    knowledge_draft = knowledge_total - knowledge_published
+    knowledge_offline = KnowledgeEntry.query.filter_by(status="offline").count()
+    knowledge_pending = max(0, knowledge_total - knowledge_published - knowledge_offline)
     assistant_total = AssistantEntry.query.count()
     rules_total = CheckRule.query.count()
     rules_enabled = CheckRule.query.filter_by(enabled=True).count()
     feedback_open = Feedback.query.filter_by(status="open").count()
+    feedback_resolved = Feedback.query.filter_by(status="resolved").count()
+    recent_audit_total = AuditLog.query.count()
 
     # 近 14 天按天统计（真实数据；没有记录的日期补 0）
     start = (now - timedelta(days=13)).date()
@@ -267,7 +278,9 @@ def dashboard_stats() -> dict:
         .all()
     )
     recent_audit = (
-        AuditLog.query.order_by(AuditLog.id.desc()).limit(6).all()
+        AuditLog.query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(6)
+        .all()
     )
     return {
         "totals": {
@@ -278,27 +291,87 @@ def dashboard_stats() -> dict:
             "users_new_7d": users_new,
             "records": records_total,
             "analyzed": analyzed,
+            "pending_review": pending_review,
             "failed": failed,
             "success_rate": success_rate,
             "real_records": real_records,
+            "system_records": system_records,
             "knowledge": knowledge_published,
             "knowledge_all": knowledge_total,
             "knowledge_published": knowledge_published,
-            "knowledge_draft": knowledge_draft,
+            "knowledge_pending": knowledge_pending,
+            "knowledge_offline": knowledge_offline,
+            "knowledge_draft": knowledge_pending,
             "assistant_entries": assistant_total,
             "rules": rules_total,
             "rules_enabled": rules_enabled,
+            "feedback_total": feedback_open + feedback_resolved,
             "feedback_open": feedback_open,
+            "feedback_resolved": feedback_resolved,
+            "recent_audit_total": recent_audit_total,
         },
         "trend": trend,
         "status_distribution": [{"status": status, "count": int(count)} for status, count in status_rows],
         "recent_audit": [item.to_public() for item in recent_audit],
+        "recent_audit_total": recent_audit_total,
         "generated_at": _iso(now),
     }
 
 
 # ---------------------------------------------------------------- 用户管理
-def list_users(*, q: str = "", status: str = "", role: str = "", page: int = 1, per_page: int = PAGE_SIZE) -> dict:
+ACCOUNT_TYPE_LABELS = {
+    "admin": "平台管理员",
+    "store": "企业 · 门店店长",
+    "supplier": "企业 · 供货商",
+    "family": "家庭用户",
+    "personal": "个人用户",
+}
+
+
+def _account_type(user: User) -> str:
+    """角色优先：企业账号即使有家庭关系，也不能显示成普通用户。"""
+    if user.role == "admin":
+        return "admin"
+    if user.store_id:
+        return "store"
+    if user.supplier_id:
+        return "supplier"
+    if user.family_id:
+        return "family"
+    return "personal"
+
+
+def _account_type_count(account_type: str) -> int:
+    query = User.query
+    if account_type == "admin":
+        return query.filter_by(role="admin").count()
+    query = query.filter(User.role != "admin")
+    if account_type == "store":
+        return query.filter(User.store_id.isnot(None)).count()
+    if account_type == "supplier":
+        return query.filter(User.supplier_id.isnot(None)).count()
+    if account_type == "family":
+        return query.filter(
+            User.family_id.isnot(None),
+            User.store_id.is_(None),
+            User.supplier_id.is_(None),
+        ).count()
+    return query.filter(
+        User.family_id.is_(None),
+        User.store_id.is_(None),
+        User.supplier_id.is_(None),
+    ).count()
+
+
+def list_users(
+    *,
+    q: str = "",
+    status: str = "",
+    role: str = "",
+    account_type: str = "",
+    page: int = 1,
+    per_page: int = PAGE_SIZE,
+) -> dict:
     query = User.query
     q = (q or "").strip()
     if q:
@@ -310,15 +383,74 @@ def list_users(*, q: str = "", status: str = "", role: str = "", page: int = 1, 
         query = query.filter_by(is_active=False)
     if role in {"admin", "user"}:
         query = query.filter_by(role=role)
+    if account_type in ACCOUNT_TYPE_LABELS:
+        if account_type == "admin":
+            query = query.filter(User.role == "admin")
+        else:
+            query = query.filter(User.role != "admin")
+            if account_type == "store":
+                query = query.filter(User.store_id.isnot(None))
+            elif account_type == "supplier":
+                query = query.filter(User.supplier_id.isnot(None))
+            elif account_type == "family":
+                query = query.filter(
+                    User.family_id.isnot(None),
+                    User.store_id.is_(None),
+                    User.supplier_id.is_(None),
+                )
+            else:
+                query = query.filter(
+                    User.family_id.is_(None),
+                    User.store_id.is_(None),
+                    User.supplier_id.is_(None),
+                )
     query = query.order_by(User.id.asc())
     result = _paginate(query, page, per_page)
     items = []
     for user in result["items"]:
         item = user.to_public()
+        kind = _account_type(user)
+        store = db.session.get(Store, user.store_id) if user.store_id else None
+        supplier = db.session.get(SupplySupplier, user.supplier_id) if user.supplier_id else None
+        if store:
+            company_name = store.name
+            company_label = "所属门店"
+            binding_network = store.supplier.name if store.supplier else "未绑定供货网络"
+        elif supplier:
+            company_name = supplier.name
+            company_label = "所属企业"
+            binding_network = supplier.name
+        elif kind == "admin":
+            company_name = "智膳 AI 平台"
+            company_label = "所属平台"
+            binding_network = ""
+        else:
+            company_name = ""
+            company_label = "所属企业/门店"
+            binding_network = ""
         item.update(
             {
                 "is_active": bool(user.is_active),
                 "role": user.role,
+                "role_label": (
+                    "平台管理员"
+                    if user.role == "admin"
+                    else "企业账号"
+                    if user.store_id or user.supplier_id
+                    else "C 端用户"
+                ),
+                "account_type": kind,
+                "account_type_label": ACCOUNT_TYPE_LABELS[kind],
+                "company_name": company_name,
+                "company_label": company_label,
+                "binding_network": binding_network,
+                "enterprise_role": (
+                    "store_manager"
+                    if kind == "store"
+                    else "supplier"
+                    if kind == "supplier"
+                    else ""
+                ),
                 "last_login_at": _iso(user.last_login_at),
                 "record_count": AnalysisRecord.query.filter_by(user_id=user.id).count(),
             }
@@ -330,6 +462,10 @@ def list_users(*, q: str = "", status: str = "", role: str = "", page: int = 1, 
         "active": User.query.filter_by(is_active=True).count(),
         "disabled": User.query.filter_by(is_active=False).count(),
         "admin": User.query.filter_by(role="admin").count(),
+        "account_types": {
+            key: _account_type_count(key)
+            for key in ("admin", "store", "supplier", "family", "personal")
+        },
     }
     return result
 
@@ -428,7 +564,13 @@ def delete_user(user_id: int) -> dict:
         "user.delete",
         target_type="user",
         target_id=user_id,
-        detail={"username": username, "role": user.role, "records": record_count, "files": removed_files},
+        detail={
+            "username": username,
+            "uid": user_id,
+            "role": user.role,
+            "records": record_count,
+            "files": removed_files,
+        },
     )
     db.session.commit()
     return {"deleted": True, "id": user_id, "records": record_count, "files": removed_files}
@@ -445,7 +587,7 @@ def list_records(*, q: str = "", status: str = "", user_id: int | None = None, p
         query = query.filter_by(status=status)
     if user_id:
         query = query.filter_by(user_id=user_id)
-    query = query.order_by(AnalysisRecord.id.asc())
+    query = query.order_by(AnalysisRecord.created_at.desc(), AnalysisRecord.id.desc())
     result = _paginate(query, page, per_page)
     items = []
     for record in result["items"]:
@@ -463,6 +605,23 @@ def list_records(*, q: str = "", status: str = "", user_id: int | None = None, p
         {"value": "reviewed", "label": "已人工修正"},
         {"value": "failed", "label": "处理失败"},
     ]
+    status_rows = (
+        db.session.query(AnalysisRecord.status, func.count(AnalysisRecord.id))
+        .group_by(AnalysisRecord.status)
+        .all()
+    )
+    status_counts = {str(key): int(count) for key, count in status_rows}
+    result["status_counts"] = {
+        "all": AnalysisRecord.query.count(),
+        "analyzed": status_counts.get("analyzed", 0),
+        "pending_review": status_counts.get("pending_review", 0),
+        "failed": status_counts.get("failed", 0),
+    }
+    result["summary"] = {
+        "tasks": AnalysisRecord.query.count(),
+        "real_records": AnalysisRecord.query.filter_by(data_source="real").count(),
+        "system_records": AnalysisRecord.query.filter(AnalysisRecord.data_source != "real").count(),
+    }
     return result
 
 
@@ -594,18 +753,31 @@ def list_feedback(*, status: str = "", page: int = 1, per_page: int = PAGE_SIZE)
     query = Feedback.query
     if status in {"open", "resolved"}:
         query = query.filter_by(status=status)
-    query = query.order_by(Feedback.id.desc())
+    # 待处理优先置顶，其次按提交时间倒序，避免运营漏掉未处理反馈。
+    query = query.order_by(
+        case((Feedback.status == "open", 0), else_=1),
+        Feedback.created_at.desc(),
+        Feedback.id.desc(),
+    )
     result = _paginate(query, page, per_page)
-    result["items"] = [
-        {
-            **item.to_public(),
-            "username": (db.session.get(User, item.user_id).username if db.session.get(User, item.user_id) else ""),
-        }
-        for item in result["items"]
-    ]
+    rows = []
+    for item in result["items"]:
+        user = db.session.get(User, item.user_id)
+        record = db.session.get(AnalysisRecord, item.record_id) if item.record_id else None
+        rows.append(
+            {
+                **item.to_public(),
+                "username": user.username if user else "",
+                "display_name": (user.display_name or user.username) if user else "",
+                "record_food_name": record.food_name if record else "",
+                "record_status_label": record.status_label if record else "",
+            }
+        )
+    result["items"] = rows
     result["stats"] = {
         "open": Feedback.query.filter_by(status="open").count(),
         "resolved": Feedback.query.filter_by(status="resolved").count(),
+        "total": Feedback.query.count(),
     }
     return result
 
@@ -700,6 +872,22 @@ def list_knowledge_admin(
         "verified": KnowledgeEntry.query.filter_by(verification_status="verified").count(),
         "ai": KnowledgeEntry.query.filter(KnowledgeEntry.source_name.like("AI生成%")).count(),
         "local": KnowledgeEntry.query.filter(~KnowledgeEntry.source_name.like("AI生成%")).count(),
+        "category_counts": [
+            {
+                "value": key,
+                "label": CATEGORIES[key],
+                "count": KnowledgeEntry.query.filter_by(category=key).count(),
+            }
+            for key in (
+                "dish",
+                "ingredient",
+                "additive",
+                "nutrition",
+                "safety",
+                "label_rule",
+            )
+            if key in CATEGORIES
+        ],
     }
     current_app.logger.info(
         "[knowledge-admin] status=%s verification=%s total=%s filtered=%s stats=%s",
@@ -1186,12 +1374,14 @@ def monitor_overview() -> dict:
 
     ocr_total = 0
     ocr_failed = 0
+    max_ocr = 0
     try:
         from ..models import OcrResult
 
         ocr_total = OcrResult.query.count()
         ocr_failed = OcrResult.query.filter(OcrResult.status == "failed").count()
         avg_ocr = db.session.query(func.avg(OcrResult.duration_ms)).scalar() or 0
+        max_ocr = db.session.query(func.max(OcrResult.duration_ms)).scalar() or 0
     except Exception:  # pragma: no cover
         avg_ocr = 0
 
@@ -1249,11 +1439,16 @@ def monitor_overview() -> dict:
         },
         "performance": {
             "avg_ocr_ms": round(float(avg_ocr or 0), 1),
-            "max_ocr_ms": int(db.session.query(func.max(OcrResult.duration_ms)).scalar() or 0),
+            "max_ocr_ms": int(max_ocr or 0),
+            "ocr_samples": ocr_total,
         },
         "recent_errors": [item.to_public() for item in events],
         "generated_at": _iso(now),
         "note": "监控数据来自数据库中的真实记录；外部服务仅展示是否已配置，不返回密钥。",
+        "error_note": (
+            "近 24 小时错误事件是接口异常被捕获、自动重试或降级后的记录，"
+            "不等同于分析任务失败；任务失败数只看“失败任务（总/24h）”，当前为 0。"
+        ),
     }
 
 
@@ -1265,7 +1460,7 @@ def list_audit_logs(*, action: str = "", actor_name: str = "", result: str = "",
         query = query.filter(AuditLog.actor_username.ilike(f"%{actor_name}%"))
     if result in {"success", "failure", "denied"}:
         query = query.filter_by(result=result)
-    query = query.order_by(AuditLog.id.desc())
+    query = query.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
     result_data = _paginate(query, page, per_page)
     result_data["items"] = [item.to_public() for item in result_data["items"]]
     result_data["actions"] = [{"value": key, "label": label} for key, label in __import__(

@@ -6,6 +6,7 @@ import type {
   SupplyRequest,
   SupplyRequestStatus,
 } from '@/api/types'
+import { supplyUnitProfile, type SupplyIngredientCategory } from '@/data/supplyIngredients'
 import { formatDate } from '@/utils/format'
 import {
   copyText,
@@ -13,6 +14,7 @@ import {
   formatSupplyTime,
   pad2,
   shippedEtaLabel,
+  supplyQuantityLabel,
   supplyStandardLabels,
   SUPPLY_STATUS_LABELS,
 } from '@/utils/supply'
@@ -29,6 +31,7 @@ const props = defineProps<{
   loading: boolean
   focusBatch?: string
   focusStatus?: string
+  embedded?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -59,8 +62,11 @@ interface TraceBatch {
   days_to_expiry: number | null
   near_expiry: boolean
   stores: BatchStore[]
+  /** 批次标准量（kg），用于跨单位汇总。 */
   quantity: number
   unit: string
+  purchase_quantity: number
+  purchase_unit: string
   status: SupplyRequestStatus | 'inventory'
   status_label: string
   knowledge_refs: SupplyKnowledgeRef[]
@@ -239,9 +245,22 @@ function batchStatusLabel(batch: TraceBatch): string {
   if (statuses.every((status) => status === 'received')) return '已签收'
   if (statuses.some((status) => status === 'received')) return '部分签收 · 待补签'
   const status = statusFor(batch)
-  if (status === 'allocating') return '配货中 · 待供应商发货（暂无物流单）'
-  if (status === 'shipped') return '已发货 · 在途 / 待签收'
+  if (status === 'allocating') return '配货中 · 尚未发货'
+  if (status === 'shipped') return '已发货 · 待门店签收'
   return SUPPLY_STATUS_LABELS[status as SupplyRequestStatus] || '待配货'
+}
+
+function batchQuantityLabel(batch: TraceBatch): string {
+  const units = new Set(batch.logistics.map((item) => item.unit))
+  if (units.size <= 1 && batch.purchase_unit) {
+    return supplyQuantityLabel(
+      batch.purchase_quantity,
+      batch.purchase_unit,
+      batch.quantity,
+      'kg',
+    )
+  }
+  return `${batch.quantity}kg（标准量）`
 }
 
 function receiptTemperature(batch: TraceBatch): string {
@@ -286,6 +305,9 @@ function copyTracking(item: SupplyRequest) {
 }
 
 const totalRequests = computed(() => requests.value.length)
+const pendingRequestCount = computed(
+  () => requests.value.filter((item) => item.status === 'pending').length,
+)
 const allocatingBatchCount = computed(
   () => batches.value.filter((batch) => statusFor(batch) === 'allocating').length,
 )
@@ -315,7 +337,9 @@ const batches = computed<TraceBatch[]>(() => {
         near_expiry: isNear(item.days_to_expiry, item.near_expiry),
         stores: [],
         quantity: 0,
-        unit: item.unit,
+        unit: 'kg',
+        purchase_quantity: 0,
+        purchase_unit: item.unit,
         status: item.status,
         status_label: item.status_label,
         knowledge_refs: [],
@@ -332,7 +356,10 @@ const batches = computed<TraceBatch[]>(() => {
       request_no: item.request_no,
       received_at: item.received_at,
     })
-    batch.quantity += item.supplier_quantity ?? item.quantity
+    batch.quantity += Number(
+      item.allocated_standard_quantity || item.standard_quantity || item.supplier_quantity || item.quantity,
+    )
+    batch.purchase_quantity += Number(item.supplier_quantity ?? item.quantity)
     batch.expiry_at = earliest(batch.expiry_at, item.batch_expiry_at || null)
     batch.days_to_expiry =
       batch.days_to_expiry === null ? item.days_to_expiry ?? null : Math.min(batch.days_to_expiry, item.days_to_expiry ?? batch.days_to_expiry)
@@ -362,8 +389,18 @@ const batches = computed<TraceBatch[]>(() => {
         days_to_expiry: row.days_to_expiry ?? null,
         near_expiry: isNear(row.days_to_expiry, row.freshness_status === 'near_expiry' || row.freshness_status === 'expired'),
         stores: [],
-        quantity: row.available_quantity,
-        unit: row.unit,
+        quantity: Number(
+          (
+            row.available_quantity *
+            (supplyUnitProfile(row.ingredient_name, row.category as SupplyIngredientCategory).unit_factors[
+              row.unit
+            ] ??
+              (row.unit === 'kg' ? 1 : 0))
+          ).toFixed(3),
+        ),
+        unit: 'kg',
+        purchase_quantity: row.available_quantity,
+        purchase_unit: row.unit,
         status: 'inventory',
         status_label: '在库待发',
         knowledge_refs: [],
@@ -456,12 +493,17 @@ const coveredStoreCount = computed(() => storeOptions.value.length)
 const batchFilters = computed<
   Array<{ key: BatchStatusFilter; label: string; count: number; hint: string }>
 >(() => [
-  { key: 'all', label: '全部批次', count: batches.value.length, hint: '本店全部已生成批次' },
+  {
+    key: 'all',
+    label: '全部批次',
+    count: batches.value.length,
+    hint: isStoreScope.value ? '本店全部已生成批次' : '本网络在库历史、配货中、在途与已签收批次',
+  },
   {
     key: 'allocating',
     label: '配货中',
     count: allocatingBatchCount.value,
-    hint: '供货商已锁定批次、尚未发货，不能签收',
+    hint: '已锁定批次、尚未发货，不计入在途或待签收',
   },
   {
     key: 'shipped',
@@ -473,9 +515,9 @@ const batchFilters = computed<
     key: 'received',
     label: '已签收',
     count: receivedBatchCount.value,
-    hint: '本店已完成验收的批次',
+    hint: isStoreScope.value ? '本店已完成验收的批次' : '绑定门店已完成验收的批次',
   },
-  { key: 'near', label: '临期', count: nearCount.value, hint: '按剩余天数计算的临期批次' },
+  { key: 'near', label: '临期', count: nearCount.value, hint: '库存临期标记口径；3 天内到期与无可用库存拆分开，详见顶部说明' },
   { key: 'expired', label: '过期', count: expiredCount.value, hint: '已超过到期日的批次' },
 ])
 
@@ -484,7 +526,7 @@ function exportBatches() {
   const now = new Date()
   const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`
   downloadCsv(
-    `本店批次溯源_${stamp}.csv`,
+    `${isStoreScope.value ? '本店' : '供货网络'}批次溯源_${stamp}.csv`,
     ['批次号', '追溯码', '食材', '分类', '供货商', '产地/仓储', '生产/入仓', '到期日', '临期/过期', '签收状态', '物流公司', '运单号', '发货时间', '预计到货'],
     filteredBatches.value.map((batch) => {
       const logistics = logisticsFor(batch)
@@ -540,10 +582,15 @@ watch(
   ([batchNo, status]) => {
     if (status && ['allocating', 'shipped', 'received', 'near', 'expired'].includes(status)) {
       batchFilter.value = status as BatchStatusFilter
+    } else if (!batchNo) {
+      // 从左侧菜单重新进入溯源时清除上一次定位筛选，避免台账被旧条件锁住。
+      batchFilter.value = 'all'
     }
     if (batchNo) {
       batchQuery.value = batchNo
       focusBatchRow(batchNo)
+    } else {
+      batchQuery.value = ''
     }
   },
   { immediate: true },
@@ -572,6 +619,25 @@ function storeNames(batch: TraceBatch): string {
 
 function receivedCount(batch: TraceBatch): number {
   return batch.stores.filter((store) => store.status === 'received').length
+}
+
+/** 批次卡不把“未签收”写成 0/1 家；只有全部签收才显示 1/1 家已签收。 */
+function receiptStatusLabel(batch: TraceBatch): string {
+  const received = receivedCount(batch)
+  const total = batch.stores.length
+  const status = statusFor(batch)
+  if (status === 'received' && total > 0 && received >= total) {
+    return `已签收 · ${received}/${total} 家`
+  }
+  if (status === 'shipped' && received > 0) {
+    return `部分签收 · ${received}/${total} 家，待其余门店`
+  }
+  if (status === 'allocating') return '配货中 · 尚未发货，未签收'
+  return isStoreScope.value ? '本店未签收 · 待签收' : '待门店签收'
+}
+
+function goReceiptBatch(batch: TraceBatch) {
+  emit('navigate', { view: 'receipt', batchNo: batch.batch_no })
 }
 
 function auditBatchView(batch: TraceBatch) {
@@ -663,7 +729,7 @@ function consultContext(batch: TraceBatch | null): string {
 
 <template>
   <section id="supply-trace-workspace" class="trace-panel">
-    <header class="trace-hero">
+    <header v-if="!embedded" class="trace-hero">
       <div class="trace-hero-main">
         <div class="trace-kicker">
           <span class="trace-dot" />
@@ -680,13 +746,18 @@ function consultContext(batch: TraceBatch | null): string {
           }}
         </p>
         <div class="trace-hero-stats">
-          <span><b>{{ batches.length }}</b> 个批次</span>
-          <span><b>{{ receivedBatchCount }}</b> 个已签收</span>
-          <span><b>{{ nearCount }}</b> 个临期</span>
-          <span><b>{{ expiredCount }}</b> 个过期</span>
-          <span v-if="isStoreScope"><b>1</b> 家本店</span>
-          <span v-else><b>{{ coveredStoreCount }}</b> 家绑定门店</span>
+          <span><b>{{ batches.length }}</b> 全部批次</span>
+          <span><b>{{ allocatingBatchCount }}</b> 配货中</span>
+          <span><b>{{ shippedBatchCount }}</b> 已发货待签收</span>
+          <span><b>{{ receivedBatchCount }}</b> 已签收批次</span>
+          <span><b>{{ nearCount }}</b> 临期 / <b>{{ expiredCount }}</b> 过期</span>
+          <span v-if="!isStoreScope"><b>{{ coveredStoreCount }}</b> 家绑定门店</span>
         </div>
+        <p v-if="isStoreScope" class="trace-stat-note">
+          对应需求 {{ totalRequests }} 单；待接单 {{ pendingRequestCount }} 单尚未生成批次。
+          已配货/在途 {{ allocatingBatchCount + shippedBatchCount }} 个批次（配货中
+          {{ allocatingBatchCount }}、已发货 {{ shippedBatchCount }}）。
+        </p>
       </div>
       <div class="trace-hero-side">
         <span class="readonly-badge">
@@ -707,13 +778,13 @@ function consultContext(batch: TraceBatch | null): string {
           </button>
           <button v-if="isStoreScope" type="button" class="trace-refresh strong" @click="goReceiptWorkspace">
             <el-icon><Finished /></el-icon>
-            签收工作台
+            去配货签收
           </button>
         </div>
       </div>
     </header>
 
-    <div class="batch-stat-strip" aria-label="本店批次口径统计">
+    <div class="batch-stat-strip" :aria-label="isStoreScope ? '本店批次口径统计' : '本网络批次口径统计'">
       <button
         v-for="item in batchFilters"
         :key="item.key"
@@ -822,7 +893,7 @@ function consultContext(batch: TraceBatch | null): string {
           <div class="batch-field batch-ingredient">
             <span>食材</span>
             <b>{{ batch.ingredient_name }}</b>
-            <small>{{ batch.category_label }} · {{ batch.quantity }}{{ batch.unit }}</small>
+            <small>{{ batch.category_label }} · {{ batchQuantityLabel(batch) }}</small>
           </div>
           <div class="batch-field">
             <span>供应商 / 基地</span>
@@ -843,7 +914,7 @@ function consultContext(batch: TraceBatch | null): string {
           </div>
           <div class="batch-field">
             <span>签收状态</span>
-            <b>{{ receivedCount(batch) }} / {{ batch.stores.length }} 家已签收</b>
+            <b>{{ receiptStatusLabel(batch) }}</b>
           </div>
         </div>
 
@@ -915,6 +986,15 @@ function consultContext(batch: TraceBatch | null): string {
             <el-icon><Link /></el-icon>
             知识引用 {{ knowledgeRefsFor(batch).length }} 条
           </span>
+          <button
+            v-if="isStoreScope && statusFor(batch) === 'shipped'"
+            type="button"
+            class="batch-action receipt-link"
+            @click="goReceiptBatch(batch)"
+          >
+            <el-icon><Finished /></el-icon>
+            去配货签收
+          </button>
           <button type="button" class="batch-action primary" @click="openTrace(batch)">
             查看溯源链
             <el-icon><ArrowRight /></el-icon>
@@ -1084,6 +1164,13 @@ function consultContext(batch: TraceBatch | null): string {
   margin-right: 2px;
   color: #f2fff7;
   font-size: 17px;
+}
+
+.trace-stat-note {
+  margin: 8px 0 0;
+  color: rgba(201, 238, 219, 0.72);
+  font-size: 9px;
+  line-height: 1.6;
 }
 
 .trace-hero-side {
@@ -1719,6 +1806,12 @@ function consultContext(batch: TraceBatch | null): string {
   border-color: #b8ddc7;
   background: #eef9f2;
   color: #207555;
+}
+
+.batch-action.receipt-link {
+  border-color: #d5e5f2;
+  background: #f7fbff;
+  color: #2f6ca8;
 }
 
 .trace-empty {

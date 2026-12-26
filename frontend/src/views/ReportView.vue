@@ -1,21 +1,28 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { reportApi } from '@/api'
+import { recordApi, reportApi } from '@/api'
 import { ApiError } from '@/api/client'
-import type { ReportPayload } from '@/api/types'
+import type { RecordDetail, ReportPayload } from '@/api/types'
 import AuthImage from '@/components/AuthImage.vue'
 import NutritionPanel from '@/components/NutritionPanel.vue'
 import CheckPanel from '@/components/CheckPanel.vue'
 import BrandMark from '@/components/BrandMark.vue'
+import { useWeatherStore } from '@/stores/weather'
 import { formatDate } from '@/utils/format'
+
+type ReportIssue = '' | 'missing' | 'forbidden' | 'pending' | 'service' | 'report'
 
 const route = useRoute()
 const router = useRouter()
+const weather = useWeatherStore()
 
 const report = ref<ReportPayload | null>(null)
+const fallbackDetail = ref<RecordDetail | null>(null)
 const loading = ref(true)
+const retrying = ref(false)
 const errorMessage = ref('')
+const issueKind = ref<ReportIssue>('')
 
 const recordId = computed(() => Number(route.params.id))
 const ocr = computed(() => report.value?.ocr || null)
@@ -146,19 +153,243 @@ const healthTone = computed(() => {
   return 'is-muted'
 })
 
-async function load() {
-  loading.value = true
-  errorMessage.value = ''
+const canPrint = computed(
+  () => Boolean(report.value) && !loading.value && !retrying.value && !errorMessage.value && !issueKind.value,
+)
+
+const fallbackRecord = computed(() => fallbackDetail.value?.record || null)
+const hasFallbackSummary = computed(
+  () => Boolean(fallbackDetail.value) && issueKind.value !== 'missing' && issueKind.value !== 'forbidden',
+)
+const canViewResult = computed(
+  () =>
+    Number.isFinite(recordId.value) &&
+    recordId.value > 0 &&
+    issueKind.value !== '' &&
+    issueKind.value !== 'missing' &&
+    issueKind.value !== 'forbidden',
+)
+const canRetry = computed(() => issueKind.value !== 'missing' && issueKind.value !== 'forbidden')
+
+const issueTone = computed(() =>
+  issueKind.value === 'missing' || issueKind.value === 'forbidden' ? 'coral' : 'amber',
+)
+
+const issueTitle = computed(() => {
+  if (issueKind.value === 'missing') return '该分析记录不存在或已删除'
+  if (issueKind.value === 'forbidden') return '无权查看该分析报告'
+  if (issueKind.value === 'pending') return '分析尚未完成'
+  if (issueKind.value === 'report') return '完整报告暂未生成'
+  if (issueKind.value === 'service') return '报告服务暂时不可用'
+  return ''
+})
+
+const issueDescription = computed(() => {
+  if (issueKind.value === 'missing') {
+    return '记录可能已被清理，或不属于当前登录账号。原始分析数据不会被主动删除。'
+  }
+  if (issueKind.value === 'forbidden') {
+    return '当前账号没有查看该报告的权限，请切换到记录所属账号后再试。'
+  }
+  if (issueKind.value === 'pending') {
+    const statusLabel = fallbackRecord.value?.status_label || '待完成'
+    return `当前记录状态为「${statusLabel}」，请先完成识别、核对与分析后再生成报告。`
+  }
+  if (issueKind.value === 'report') {
+    return '报告服务已保留这次分析，以下为已保存的分析摘要；可重试生成完整报告。'
+  }
+  if (issueKind.value === 'service') {
+    return '报告服务暂时不可用，已保留当前分析记录，不影响原始数据；可稍后重试或查看原始分析结果。'
+  }
+  return ''
+})
+
+const issueFooterHint = computed(() => {
+  if (issueKind.value === 'missing' || issueKind.value === 'forbidden') {
+    return '如需继续，可重新开始检测；历史记录不会被删除。'
+  }
+  return '报告生成后可打印 / 保存 PDF；重试不会重复创建分析记录。'
+})
+
+const fallbackSourceLabel = computed(() => {
+  const detail = fallbackDetail.value
+  if (!detail) return '—'
+  if (detail.meta?.is_demo || detail.record.is_demo) return '演示数据'
+  if (detail.record.data_source === 'real') return '用户上传图片'
+  return detail.record.data_source || '已保存记录'
+})
+
+const fallbackOcrLabel = computed(() => (fallbackDetail.value?.ocr ? 'OCR / 核对结果' : '识别 / 核对结果'))
+
+const fallbackOcrText = computed(() => {
+  const ocr = fallbackDetail.value?.ocr
+  const text = String(ocr?.corrected_text || ocr?.raw_text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (text) return text.length > 128 ? `${text.slice(0, 128)}…` : text
+
+  const names = (fallbackDetail.value?.ingredient?.ingredients || [])
+    .map((item) => item?.name)
+    .filter((name): name is string => Boolean(name))
+  if (names.length) {
+    const preview = names.slice(0, 6).join('、')
+    return `已保存 ${names.length} 种配料：${preview}${names.length > 6 ? '…' : ''}`
+  }
+  return '本次记录暂无可展示的 OCR / 配料文本'
+})
+
+const fallbackRiskTitle = computed(
+  () => fallbackDetail.value?.check?.overall_label || '核查摘要已保存',
+)
+
+const fallbackRiskDetail = computed(() => {
+  const detail = fallbackDetail.value
+  if (!detail) return ''
+  const counts = detail.check?.counts || {}
+  const parts = [
+    ['pass', '通过'],
+    ['review', '待核实'],
+    ['suspected', '疑似问题'],
+    ['info', '提示'],
+  ]
+    .map(([key, label]) => (Number(counts[key] || 0) > 0 ? `${label} ${counts[key]} 项` : ''))
+    .filter(Boolean)
+  if (parts.length) return parts.join(' · ')
+  return detail.record.summary || '本次核查未发现需要拦截的条目'
+})
+
+const fallbackHealthTitle = computed(() => {
+  const health = fallbackDetail.value?.health
+  if (!health) return '暂无健康评估'
+  return health.grade && health.grade !== 'NA' ? `${health.grade} · ${health.grade_label}` : '数据不足'
+})
+
+const fallbackHealthDetail = computed(
+  () => fallbackDetail.value?.health?.headline || '该记录尚未生成健康建议',
+)
+
+const hasNutritionData = computed(() =>
+  Boolean(
+    fallbackDetail.value?.nutrition?.items?.some(
+      (item) => item.value !== null && item.value !== undefined,
+    ),
+  ),
+)
+
+const fallbackNutrition = computed(() => {
+  const items = fallbackDetail.value?.nutrition?.items || []
+  const find = (key: string) => items.find((item) => item.key === key)
+  const energy = find('energy')
+  const protein = find('protein')
+  const fat = find('fat')
+  const carbs = find('carbohydrate')
+  const format = (value: number | null | undefined, unit: string) =>
+    value === null || value === undefined ? '—' : `${Math.round(Number(value) * 10) / 10} ${unit}`
+  return [
+    { label: '热量', value: format(energy?.value, energy?.unit || 'kcal') },
+    { label: '蛋白质', value: format(protein?.value, protein?.unit || 'g') },
+    { label: '脂肪', value: format(fat?.value, fat?.unit || 'g') },
+    { label: '碳水', value: format(carbs?.value, carbs?.unit || 'g') },
+  ]
+})
+
+const weatherLabel = computed(() => {
+  const rawCity = String(weather.current.city || '').trim().replace(/市$/, '')
+  const city = !rawCity || rawCity === '当前位置' ? '唐山' : rawCity
+  const temperature = weather.current.temperature
+  const rawDescription = String(weather.current.description || '').trim()
+  const first = rawDescription.replace(/[（(].*?[)）]/g, '').split(/[，,、；;]/)[0] || '晴'
+  const description = first === '晴朗' ? '晴' : first
+  return `${city} ${temperature === null || temperature === undefined ? '--' : temperature}°C ${description}`
+})
+
+const weatherTitle = computed(() => `${weatherLabel.value} · 与全站天气同源`)
+
+function classifyError(error: unknown): ReportIssue {
+  const apiError = error as ApiError
+  if (!apiError || apiError.status === 0) return 'service'
+  if (apiError.status === 404) return 'missing'
+  if (apiError.status === 403) return 'forbidden'
+  if (apiError.status === 409) return 'pending'
+  if (apiError.status >= 500) return 'service'
+  return 'report'
+}
+
+async function load(options: { retry?: boolean } = {}) {
+  if (retrying.value) return
+  if (options.retry) {
+    // 重试期间保留错误卡与已保存摘要，仅让按钮进入 loading，避免页面瞬间变空。
+    retrying.value = true
+  } else {
+    loading.value = true
+    errorMessage.value = ''
+    issueKind.value = ''
+    fallbackDetail.value = null
+  }
+
+  if (!Number.isFinite(recordId.value) || recordId.value <= 0) {
+    issueKind.value = 'missing'
+    errorMessage.value = '该分析记录不存在或已删除'
+    if (options.retry) retrying.value = false
+    else loading.value = false
+    return
+  }
+
   try {
     report.value = await reportApi.get(recordId.value)
+    errorMessage.value = ''
+    issueKind.value = ''
+    fallbackDetail.value = null
   } catch (error) {
-    errorMessage.value = (error as ApiError).message || '报告加载失败'
+    report.value = null
+    let kind = classifyError(error)
+
+    // 报告接口失败但记录仍存在时，用记录详情兜底展示已保存的分析摘要。
+    if (kind !== 'missing' && kind !== 'forbidden') {
+      try {
+        fallbackDetail.value = await recordApi.detail(recordId.value)
+        if (kind === 'service') kind = 'report'
+      } catch (detailError) {
+        fallbackDetail.value = null
+        const detailKind = classifyError(detailError)
+        if (detailKind === 'missing' || detailKind === 'forbidden') kind = detailKind
+        else kind = 'service'
+      }
+    }
+
+    issueKind.value = kind
+    if (kind === 'report') errorMessage.value = '完整报告暂未生成，以下为已保存的分析摘要'
+    else if (kind === 'pending') errorMessage.value = '该分析记录尚未完成分析'
+    else if (kind === 'service') errorMessage.value = '报告服务暂时不可用，已保留当前记录'
+    else if (kind === 'forbidden') errorMessage.value = '当前账号无权查看该分析报告'
+    else errorMessage.value = '该分析记录不存在或已删除'
   } finally {
-    loading.value = false
+    if (options.retry) retrying.value = false
+    else loading.value = false
   }
 }
 
+async function retryReport() {
+  if (retrying.value) return
+  await load({ retry: true })
+}
+
+function viewResult() {
+  if (!canViewResult.value) return
+  void router.push({ name: 'result', params: { id: recordId.value } })
+}
+
+function restartAnalysis() {
+  void router.push({ name: 'analyze' })
+}
+
+function goHistory() {
+  void router.push({ name: 'history' })
+}
+
 async function printReport() {
+  if (!canPrint.value) return
+
   // 先让所有 ChartCard 把 ECharts canvas 转成 Base64 PNG
   window.dispatchEvent(new Event('report:prepare-print'))
 
@@ -177,15 +408,20 @@ onMounted(load)
   <div class="report-page">
     <div class="report-toolbar no-print">
       <div class="toolbar-left">
-        <el-button text @click="router.push({ name: 'result', params: { id: recordId } })">
+        <el-button text class="report-back-link" @click="router.push({ name: 'result', params: { id: recordId } })">
           <el-icon><ArrowLeft /></el-icon>
-          返回结果页
+          返回分析结果
         </el-button>
-        <span class="toolbar-title">分析报告</span>
       </div>
       <div class="toolbar-actions">
-        <el-button @click="router.push({ name: 'history' })">历史记录</el-button>
-        <el-button type="primary" @click="printReport">
+        <span v-if="!canPrint && !loading" class="print-hint">报告生成后可打印</span>
+        <el-button @click="goHistory">历史记录</el-button>
+        <el-button
+          type="primary"
+          :disabled="!canPrint"
+          :title="canPrint ? '打印或另存为 PDF' : '报告生成后可打印'"
+          @click="printReport"
+        >
           <el-icon><Printer /></el-icon>
           打印 / 保存 PDF
         </el-button>
@@ -196,18 +432,88 @@ onMounted(load)
       <div class="loading-block" style="height: 300px" />
     </div>
 
-    <div v-else-if="errorMessage" class="report-shell">
-      <div class="card">
-        <div class="empty">
-          <h4>报告暂时无法生成</h4>
-          <p class="empty-desc">{{ errorMessage }}</p>
-          <div class="row" style="justify-content: center; margin-top: 14px">
-            <el-button type="primary" @click="load">重试</el-button>
-            <el-button @click="router.push({ name: 'history' })">返回历史记录</el-button>
+    <section v-else-if="issueKind" class="report-state-wrap">
+      <div class="report-state-card" :class="`is-${issueTone}`">
+        <div class="state-head">
+          <span class="state-icon" aria-hidden="true">!</span>
+          <div class="state-copy">
+            <span class="state-kicker">REPORT RECOVERY</span>
+            <h2>{{ issueTitle }}</h2>
+            <p>{{ issueDescription }}</p>
           </div>
         </div>
+
+        <div class="state-actions">
+          <el-button
+            v-if="canRetry"
+            type="primary"
+            class="state-retry"
+            :loading="retrying"
+            :disabled="retrying"
+            @click="retryReport"
+          >
+            重试生成报告
+          </el-button>
+          <el-button v-else type="primary" class="state-retry" @click="goHistory">
+            返回历史记录
+          </el-button>
+          <el-button v-if="canViewResult" class="state-secondary" @click="viewResult">
+            查看原始分析结果
+          </el-button>
+          <el-button class="state-secondary" @click="restartAnalysis">重新开始检测</el-button>
+          <el-button v-if="canRetry" text class="state-link" @click="goHistory">返回历史记录</el-button>
+        </div>
+
+        <div v-if="hasFallbackSummary" class="fallback-summary">
+          <header class="summary-head">
+            <div>
+              <span class="summary-kicker">SAVED ANALYSIS</span>
+              <h3>{{ fallbackRecord?.food_name || '未命名分析记录' }}</h3>
+            </div>
+            <span class="summary-status">{{ fallbackRecord?.status_label || '分析摘要' }}</span>
+          </header>
+
+          <div class="summary-meta">
+            <span>记录 #{{ recordId }}</span>
+            <span>{{ formatDate(fallbackRecord?.analyzed_at || fallbackRecord?.created_at, true) }}</span>
+            <span>{{ fallbackSourceLabel }}</span>
+          </div>
+
+          <div class="summary-blocks">
+            <div class="summary-block summary-block--wide">
+              <span>{{ fallbackOcrLabel }}</span>
+              <p>{{ fallbackOcrText }}</p>
+            </div>
+            <div class="summary-block">
+              <span>风险拦截</span>
+              <strong>{{ fallbackRiskTitle }}</strong>
+              <p>{{ fallbackRiskDetail }}</p>
+            </div>
+            <div class="summary-block">
+              <span>健康建议</span>
+              <strong>{{ fallbackHealthTitle }}</strong>
+              <p>{{ fallbackHealthDetail }}</p>
+            </div>
+          </div>
+
+          <div class="summary-nutrition">
+            <div v-for="item in fallbackNutrition" :key="item.label">
+              <span>{{ item.label }}</span>
+              <b>{{ item.value }}</b>
+            </div>
+          </div>
+          <p v-if="!hasNutritionData" class="summary-empty-note">
+            该记录未保存营养估算，完整报告生成后会一并补齐。
+          </p>
+
+          <p v-if="fallbackDetail?.ingredient?.summary" class="summary-note">
+            {{ fallbackDetail.ingredient.summary }}
+          </p>
+        </div>
+
+        <p class="state-footer">{{ issueFooterHint }}</p>
       </div>
-    </div>
+    </section>
 
     <article v-else-if="report" class="report-shell report-document">
       <header class="report-head">
@@ -498,6 +804,11 @@ onMounted(load)
         <span>生成于 {{ formatDate(report.report.generated_at, true) }}</span>
       </footer>
     </article>
+
+    <div class="report-weather no-print" :title="weatherTitle" :aria-label="weatherTitle">
+      <span class="report-weather-emoji" aria-hidden="true">{{ weather.current.emoji || '☀️' }}</span>
+      <strong>{{ weatherLabel }}</strong>
+    </div>
   </div>
 </template>
 
@@ -1963,6 +2274,367 @@ onMounted(load)
   border-color: rgba(255, 138, 91, 0.18);
   background: #fff8f2;
   color: #5c4337;
+}
+
+/* ---------------------------------------------------------
+   报告恢复态 / 已保存摘要 / 左下天气
+   --------------------------------------------------------- */
+.report-back-link {
+  color: #8a4b2f;
+  font-weight: 650;
+}
+
+.print-hint {
+  align-self: center;
+  color: #a8643f;
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+.report-state-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 900px;
+  min-height: calc(100vh - 158px);
+  margin: 0 auto;
+  padding: 22px 20px 58px;
+}
+
+.report-state-card {
+  width: 100%;
+  position: relative;
+  overflow: hidden;
+  padding: 28px 30px 22px;
+  border: 1px solid rgba(242, 84, 45, 0.18);
+  border-radius: 22px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(255, 196, 158, 0.26), transparent 36%),
+    linear-gradient(145deg, rgba(255, 253, 249, 0.97), rgba(255, 246, 237, 0.93));
+  box-shadow: 0 20px 50px rgba(150, 70, 35, 0.11);
+}
+
+.report-state-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, #f2542d, #ffb27d);
+}
+
+.report-state-card.is-coral::before {
+  background: linear-gradient(90deg, #d95b45, #f0a18a);
+}
+
+.state-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.state-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  place-items: center;
+  border: 1px solid rgba(242, 84, 45, 0.2);
+  border-radius: 15px;
+  background: #fff1e7;
+  color: #b8451f;
+  box-shadow: 0 8px 20px rgba(176, 74, 39, 0.12);
+  font-size: 23px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.is-coral .state-icon {
+  border-color: rgba(217, 91, 69, 0.24);
+  background: #fff0ec;
+  color: #c14e3b;
+}
+
+.state-copy {
+  min-width: 0;
+}
+
+.state-kicker {
+  display: block;
+  color: #bc7a55;
+  font-size: 8px;
+  font-weight: 780;
+  letter-spacing: 0.18em;
+}
+
+.state-copy h2 {
+  margin: 6px 0 8px;
+  color: #3e2a20;
+  font-size: 24px;
+  font-weight: 760;
+  letter-spacing: -0.01em;
+}
+
+.state-copy p {
+  max-width: 650px;
+  margin: 0;
+  color: #8a7062;
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+
+.state-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.state-retry {
+  border-color: transparent !important;
+  background: linear-gradient(135deg, #e85a32, #ff9a62) !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 20px rgba(232, 90, 50, 0.24);
+}
+
+.state-retry:hover {
+  background: linear-gradient(135deg, #d94c27, #ff8e51) !important;
+}
+
+.state-retry.is-disabled,
+.state-retry:disabled {
+  opacity: 0.62;
+}
+
+.state-secondary {
+  border-color: rgba(242, 84, 45, 0.34) !important;
+  background: rgba(255, 255, 255, 0.8) !important;
+  color: #a94a2c !important;
+}
+
+.state-secondary:hover {
+  border-color: rgba(217, 91, 69, 0.52) !important;
+  background: #fff8f3 !important;
+  color: #923d23 !important;
+}
+
+.state-link {
+  color: #8a7062 !important;
+}
+
+.fallback-summary {
+  margin-top: 22px;
+  padding: 18px 20px;
+  border: 1px solid rgba(242, 84, 45, 0.14);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.summary-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.summary-kicker {
+  display: block;
+  color: #b88163;
+  font-size: 8px;
+  font-weight: 780;
+  letter-spacing: 0.16em;
+}
+
+.summary-head h3 {
+  margin: 5px 0 0;
+  color: #3e2a20;
+  font-size: 18px;
+  font-weight: 740;
+}
+
+.summary-status {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fff1e7;
+  color: #b8451f;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.summary-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+  margin-top: 6px;
+  color: #9a8175;
+  font-size: 10.5px;
+}
+
+.summary-blocks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.summary-block {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid rgba(242, 84, 45, 0.1);
+  border-radius: 11px;
+  background: rgba(255, 248, 242, 0.86);
+}
+
+.summary-block--wide {
+  grid-column: 1 / -1;
+}
+
+.summary-block > span {
+  display: block;
+  color: #b08772;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.summary-block strong {
+  display: block;
+  margin: 4px 0;
+  color: #6f3d2a;
+  font-size: 13px;
+  font-weight: 720;
+}
+
+.summary-block p {
+  margin: 0;
+  color: #6d5448;
+  font-size: 11px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.summary-nutrition {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.summary-nutrition > div {
+  padding: 9px 11px;
+  border: 1px solid rgba(242, 84, 45, 0.12);
+  border-radius: 10px;
+  background: linear-gradient(145deg, #fff7f0, #fffdf9);
+}
+
+.summary-nutrition span {
+  display: block;
+  color: #b08772;
+  font-size: 9px;
+}
+
+.summary-nutrition b {
+  display: block;
+  margin-top: 2px;
+  color: #3e2a20;
+  font-size: 14px;
+  font-weight: 740;
+}
+
+.summary-note,
+.summary-empty-note {
+  margin: 10px 0 0;
+  color: #8a7062;
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.summary-empty-note {
+  color: #a58a7a;
+  font-size: 10px;
+}
+
+.state-footer {
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(242, 84, 45, 0.18);
+  color: #a58a7a;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.report-weather {
+  position: fixed;
+  left: 258px;
+  bottom: 18px;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(300px, calc(100vw - 280px));
+  padding: 8px 12px;
+  border: 1px solid rgba(242, 84, 45, 0.2);
+  border-radius: 999px;
+  background: linear-gradient(145deg, rgba(255, 253, 249, 0.96), rgba(255, 244, 234, 0.92));
+  box-shadow: 0 10px 26px rgba(150, 70, 35, 0.1);
+  color: #7a5442;
+  font-size: 11px;
+  line-height: 1;
+  backdrop-filter: blur(12px);
+}
+
+.report-weather-emoji {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.report-weather strong {
+  overflow: hidden;
+  color: #6f4634;
+  font-size: 11px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .report-state-wrap {
+    margin-top: 16px;
+    padding: 0 12px;
+  }
+
+  .report-state-card {
+    padding: 22px 18px 18px;
+    border-radius: 18px;
+  }
+
+  .state-copy h2 {
+    font-size: 20px;
+  }
+
+  .state-actions .el-button {
+    margin-left: 0;
+  }
+
+  .summary-blocks,
+  .summary-nutrition {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .report-weather {
+    left: 14px;
+    bottom: 14px;
+    max-width: calc(100vw - 28px);
+  }
+}
+
+@media print {
+  .report-weather,
+  .print-hint {
+    display: none !important;
+  }
 }
 </style>
 

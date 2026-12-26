@@ -319,7 +319,7 @@ onBeforeUnmount(() => {
     v-show="!modalHidden"
     ref="rootRef"
     class="ai-launcher fixed bottom-8 right-8 z-50"
-    :class="{ 'is-raised': raised, 'is-open': open, 'is-left': popoverLeft, 'is-below': popoverBelow }"
+    :class="{ 'is-raised': raised, 'is-open': open, 'is-left': popoverLeft, 'is-below': popoverBelow, 'is-health': route.name === 'health-profile' }"
     :style="positionStyle"
   >
     <Transition name="ai-pop">
@@ -475,6 +475,55 @@ onBeforeUnmount(() => {
 
 .ai-launcher.is-raised {
   bottom: 104px;
+}
+
+/* 健康画像是暮色靛蓝 HUD：浮球改用暖杏/珊瑚，避免融进蓝底。 */
+.ai-launcher.is-health {
+  right: 6px;
+  bottom: 10px;
+}
+
+.ai-launcher.is-health.is-raised {
+  right: 6px;
+  bottom: 10px;
+}
+
+.ai-launcher.is-health .ai-launcher-fab {
+  width: 46px;
+  height: 46px;
+  background: linear-gradient(135deg, #ffc08d, #ff7a59);
+  color: #3a170d;
+  box-shadow:
+    0 14px 30px rgba(255, 104, 69, 0.34),
+    0 0 0 6px rgba(255, 168, 112, 0.14),
+    0 0 24px rgba(255, 145, 94, 0.28);
+}
+
+.ai-launcher.is-health .ai-launcher-fab::before {
+  border-color: rgba(255, 183, 134, 0.62);
+}
+
+.ai-launcher.is-health .ai-launcher-fab:hover,
+.ai-launcher.is-health .ai-launcher-fab.is-open {
+  box-shadow:
+    0 18px 36px rgba(255, 104, 69, 0.4),
+    0 0 0 8px rgba(255, 168, 112, 0.18),
+    0 0 28px rgba(255, 145, 94, 0.34);
+}
+
+.ai-launcher.is-health .ai-launcher-label {
+  border-color: #24142f;
+  color: #34150c;
+  background: #ffd8b0;
+}
+
+@media (max-width: 760px) {
+  /* 移动端有底部 Tabbar：浮球抬到 Tabbar 上方，避免压住导航。 */
+  .ai-launcher.is-health,
+  .ai-launcher.is-health.is-raised {
+    right: 10px;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+  }
 }
 
 .ai-launcher-fab {

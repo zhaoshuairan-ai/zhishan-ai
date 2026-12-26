@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { SupplyDashboard, SupplyMetrics, SupplyRequest } from '@/api/types'
-import type { SupplyPortalView } from '@/stores/supplyPortal'
+import type { SupplyDashboard, SupplyMetrics, SupplyRequestStatus } from '@/api/types'
+import { useSupplyPortalStore, type SupplyPortalView } from '@/stores/supplyPortal'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
@@ -10,8 +10,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   navigate: [view: SupplyPortalView]
+  'open-orders': [status: 'all' | SupplyRequestStatus]
   refresh: []
 }>()
+
+const portal = useSupplyPortalStore()
 
 const EMPTY: SupplyMetrics = {
   stores: 0,
@@ -57,6 +60,12 @@ const bound = computed(() => Boolean(supplier.value?.network_bound || scope.valu
 const pendingApplications = computed(
   () => supplier.value?.pending_application_count ?? 0,
 )
+const globalStoreCount = computed(
+  () => scope.value?.global_store_count || portal.stores.length || stores.value.length,
+)
+const otherStoreCount = computed(() =>
+  Math.max(0, globalStoreCount.value - stores.value.length),
+)
 
 const pendingRequests = computed(() =>
   requests.value.filter((item) => item.status === 'pending'),
@@ -81,13 +90,6 @@ const statusTotal = computed(
     shippingRequests.value.length +
     metrics.value.shipped +
     receivedRequests.value.length,
-)
-
-const urgent = computed(() =>
-  [...requests.value]
-    .filter((item) => item.status !== 'received' && (item.urgency === 'urgent' || item.stock_status === 'shortage' || item.substitute_name))
-    .sort((a, b) => (a.urgency === b.urgency ? b.quantity - a.quantity : a.urgency === 'urgent' ? -1 : 1))
-    .slice(0, 6),
 )
 
 const kpis = computed(() => [
@@ -117,12 +119,12 @@ const kpis = computed(() => [
     hint: `${shippingRequests.value.length} 单配货中 · 累计 ${statusTotal.value} 单`,
     trend: {
       ...metrics.value.trends.received,
-      current: metrics.value.today_received,
-      previous: metrics.value.yesterday_received,
-      value: metrics.value.today_received,
-      display: `+${metrics.value.today_received}`,
+      current: shippingRequests.value.length,
+      previous: 0,
+      value: shippingRequests.value.length,
+      display: `+${shippingRequests.value.length}`,
       direction: 'flat',
-      label: '今日签收',
+      label: '配货中',
     },
     tone: 'teal',
   },
@@ -132,7 +134,14 @@ const kpis = computed(() => [
     value: gapGroups.value.length,
     suffix: '组',
     hint: `当前 ${metrics.value.shortage_open} 单待补 · 与 AI 洞察同口径`,
-    trend: metrics.value.trends.shortage,
+    trend: {
+      ...metrics.value.trends.shortage,
+      current: metrics.value.shortage_open,
+      value: metrics.value.shortage_open,
+      display: `+${metrics.value.shortage_open}`,
+      direction: 'flat',
+      label: '待补单',
+    },
     tone: 'coral',
   },
   {
@@ -141,7 +150,12 @@ const kpis = computed(() => [
     value: Math.round(metrics.value.fulfillment_rate),
     suffix: '%',
     hint: `${metrics.value.received}/${metrics.value.requests} 已签收`,
-    trend: metrics.value.trends.fulfillment,
+    trend: {
+      ...metrics.value.trends.fulfillment,
+      display: `+${metrics.value.received}`,
+      direction: 'flat',
+      label: '已签收',
+    },
     tone: 'green',
   },
 ])
@@ -158,24 +172,9 @@ const storeSummary = computed(() =>
   }),
 )
 
-function formatQty(value: number, unit: string): string {
-  return `${Number(value.toFixed(1))}${unit}`
-}
-
-function formatTime(value?: string | null): string {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value.slice(0, 16).replace('T', ' ')
-  return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
-
 function trendLabel(display: string, label: string): string {
   if (label !== '较昨日') return `${label} · ${display}`
   return display.startsWith('+') ? '较昨日上升' : display.startsWith('-') ? '较昨日下降' : '与昨日持平'
-}
-
-function currentItem(item: SupplyRequest): void {
-  emit('navigate', item.status === 'pending' ? 'supplier-orders' : 'supplier-fulfillment')
 }
 </script>
 
@@ -186,19 +185,20 @@ function currentItem(item: SupplyRequest): void {
         <span class="kicker">SUPPLIER OWNER · 乡镇直连网络</span>
         <h2>{{ networkName }}</h2>
         <p>
-          注册账号即该网络 Owner。你只看到本网络绑定门店；生成 ST 码、审批门店申请、
-          接单发货都不需要指挥台。
+          注册账号即该网络 Owner。你只看到本网络 {{ stores.length }} 家绑定门店与
+          {{ metrics.requests }} 单需求；门店接入、ST 码与接单发货由本网络完成，
+          解绑/调整绑定按当前模式提交对应审批角色。
         </p>
         <div class="hero-meta">
           <span class="network-status" :class="{ bound }">{{ bound ? 'Owner 已启用' : '待绑定网络' }}</span>
-          <span>{{ stores.length }} 家绑定门店</span>
-          <span>{{ metrics.requests }} 条网络需求</span>
-          <span>{{ pendingApplications }} 条待审批</span>
+          <span>本网络 {{ stores.length }} 家 / {{ metrics.requests }} 单</span>
+          <span>全局 {{ globalStoreCount }} 家，其中 {{ otherStoreCount }} 家未绑本网络或暂无要货</span>
+          <span>{{ pendingApplications }} 条门店接入待审</span>
         </div>
       </div>
       <div class="hero-actions">
-        <button type="button" class="ghost-btn" @click="emit('navigate', 'supplier-orders')">
-          <el-icon><Bell /></el-icon>待接单需求
+        <button type="button" class="ghost-btn" @click="emit('open-orders', 'pending')">
+          <el-icon><Bell /></el-icon>接单与配货
           <em>{{ pendingRequests.length }}</em>
         </button>
         <button type="button" class="primary-btn" @click="emit('navigate', 'supplier-network')">
@@ -229,24 +229,24 @@ function currentItem(item: SupplyRequest): void {
         <article class="panel-card">
           <header class="panel-head">
             <div><span class="panel-kicker">QUEUE</span><h3>接单与备货队列</h3></div>
-            <button type="button" class="link-btn" @click="emit('navigate', 'supplier-fulfillment')">
-              进入备货/发货 →
+            <button type="button" class="link-btn" @click="emit('open-orders', 'all')">
+              进入接单与配货 →
             </button>
           </header>
           <div class="queue-grid">
-            <button type="button" class="queue-cell amber" @click="emit('navigate', 'supplier-orders')">
+            <button type="button" class="queue-cell amber" @click="emit('open-orders', 'pending')">
               <span>待接单</span><strong>{{ pendingRequests.length }}</strong><small>需确认接单</small>
             </button>
-            <button type="button" class="queue-cell teal" @click="emit('navigate', 'supplier-fulfillment')">
+            <button type="button" class="queue-cell teal" @click="emit('open-orders', 'accepted')">
               <span>已接单</span><strong>{{ acceptedRequests.length }}</strong><small>待锁定库存</small>
             </button>
-            <button type="button" class="queue-cell blue" @click="emit('navigate', 'supplier-fulfillment')">
+            <button type="button" class="queue-cell blue" @click="emit('open-orders', 'allocating')">
               <span>配货中</span><strong>{{ shippingRequests.length }}</strong><small>待填写物流</small>
             </button>
             <button type="button" class="queue-cell indigo" @click="emit('navigate', 'supplier-logistics')">
-              <span>在途</span><strong>{{ metrics.shipped }}</strong><small>物流与批次</small>
+              <span>在途</span><strong>{{ metrics.shipped }}</strong><small>物流发货 / 待签收</small>
             </button>
-            <button type="button" class="queue-cell green" @click="emit('navigate', 'supplier-orders')">
+            <button type="button" class="queue-cell green" @click="emit('open-orders', 'received')">
               <span>已签收</span><strong>{{ receivedRequests.length }}</strong><small>历史完成</small>
             </button>
           </div>
@@ -276,40 +276,20 @@ function currentItem(item: SupplyRequest): void {
           </div>
         </article>
 
-        <article class="panel-card urgent-card">
-          <header class="panel-head">
-            <div><span class="panel-kicker">PRIORITY</span><h3>加急 / 缺口置顶</h3></div>
-            <span class="soft-chip danger">{{ urgent.length }} 条</span>
-          </header>
-          <div class="urgent-list">
-            <button v-for="item in urgent" :key="item.id" type="button" class="urgent-row" @click="currentItem(item)">
-              <span class="row-tags">
-                <span v-if="item.urgency === 'urgent'" class="tag coral">加急</span>
-                <span v-if="item.substitute_name" class="tag amber">替代 {{ item.substitute_name }}</span>
-                <span v-else-if="item.stock_status === 'shortage'" class="tag amber">缺口</span>
-                <span class="tag mint">{{ item.status_label }}</span>
-              </span>
-              <b>{{ item.store_name }} · {{ item.ingredient_name }}</b>
-              <small>{{ formatQty(item.quantity, item.unit) }} · 期望 {{ formatTime(item.expected_at) }}</small>
-            </button>
-            <p v-if="!urgent.length" class="empty-line">暂无加急或缺口需求。</p>
-          </div>
-        </article>
-
         <article class="panel-card network-card">
           <header class="panel-head">
-            <div><span class="panel-kicker">NETWORK SCOPE</span><h3>网络与隔离边界</h3></div>
+            <div><span class="panel-kicker">NETWORK SCOPE</span><h3>网络与绑定信息</h3></div>
             <span class="soft-chip">{{ bound ? '已绑定' : '未绑定' }}</span>
           </header>
           <dl class="scope-list">
             <div><dt>供货网络</dt><dd>{{ networkName }}</dd></div>
-            <div><dt>网络联系人</dt><dd>{{ supplier?.contact_name || '—' }} · {{ supplier?.phone || '—' }}</dd></div>
+            <div><dt>网络 Owner</dt><dd>{{ supplier?.contact_name || '—' }} · {{ supplier?.phone || '—' }}</dd></div>
             <div><dt>绑定门店</dt><dd>{{ stores.map((store) => store.name).join(' / ') || '暂无' }}</dd></div>
             <div><dt>数据范围</dt><dd>仅本网络绑定门店的需求、库存与批次</dd></div>
-            <div><dt>不可见</dt><dd>未分配门店、其他网络库存、全局缺口与指挥台审计</dd></div>
+            <div><dt>不可见</dt><dd>其他网络库存、全局缺口与指挥台全局数据 / 全局审计</dd></div>
           </dl>
-          <button type="button" class="scope-action" @click="emit('navigate', 'supplier-bind')">
-            <el-icon><Key /></el-icon>输入 SUP 邀请码绑定 / 切换网络
+          <button type="button" class="scope-action" @click="emit('navigate', 'supplier-network')">
+            <el-icon><Connection /></el-icon>进入门店协同 · 查看绑定详情
           </button>
         </article>
       </div>
@@ -360,6 +340,7 @@ function currentItem(item: SupplyRequest): void {
 .kpi-foot { display: block; margin-top: 9px; padding-top: 7px; border-top: 1px dashed #e4ede7; color: #9aada1; font-size: 8px; }
 
 .overview-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; }
+.network-card { grid-column: 1 / -1; }
 .panel-card { padding: 16px 17px; border: 1px solid #dceae0; border-radius: 14px; background: #fff; box-shadow: 0 8px 18px rgba(22, 77, 57, 0.04); }
 .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .panel-kicker { color: #79a28c; font-size: 8px; font-weight: 750; letter-spacing: 0.14em; }

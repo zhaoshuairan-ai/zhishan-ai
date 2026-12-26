@@ -3,6 +3,9 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { adminApi, type RuleItem, type RuleRevisionItem } from '@/api/admin'
 import { ApiError } from '@/api/client'
+import { formatShanghaiDateTime } from '@/utils/datetime'
+
+const emit = defineEmits<{ count: [number] }>()
 
 const loading = ref(false)
 const errorMessage = ref('')
@@ -77,6 +80,7 @@ async function load(reset = false) {
     categories.value = data.categories
     pages.value = data.pages
     total.value = data.total
+    emit('count', data.stats.total)
   } catch (error) {
     errorMessage.value = (error as ApiError).message || '加载失败'
   } finally {
@@ -191,7 +195,7 @@ function formatValue(value: unknown): string {
 }
 
 function formatTime(value: string | null) {
-  return value ? value.replace('T', ' ').slice(0, 16) : '—'
+  return formatShanghaiDateTime(value, { seconds: false })
 }
 
 onMounted(() => load())

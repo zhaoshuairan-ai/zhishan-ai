@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { supplyApi } from '@/api'
 import type {
@@ -13,11 +13,14 @@ import type {
   SupplyRequestStatus,
   SupplyUrgency,
 } from '@/api/types'
+import { supplyUnitProfile, type SupplyIngredientCategory } from '@/data/supplyIngredients'
+import { supplyQuantityLabel } from '@/utils/supply'
 import SupplyTraceDrawer from './SupplyTraceDrawer.vue'
 
 const props = defineProps<{
   dashboard: SupplyDashboard | null
   loading: boolean
+  initialStatus?: 'all' | SupplyRequestStatus
 }>()
 
 const emit = defineEmits<{
@@ -70,7 +73,7 @@ interface AlternativeIngredient {
 }
 
 const urgencyFilter = ref<UrgencyFilter>('all')
-const statusFilter = ref<StatusFilter>('all')
+const statusFilter = ref<StatusFilter>(props.initialStatus || 'all')
 const query = ref('')
 const actionLoading = ref(false)
 const allocating = ref(false)
@@ -153,10 +156,6 @@ function formatQty(value: number, unit: string): string {
   return `${Number(value.toFixed(1))}${unit}`
 }
 
-function formatNumber(value: number): string {
-  return Number(value.toFixed(1)).toLocaleString('zh-CN')
-}
-
 function relativeTime(value?: string | null): string {
   if (!value) return '—'
   const date = new Date(value)
@@ -170,7 +169,6 @@ function relativeTime(value?: string | null): string {
 }
 
 const requests = computed(() => props.dashboard?.requests || [])
-const stores = computed(() => props.dashboard?.stores || [])
 const inventory = computed(() => props.dashboard?.inventory || [])
 const substituteRules = computed(() => props.dashboard?.meta?.substitutes || {})
 const aiInsights = computed(() => props.dashboard?.ai)
@@ -182,7 +180,10 @@ const aiGroups = computed(() => {
 const aiCards = computed<SupplyAiInsight[]>(() => aiInsights.value?.insights || [])
 
 function aiFor(group: SupplierGroup): SupplyAiGroup | undefined {
-  return aiGroups.value.get(group.key)
+  return (
+    aiGroups.value.get(group.key) ||
+    [...aiGroups.value.values()].find((item) => item.ingredient_name === group.ingredient_name)
+  )
 }
 
 function groupSuggested(group: SupplierGroup): number {
@@ -192,7 +193,7 @@ function groupSuggested(group: SupplierGroup): number {
 function groupSubstituteFill(group: SupplierGroup): number {
   const alternative = alternativeFor(group.ingredient_name)
   return alternative && alternative.available > 0
-    ? Number(Math.min(group.gap, alternative.available).toFixed(1))
+    ? Number(Math.min(group.gap, alternative.available).toFixed(3))
     : 0
 }
 
@@ -208,10 +209,19 @@ function groupFactors(group: SupplierGroup) {
   return aiFor(group)?.factors || []
 }
 
-function stockFor(ingredientName: string, unit?: string): number {
-  return inventory.value
-    .filter((row) => row.ingredient_name === ingredientName && (!unit || row.unit === unit))
-    .reduce((sum, row) => sum + row.available_quantity, 0)
+/** 供货商侧聚合库存也统一折算 kg，与门店要货标准量同口径。 */
+function stockFor(ingredientName: string, category: string): number {
+  const profile = supplyUnitProfile(ingredientName, category as SupplyIngredientCategory)
+  return Number(
+    inventory.value
+      .filter((row) => row.ingredient_name === ingredientName)
+      .reduce(
+        (sum, row) =>
+          sum + row.available_quantity * (profile.unit_factors[row.unit] ?? (row.unit === 'kg' ? 1 : 0)),
+        0,
+      )
+      .toFixed(3),
+  )
 }
 
 function alternativesForIngredient(
@@ -221,10 +231,20 @@ function alternativesForIngredient(
   const names = new Set<string>([...(substituteRules.value[ingredientName] || []), ...extraNames])
   return [...names].map((name) => {
     const rows = inventory.value.filter((row) => row.ingredient_name === name)
+    const profile = supplyUnitProfile(name, (rows[0]?.category as SupplyIngredientCategory) || 'other')
     return {
       name,
-      available: Number(rows.reduce((sum, row) => sum + row.available_quantity, 0).toFixed(1)),
-      unit: rows[0]?.unit || '',
+      available: Number(
+        rows
+          .reduce(
+            (sum, row) =>
+              sum +
+              row.available_quantity * (profile.unit_factors[row.unit] ?? (row.unit === 'kg' ? 1 : 0)),
+            0,
+          )
+          .toFixed(3),
+      ),
+      unit: 'kg',
       stock_status: rows[0]?.stock_status_label || '暂无库存',
     }
   })
@@ -237,7 +257,7 @@ function alternativeFor(ingredientName: string): AlternativeIngredient | null {
 function groupsFrom(source: SupplyRequest[]): SupplierGroup[] {
   const map = new Map<string, SupplierGroup>()
   for (const item of source) {
-    const key = `${item.ingredient_name}::${item.unit}`
+    const key = item.ingredient_name
     let group = map.get(key)
     if (!group) {
       group = {
@@ -245,7 +265,7 @@ function groupsFrom(source: SupplyRequest[]): SupplierGroup[] {
         ingredient_name: item.ingredient_name,
         category: item.category,
         category_label: item.category_label,
-        unit: item.unit,
+        unit: 'kg',
         requests: [],
         total_quantity: 0,
         pending_quantity: 0,
@@ -262,11 +282,11 @@ function groupsFrom(source: SupplyRequest[]): SupplierGroup[] {
       map.set(key, group)
     }
     group.requests.push(item)
-    group.total_quantity += item.quantity
+    group.total_quantity += item.standard_quantity || item.quantity
     group.status_counts[item.status] += 1
     if (item.status === 'pending' || item.status === 'accepted') {
       group.pending_count += 1
-      group.pending_quantity += item.quantity
+      group.pending_quantity += item.standard_quantity || item.quantity
       if (item.urgency === 'normal') group.normal_pending.push(item)
     }
     if (item.status === 'allocating') group.allocating_count += 1
@@ -277,12 +297,12 @@ function groupsFrom(source: SupplyRequest[]): SupplierGroup[] {
   }
 
   for (const group of map.values()) {
-    group.stock = stockFor(group.ingredient_name, group.unit)
-    group.gap = Math.max(0, Number((group.pending_quantity - group.stock).toFixed(1)))
+    group.stock = stockFor(group.ingredient_name, group.category)
+    group.gap = Math.max(0, Number((group.pending_quantity - group.stock).toFixed(3)))
     group.suggested = Math.min(group.pending_quantity, group.stock)
-    group.total_quantity = Number(group.total_quantity.toFixed(1))
-    group.pending_quantity = Number(group.pending_quantity.toFixed(1))
-    group.suggested = Number(group.suggested.toFixed(1))
+    group.total_quantity = Number(group.total_quantity.toFixed(3))
+    group.pending_quantity = Number(group.pending_quantity.toFixed(3))
+    group.suggested = Number(group.suggested.toFixed(3))
   }
 
   return [...map.values()].sort((a, b) => {
@@ -319,6 +339,13 @@ const groups = computed(() => {
   return groupsFrom(source)
 })
 
+watch(
+  () => props.initialStatus,
+  (value) => {
+    if (value) statusFilter.value = value
+  },
+)
+
 const statusTabs = computed(() => [
   { key: 'all' as const, label: '全部', count: requests.value.length },
   { key: 'pending' as const, label: '待接单', count: requests.value.filter((item) => item.status === 'pending').length },
@@ -333,17 +360,26 @@ const todayRequests = computed(() => {
   return requests.value.filter((item) => item.created_at && new Date(item.created_at).toDateString() === today)
 })
 
-const todayQuantity = computed(() =>
-  Number(todayRequests.value.reduce((sum, item) => sum + item.quantity, 0).toFixed(1)),
-)
+const todayUnitCount = computed(() => new Set(todayRequests.value.map((item) => item.unit)).size)
 
-const todayUnits = computed(() => new Set(todayRequests.value.map((item) => item.unit)).size)
+const todayUnitSummary = computed(() => {
+  const units = new Map<string, number>()
+  for (const item of todayRequests.value) {
+    units.set(item.unit, (units.get(item.unit) || 0) + Number(item.quantity || 0))
+  }
+  return [...units.entries()]
+    .map(([unit, value]) => `${Number(value.toFixed(2))}${unit}`)
+    .join(' / ')
+})
 
 const pendingCount = computed(
-  () => requests.value.filter((item) => item.status === 'pending' || item.status === 'accepted').length,
+  () => requests.value.filter((item) => item.status === 'pending').length,
 )
-const urgentCount = computed(
-  () => requests.value.filter((item) => item.urgency === 'urgent' && item.status !== 'received').length,
+const acceptedCount = computed(
+  () => requests.value.filter((item) => item.status === 'accepted').length,
+)
+const receivedCount = computed(
+  () => requests.value.filter((item) => item.status === 'received').length,
 )
 const shortageGroupCount = computed(() => allGroups.value.filter((group) => group.gap > 0).length)
 
@@ -353,39 +389,32 @@ const batchNormalRequests = computed(() =>
 
 const kpis = computed(() => [
   {
-    key: 'stores',
-    label: '门店数',
-    value: String(stores.value.length),
-    hint: '在网协同门店',
-    tone: 'green',
-  },
-  {
     key: 'pending',
-    label: '待处理需求',
+    label: '待接单',
     value: String(pendingCount.value),
-    hint: `${batchNormalRequests.value.length} 条可批量确认`,
+    hint: `${batchNormalRequests.value.length} 条普通单可批量确认`,
     tone: 'amber',
   },
   {
-    key: 'today',
-    label: '今日要货总量',
-    value: formatNumber(todayQuantity.value),
-    hint: `${todayRequests.value.length} 单 · ${todayUnits.value || 0} 种单位`,
+    key: 'accepted',
+    label: '已接单待备货',
+    value: String(acceptedCount.value),
+    hint: '接单后进入配货，锁定批次再发货',
     tone: 'blue',
   },
   {
     key: 'shortage',
-    label: '缺口预警组数',
+    label: '缺口 / 替代组',
     value: String(shortageGroupCount.value),
-    hint: '按食材组汇总，与 AI 洞察同口径',
+    hint: 'AI 食材组缺口为 0 时仍需关注替代建议',
     tone: 'red',
   },
   {
-    key: 'urgent',
-    label: '紧急单数',
-    value: String(urgentCount.value),
-    hint: '加急单已置顶处理',
-    tone: 'indigo',
+    key: 'fulfillment',
+    label: '履约完成率',
+    value: `${Math.round(Number(props.dashboard?.metrics.fulfillment_rate || 0))}%`,
+    hint: `已签收 ${receivedCount.value} / 需求 ${requests.value.length} 单`,
+    tone: 'green',
   },
 ])
 
@@ -410,7 +439,7 @@ function groupAdvice(group: SupplierGroup): string {
   const alternative = alternativeFor(group.ingredient_name)
   if (alternative && alternative.available > 0) {
     const fill = Math.min(group.gap, alternative.available)
-    const remaining = Math.max(0, Number((group.gap - fill).toFixed(1)))
+    const remaining = Math.max(0, Number((group.gap - fill).toFixed(3)))
     const tail = remaining > 0 ? `，剩余 ${formatQty(remaining, group.unit)} 建议跨仓调拨` : ''
     return `当前缺口 ${formatQty(group.gap, group.unit)}，AI 建议优先用「${alternative.name}」替代补足 ${formatQty(fill, alternative.unit || group.unit)}${tail}。`
   }
@@ -434,17 +463,31 @@ const allocateAlternatives = computed(() =>
 )
 
 const allocateNearExpiry = computed(() => {
-  if (!allocateTarget.value) return 0
+  const target = allocateTarget.value
+  if (!target) return 0
+  const profile = supplyUnitProfile(target.ingredient_name, target.category as SupplyIngredientCategory)
   return inventory.value
     .filter(
       (row) =>
-        row.ingredient_name === allocateTarget.value?.ingredient_name &&
-        row.unit === allocateTarget.value?.unit &&
+        row.ingredient_name === target.ingredient_name &&
         row.available_quantity > 0 &&
         (row.freshness_status === 'near_expiry' ||
           (row.days_to_expiry !== null && row.days_to_expiry !== undefined && row.days_to_expiry <= 3)),
     )
-    .reduce((sum, row) => sum + row.available_quantity, 0)
+    .reduce(
+      (sum, row) =>
+        sum + row.available_quantity * (profile.unit_factors[row.unit] ?? (row.unit === 'kg' ? 1 : 0)),
+      0,
+    )
+})
+
+const allocateStandardQuantity = computed(() => {
+  const target = allocateTarget.value
+  if (!target) return 0
+  const profile = supplyUnitProfile(target.ingredient_name, target.category as SupplyIngredientCategory)
+  return Number(
+    ((Number(allocateForm.supplier_quantity) || 0) * (profile.unit_factors[target.unit] || 1)).toFixed(3),
+  )
 })
 
 function groupStatusSummary(group: SupplierGroup): string {
@@ -467,11 +510,6 @@ function canShipGroup(group: SupplierGroup): boolean {
 
 function statusTone(status: SupplyRequestStatus): string {
   return `tone-${status}`
-}
-
-function storeStockFor(item: SupplyRequest): number {
-  const stock = stockFor(item.substitute_name || item.ingredient_name, item.unit)
-  return Number(stock.toFixed(1))
 }
 
 function openAllocate(item: SupplyRequest) {
@@ -813,12 +851,20 @@ const aiContextLabel = computed(() => {
   <div id="supply-supplier-workspace" class="supplier-panel">
     <header class="panel-intro">
       <div>
-        <span class="section-kicker">SUPPLIER WORKSPACE · 02</span>
-        <h2>供货商配货工作台</h2>
-        <p>只汇总已绑定门店需求，优先处理加急、缺口与临期，再用批次与溯源完成发货。</p>
+        <span class="section-kicker">ORDER & FULFILLMENT WORKBENCH · 02</span>
+        <h2>接单与配货</h2>
+        <p>
+          唯一订单动作工作台：按食材聚合、按门店展开，完成确认接单、批量接单、确认配货与批量发货。
+          状态数量与概览、门店端、总部端同源。
+        </p>
+        <p class="today-unit-line">
+          今日新增 {{ todayRequests.length }} 单 · {{ todayUnitCount }} 种单位
+          <template v-if="todayUnitSummary">（{{ todayUnitSummary }}）</template>
+          ；不做 kg 与袋直接相加。
+        </p>
       </div>
       <div class="head-actions">
-        <span class="scope-badge">供货商口径 · {{ boundStoreLabel }}</span>
+        <span class="scope-badge">本网络口径 · {{ boundStoreLabel }}</span>
         <span class="sync-line"><i class="live-dot" />自动同步 · {{ syncLabel }}</span>
         <button type="button" class="sync-btn" :disabled="props.loading" @click="emit('refresh')">
           <el-icon><Refresh /></el-icon>
@@ -844,7 +890,7 @@ const aiContextLabel = computed(() => {
 
     <template v-else>
       <section class="supplier-network-strip" aria-label="供货网络范围">
-        <span class="network-label"><el-icon><Connection /></el-icon>供货商工作台 · 绑定网络</span>
+        <span class="network-label"><el-icon><Connection /></el-icon>接单与配货 · 绑定网络</span>
         <strong>
           {{
             props.dashboard?.scope?.supplier_name ||
@@ -1106,7 +1152,7 @@ const aiContextLabel = computed(() => {
                   <small class="mono">{{ item.request_no }} · {{ relativeTime(item.created_at) }}</small>
                 </div>
                 <div class="store-cell store-qty" data-label="要货">
-                  <b>{{ formatQty(item.quantity, item.unit) }}</b>
+                  <b>{{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}</b>
                 </div>
                 <div class="store-cell" data-label="期望到货">
                   <b>{{ formatDateTime(item.expected_at) }}</b>
@@ -1122,7 +1168,16 @@ const aiContextLabel = computed(() => {
                 </div>
                 <div class="store-cell store-supplier" data-label="供方配货">
                   <template v-if="item.supplier_quantity !== null">
-                    <b>{{ formatQty(item.supplier_quantity, item.unit) }}</b>
+                    <b>
+                      {{
+                        supplyQuantityLabel(
+                          item.supplier_quantity,
+                          item.unit,
+                          item.allocated_standard_quantity || item.standard_quantity,
+                          item.standard_unit,
+                        )
+                      }}
+                    </b>
                     <small>{{ item.batch_no || '批次待生成' }}</small>
                     <span v-if="item.near_expiry" class="row-expiry-badge">
                       {{ expiryText(item.days_to_expiry) }} · 优先
@@ -1178,7 +1233,18 @@ const aiContextLabel = computed(() => {
         <div>
           <span>{{ allocateTarget.store_name }} · {{ allocateTarget.request_no }}</span>
           <b>{{ allocateTarget.ingredient_name }}</b>
-          <small>要货 {{ formatQty(allocateTarget.quantity, allocateTarget.unit) }} · 期望 {{ formatDateTime(allocateTarget.expected_at) }}</small>
+          <small>
+            要货
+            {{
+              supplyQuantityLabel(
+                allocateTarget.quantity,
+                allocateTarget.unit,
+                allocateTarget.standard_quantity,
+                allocateTarget.standard_unit,
+              )
+            }}
+            · 期望 {{ formatDateTime(allocateTarget.expected_at) }}
+          </small>
         </div>
         <span class="supply-status-pill" :class="statusTone(allocateTarget.status)">
           <i />{{ allocateTarget.status_label }}
@@ -1187,7 +1253,7 @@ const aiContextLabel = computed(() => {
       <div v-if="allocateNearExpiry > 0" class="dialog-alert near-expiry-alert">
         <el-icon><Clock /></el-icon>
         <span>
-          该食材有 <b>{{ formatQty(allocateNearExpiry, allocateTarget?.unit || '') }}</b> 临期库存；
+          该食材有 <b>{{ formatQty(allocateNearExpiry, 'kg') }}</b> 临期库存（标准量）；
           系统会按到期日升序优先锁定临期批次，并在配货记录中带出该批次到期日与知识引用。
         </span>
       </div>
@@ -1213,6 +1279,9 @@ const aiContextLabel = computed(() => {
               :precision="1"
               controls-position="right"
             />
+            <small v-if="allocateTarget && allocateTarget.unit !== 'kg'" class="allocate-conversion">
+              约 {{ allocateStandardQuantity }}kg 标准量，入库与批次按此计量
+            </small>
           </el-form-item>
           <el-form-item label="配货单位">
             <el-input :model-value="allocateTarget?.unit || 'kg'" disabled />
@@ -1468,6 +1537,13 @@ const aiContextLabel = computed(() => {
   color: var(--supply-muted, #71827b);
   font-size: 13px;
   line-height: 1.65;
+}
+
+.today-unit-line {
+  margin-top: 5px !important;
+  color: #527360 !important;
+  font-size: 10px !important;
+  font-weight: 600;
 }
 
 .head-actions {
@@ -2333,6 +2409,7 @@ const aiContextLabel = computed(() => {
 .allocate-summary span { display: block; color: #8a9991; font-size: 10.5px; }
 .allocate-summary b { display: block; margin: 3px 0; color: #213b32; font-size: 15px; }
 .allocate-summary small { color: #8a9991; font-size: 10.5px; }
+.allocate-conversion { display: block; margin-top: 4px; color: #2a7357; font-size: 9.5px; font-weight: 600; }
 
 @media (max-width: 1240px) {
   .group-head { grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.2fr); }

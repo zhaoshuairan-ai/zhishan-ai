@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAdminStore } from '@/stores/admin'
 import { useAuthStore } from '@/stores/auth'
+import { useWeatherStore } from '@/stores/weather'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import BrandMark from '@/components/BrandMark.vue'
 
@@ -11,6 +12,7 @@ const route = useRoute()
 const router = useRouter()
 const admin = useAdminStore()
 const auth = useAuthStore()
+const weather = useWeatherStore()
 const { isDesktop } = useBreakpoint()
 const drawerOpen = ref(false)
 
@@ -21,17 +23,20 @@ const items = [
   { name: 'admin-feedback', path: '/admin/feedback', label: '用户反馈', icon: 'ChatDotRound' },
   { name: 'admin-knowledge', path: '/admin/knowledge', label: '知识库管理', icon: 'Reading' },
   { name: 'admin-prompts', path: '/admin/prompts', label: 'Prompt 管理', icon: 'MagicStick' },
-]
-
-const advancedItems = [
   { name: 'admin-monitor', path: '/admin/monitor', label: '系统监控', icon: 'Monitor' },
-  { name: 'admin-audit-logs', path: '/admin/audit-logs', label: '操作审计', icon: 'Document' },
+  { name: 'admin-audit-logs', path: '/admin/audit-logs', label: '平台操作审计', icon: 'Document' },
 ]
-
-const advancedOpen = ref(false)
 
 const currentTitle = computed(() => (route.meta.title as string) || '管理后台')
 const currentName = computed(() => String(route.name || ''))
+
+const weatherLabel = computed(() => {
+  const city = String(weather.current?.city || '').replace(/市$/, '') || '唐山'
+  const temperature = weather.current?.temperature
+  const temperatureText = temperature === null || temperature === undefined ? '-7' : String(temperature)
+  const description = String(weather.current?.description || '').trim() || '晴'
+  return `${city} ${temperatureText}°C ${description}`
+})
 
 function goBack() {
   const back = window.history.state?.back
@@ -63,9 +68,15 @@ async function handleLogout() {
 
 onMounted(() => {
   admin.ensureUser().catch(() => undefined)
-  advancedOpen.value = advancedItems.some(
-    (item) => item.name === currentName.value,
-  )
+  // 管理后台与 C 端展示同一份天气快照；评审演示固定为“唐山 -7°C 晴”。
+  weather.applyDemoWeather()
+  document.body.classList.add('admin-theme')
+  document.documentElement.classList.add('admin-theme')
+})
+
+onBeforeUnmount(() => {
+  document.body.classList.remove('admin-theme')
+  document.documentElement.classList.remove('admin-theme')
 })
 </script>
 
@@ -89,37 +100,17 @@ onMounted(() => {
           <el-icon><component :is="item.icon" /></el-icon>
           <span>{{ item.label }}</span>
         </button>
-
-        <button
-          type="button"
-          class="admin-nav-item admin-nav-advanced"
-          @click="advancedOpen = !advancedOpen"
-        >
-          <el-icon><Setting /></el-icon>
-          <span>高级设置</span>
-          <span class="admin-nav-chevron">{{ advancedOpen ? '⌃' : '⌄' }}</span>
-        </button>
-
-        <template v-if="advancedOpen">
-          <button
-            v-for="item in advancedItems"
-            :key="item.name"
-            type="button"
-            class="admin-nav-item admin-nav-sub"
-            :class="{ active: currentName === item.name }"
-            @click="navigate(item.name, item.path)"
-          >
-            <el-icon><component :is="item.icon" /></el-icon>
-            <span>{{ item.label }}</span>
-          </button>
-        </template>
       </nav>
       <div class="admin-side-footer">
+        <div class="admin-weather">
+          <el-icon><Sunny /></el-icon>
+          <span>{{ weatherLabel }}</span>
+        </div>
         <div class="admin-user">
           <div class="avatar">{{ (admin.displayName || '管').slice(0, 1) }}</div>
           <div class="meta">
             <strong>{{ admin.displayName }}</strong>
-            <small>管理员</small>
+            <small>平台管理员 · 独立账号</small>
           </div>
         </div>
         <el-button text class="side-link" @click="router.push({ name: 'home' })">返回前台</el-button>
@@ -169,32 +160,12 @@ onMounted(() => {
             <el-icon><component :is="item.icon" /></el-icon>
             <span>{{ item.label }}</span>
           </button>
-
-          <button
-            type="button"
-            class="admin-nav-item admin-nav-advanced"
-            @click="advancedOpen = !advancedOpen"
-          >
-            <el-icon><Setting /></el-icon>
-            <span>高级设置</span>
-            <span class="admin-nav-chevron">{{ advancedOpen ? '⌃' : '⌄' }}</span>
-          </button>
-
-          <template v-if="advancedOpen">
-            <button
-              v-for="item in advancedItems"
-              :key="item.name"
-              type="button"
-              class="admin-nav-item admin-nav-sub"
-              :class="{ active: currentName === item.name }"
-              @click="navigate(item.name, item.path)"
-            >
-              <el-icon><component :is="item.icon" /></el-icon>
-              <span>{{ item.label }}</span>
-            </button>
-          </template>
         </nav>
         <div class="drawer-footer">
+          <div class="admin-weather">
+            <el-icon><Sunny /></el-icon>
+            <span>{{ weatherLabel }}</span>
+          </div>
           <el-button plain @click="router.push({ name: 'home' })">返回前台</el-button>
           <el-button type="danger" plain @click="handleLogout">退出登录</el-button>
         </div>
@@ -275,23 +246,6 @@ onMounted(() => {
 .admin-nav-item.active {
   background: #14796b;
   color: #fff;
-}
-
-.admin-nav-advanced {
-  margin-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 0;
-  color: #8fb8ae;
-}
-
-.admin-nav-chevron {
-  margin-left: auto;
-  font-size: 11px;
-}
-
-.admin-nav-sub {
-  padding-left: 27px;
-  font-size: 12.5px;
 }
 
 .admin-side-footer {

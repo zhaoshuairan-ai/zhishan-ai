@@ -25,6 +25,7 @@ import AgentPipelinePanel from '@/components/AgentPipelinePanel.vue'
 import { useAppStore } from '@/stores/app'
 import { parseNutritionPreview } from '@/utils/nutrition'
 import { normalizeAllergyList, translateAllergenText } from '@/utils/allergen'
+import { healthConstraintLabels } from '@/utils/healthConstraints'
 import { useDietLog } from '@/composables/useDietLog'
 
 type Step = 'upload' | 'recognizing' | 'correct' | 'analyzing' | 'dish-result'
@@ -254,13 +255,10 @@ function selectAnalysisType(type: AnalysisType) {
 }
 
 const profileCapsule = computed(() => {
-  const conditions = (healthProfile.value?.condition_labels || []).filter(Boolean)
-  const goals = (healthProfile.value?.goal_labels || []).filter(Boolean)
-  const labels = [conditions[0], goals[0], conditions[1]].filter(
-    (item, index, list): item is string => Boolean(item) && list.indexOf(item) === index,
-  )
+  const labels = healthConstraintLabels(healthProfile.value)
   if (!labels.length) return ''
-  return `✨ 已同步您的【${labels.slice(0, 2).join('/')}】画像，将进行定制化解析。`
+  // 检测页必须带全 5 项约束，不能再只摘前两个标签造成“画像漏项”。
+  return `✨ 已同步您的【${labels.join(' / ')}】画像，将进行定制化解析。`
 })
 
 const agentAllergyNames = computed(() =>
@@ -1250,7 +1248,13 @@ async function loadExisting(id: number) {
   }
 }
 
+function handleHealthProfileUpdated(event: Event) {
+  const detail = (event as CustomEvent<HealthProfile>).detail
+  if (detail) healthProfile.value = detail
+}
+
 onMounted(async () => {
+  window.addEventListener('fsai:health-profile-updated', handleHealthProfileUpdated)
   const queryId = Number(route.query.record)
   if (queryId) {
     // 从历史记录进入时，历史记录优先级最高，不恢复本地缓存
@@ -1268,6 +1272,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('fsai:health-profile-updated', handleHealthProfileUpdated)
   saveAnalyzeCache()
   dishStreamAbort?.abort()
   resetDishTypewriter()
@@ -2586,14 +2591,15 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
   gap: 8px;
-  width: max-content;
-  max-width: 100%;
+  width: fit-content;
+  max-width: min(100%, 880px);
   margin: 20px auto 0;
-  padding: 11px 20px;
+  padding: 10px 18px;
   overflow: hidden;
   border: 1px solid rgba(31, 122, 95, 0.17);
-  border-radius: 999px;
+  border-radius: 18px;
   background: linear-gradient(135deg, #ffffff 0%, #f1fbf6 100%);
   box-shadow:
     0 0 0 4px rgba(47, 149, 120, 0.04),

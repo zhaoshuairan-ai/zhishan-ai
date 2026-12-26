@@ -3,7 +3,12 @@ from __future__ import annotations
 
 
 def test_family_sharing_and_gastritis_alert(client, auth, other_auth):
-    family = client.get("/api/family", headers=auth).get_json()["data"]
+    # 新注册账号默认没有家庭，必须先主动创建；空状态不应被当成异常。
+    assert client.get("/api/family", headers=auth).get_json()["data"] is None
+
+    created = client.post("/api/family/create", headers=auth)
+    assert created.status_code == 201, created.get_json()
+    family = created.get_json()["data"]
     code = family["family"]["invite_code"]
     assert family["member_count"] == 1
 

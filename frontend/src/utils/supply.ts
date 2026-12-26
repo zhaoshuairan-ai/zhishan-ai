@@ -58,6 +58,37 @@ export function pad2(value: number): string {
   return String(value).padStart(2, '0')
 }
 
+export function formatSupplyQuantity(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return '0'
+  return String(Number(Number(value).toFixed(3)))
+}
+
+/**
+ * 采购单位 + kg 标准量：例如「2条（约0.9kg）」「2kg」。
+ * 各端列表统一调用，避免门店看条、供货商看 kg 的口径冲突。
+ */
+export function supplyQuantityLabel(
+  quantity: number | null | undefined,
+  unit: string | null | undefined,
+  standardQuantity?: number | null,
+  standardUnit = 'kg',
+): string {
+  const purchaseUnit = unit || standardUnit || 'kg'
+  const purchase = `${formatSupplyQuantity(quantity)}${purchaseUnit}`
+  if (purchaseUnit === (standardUnit || 'kg')) return purchase
+  if (!standardQuantity || standardQuantity <= 0) return purchase
+  return `${purchase}（约${formatSupplyQuantity(standardQuantity)}${standardUnit || 'kg'}）`
+}
+
+/** 只显示 kg 标准量，用于供货商备货/批次溯源表头。 */
+export function supplyStandardLabel(
+  standardQuantity?: number | null,
+  standardUnit = 'kg',
+): string {
+  if (!standardQuantity || standardQuantity <= 0) return '—'
+  return `${formatSupplyQuantity(standardQuantity)}${standardUnit || 'kg'}`
+}
+
 /** 门店列表统一使用「MM-DD HH:mm」，跨年时补年份，避免误读旧数据。 */
 export function formatSupplyTime(value?: string | null): string {
   if (!value) return '—'

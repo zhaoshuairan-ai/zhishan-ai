@@ -26,6 +26,7 @@ import {
   localDateTimeToIso,
   logisticsSummary,
   shippedEtaLabel,
+  supplyQuantityLabel,
   supplyStandardLabels,
   SUPPLY_STATUS_LABELS,
   SUPPLY_STATUS_ORDER,
@@ -45,6 +46,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   refresh: []
+  navigate: [payload: { view: 'receipt' | 'trace'; requestId?: number; batchNo?: string }]
 }>()
 
 // 门店账号的门店由登录 Token 固定，组件内不再读取本地缓存或提供切换。
@@ -59,7 +61,6 @@ watch(
 const query = ref('')
 const submitting = ref(false)
 const withdrawingId = ref<number | null>(null)
-const receivingId = ref<number | null>(null)
 const editingId = ref<number | null>(null)
 const traceOpen = ref(false)
 const traceTitle = ref('')
@@ -115,6 +116,9 @@ function blankForm(): SupplyCreateRequestPayload {
     category: 'vegetable',
     quantity: 1,
     unit: 'kg',
+    unit_factor: 1,
+    standard_unit: 'kg',
+    standard_quantity: 1,
     expected_at: defaultExpectedAt(),
     urgency: 'normal',
     note: '',
@@ -148,6 +152,40 @@ const ingredientMatches = computed(() =>
 const selectedIngredient = computed(() =>
   findSupplyIngredient(ingredientOptions.value, form.ingredient_name),
 )
+const selectedUnitOptions = computed(() => selectedIngredient.value?.unit_options || [])
+const selectedUnitOption = computed(
+  () => selectedUnitOptions.value.find((item) => item.unit === form.unit) || null,
+)
+const unitCanSwitch = computed(() => selectedUnitOptions.value.length > 1)
+const selectedUnitFactor = computed(() => selectedUnitOption.value?.kg_per_unit || 1)
+const standardQuantity = computed(() =>
+  Number((Number(form.quantity || 0) * selectedUnitFactor.value).toFixed(3)),
+)
+const conversionHint = computed(() => {
+  const option = selectedUnitOption.value
+  const ingredient = selectedIngredient.value
+  const quantity = Number(form.quantity || 0)
+  if (!option || !ingredient || quantity <= 0) return ''
+  if (option.unit !== 'kg') {
+    return `约${standardQuantity.value}kg`
+  }
+  const minPiece = ingredient.piece_min_kg
+  const maxPiece = ingredient.piece_max_kg
+  if (!minPiece || !maxPiece) return ''
+  const lower = Math.ceil(quantity / maxPiece)
+  const upper = Math.floor(quantity / minPiece)
+  if (lower <= 0 || upper < lower) return ''
+  return lower === upper
+    ? `${quantity}kg ≈ ${lower}条`
+    : `${quantity}kg ≈ ${lower}-${upper}条`
+})
+const unitPolicyHint = computed(() => {
+  if (!selectedIngredient.value) return '单位由标准食材库带出，不支持自由填写。'
+  if (unitCanSwitch.value) {
+    return '单位由标准食材库带出，可按实际规格切换；换算仅用于标准计量参考。'
+  }
+  return `单位由标准食材库带出，默认按${selectedIngredient.value.primary_unit}采购。`
+})
 const stockOption = computed(() => {
   if (!form.ingredient_name) return null
   return (
@@ -291,9 +329,21 @@ function applyPantryPrefill() {
   appliedPrefillKey = key
   form.ingredient_name = option.name
   form.category = option.category
-  form.unit = option.unit
+  applyStandardUnit(option)
   ingredientQuery.value = option.name
   customIngredient.value = false
+}
+
+function applyStandardUnit(option: (typeof ingredientOptions.value)[number], preferred?: string) {
+  const chosen =
+    (preferred && option.unit_options.some((item) => item.unit === preferred) ? preferred : '') ||
+    option.primary_unit ||
+    option.unit ||
+    'kg'
+  form.unit = chosen
+  form.unit_factor = option.unit_factors[chosen] || 1
+  form.standard_unit = 'kg'
+  form.standard_quantity = Number(((Number(form.quantity) || 0) * form.unit_factor).toFixed(3))
 }
 
 watch(
@@ -305,7 +355,7 @@ watch(
 function selectIngredient(option: (typeof ingredientOptions.value)[number]) {
   form.ingredient_name = option.name
   form.category = option.category
-  form.unit = option.unit
+  applyStandardUnit(option)
   ingredientQuery.value = option.name
   ingredientOpen.value = false
   customIngredient.value = false
@@ -409,10 +459,14 @@ function startEdit(item: SupplyRequest) {
     category: item.category,
     quantity: item.quantity,
     unit: option?.unit || item.unit,
+    unit_factor: item.unit_factor || 1,
+    standard_unit: item.standard_unit || 'kg',
+    standard_quantity: item.standard_quantity || item.quantity,
     expected_at: toInputValue(item.expected_at),
     urgency: item.urgency,
     note: item.note || '',
   })
+  if (option) applyStandardUnit(option, item.unit)
   document.getElementById('request-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
@@ -459,10 +513,14 @@ async function submitForm() {
     if (form.ingredient_name !== selectedIngredient.value.name) {
       form.ingredient_name = selectedIngredient.value.name
     }
-    // 目录单位是唯一采购口径，避免列表显示“份”、右侧仍提交 kg。
-    if (form.unit !== selectedIngredient.value.unit) {
-      form.unit = selectedIngredient.value.unit
+    // 单位只能从标准库配置中选择；若历史草稿单位已不在配置内，回退主单位。
+    const allowedUnits = selectedIngredient.value.unit_options.map((item) => item.unit)
+    if (!allowedUnits.includes(form.unit)) {
+      form.unit = selectedIngredient.value.primary_unit || selectedIngredient.value.unit
     }
+    form.unit_factor = selectedIngredient.value.unit_factors[form.unit] || 1
+    form.standard_unit = 'kg'
+    form.standard_quantity = Number((Number(form.quantity) * form.unit_factor).toFixed(3))
   }
 
   submitting.value = true
@@ -473,6 +531,9 @@ async function submitForm() {
       category: form.category || selectedIngredient.value?.category || 'other',
       quantity: Number(form.quantity),
       unit: form.unit,
+      unit_factor: form.unit_factor,
+      standard_unit: form.standard_unit,
+      standard_quantity: form.standard_quantity,
       expected_at: normalizeExpectedAt(),
       urgency: form.urgency as SupplyUrgency,
       note: form.note.trim(),
@@ -552,26 +613,22 @@ async function submitCustomIngredient() {
   }
 }
 
-async function receive(item: SupplyRequest) {
-  try {
-    await ElMessageBox.confirm(
-      `确认「${item.ingredient_name} · ${item.request_no}」已经到店并完成验收？签收后将扣减对应供货批次库存。`,
-      '确认签收',
-      { confirmButtonText: '确认签收', cancelButtonText: '暂不签收', type: 'warning' },
-    )
-  } catch {
-    return
-  }
-  receivingId.value = item.id
-  try {
-    await supplyApi.receive(item.id, scope.value)
-    ElMessage.success('已签收，批次库存与协同状态已更新')
-    emit('refresh')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '签收失败，请稍后重试')
-  } finally {
-    receivingId.value = null
-  }
+/** 本店要货只做需求管理，签收动作统一收敛到配货签收页。 */
+function goReceipt(item: SupplyRequest) {
+  emit('navigate', {
+    view: 'receipt',
+    requestId: item.id,
+    batchNo: item.batch_no || undefined,
+  })
+}
+
+/** 已签收需求跳本店溯源档案；没有批次号时进入批次台账，不在本页展开操作。 */
+function goTrace(item: SupplyRequest) {
+  emit('navigate', {
+    view: 'trace',
+    requestId: item.id,
+    batchNo: item.batch_no || undefined,
+  })
 }
 
 async function withdraw(item: SupplyRequest) {
@@ -773,12 +830,14 @@ function openTrace(item: SupplyRequest) {
                       </span>
                       <span class="option-meta">
                         <i>{{ item.categoryLabel }}</i>
-                        <i class="option-unit">{{ item.unit }}</i>
-                        <i
-                          v-if="item.stock_quantity !== undefined && (!item.stock_unit || item.stock_unit === item.unit)"
-                          class="option-stock"
-                        >
-                          库存 {{ formatQty(item.stock_quantity, item.unit) }}
+                        <i class="option-unit">
+                          {{ item.primary_unit }}
+                          <template v-if="item.alternate_units.length">
+                            / {{ item.alternate_units.join(' / ') }}
+                          </template>
+                        </i>
+                        <i v-if="item.stock_quantity !== undefined" class="option-stock">
+                          库存 {{ formatQty(item.stock_quantity, item.stock_unit || item.primary_unit) }}
                         </i>
                         <i v-if="item.supplier_name" class="option-supplier">{{ item.supplier_name }}</i>
                       </span>
@@ -790,12 +849,19 @@ function openTrace(item: SupplyRequest) {
                       <button type="button" @click="openCustomDialog">申请新增食材</button>
                     </div>
                   </div>
-                  <footer>支持名称、别名、分类、单位搜索 · 选中后自动带出规范采购单位</footer>
+                  <footer>支持名称、别名、分类、单位搜索 · 单位与换算规格均来自标准食材库</footer>
                 </div>
               </div>
               <span class="field-hint ingredient-hint">
                 <template v-if="selectedIngredient">
-                  已命中标准食材 · {{ selectedIngredient.categoryLabel }} · 规范单位 {{ selectedIngredient.unit }}
+                  已命中标准食材 · {{ selectedIngredient.categoryLabel }} · 主单位
+                  {{ selectedIngredient.primary_unit }}
+                  <template v-if="selectedIngredient.alternate_units.length">
+                    · 可选 {{ selectedIngredient.primary_unit }} / {{ selectedIngredient.alternate_units.join(' / ') }}
+                  </template>
+                  <template v-if="selectedIngredient.spec_note">
+                    · 规格 {{ selectedIngredient.spec_note }}
+                  </template>
                 </template>
                 <template v-else-if="form.ingredient_name">自定义录入 · 待总部审核</template>
                 <template v-else>未命中标准库时可申请新增，不允许自由文本绕过 SKU 口径</template>
@@ -830,14 +896,46 @@ function openTrace(item: SupplyRequest) {
               />
             </el-form-item>
 
-            <el-form-item label="规范单位" class="field-unit">
-              <div class="unit-locked">
+            <el-form-item label="采购单位" class="field-unit">
+              <el-select
+                v-if="unitCanSwitch"
+                v-model="form.unit"
+                class="full-width unit-select"
+                placeholder="按标准库规格选择"
+              >
+                <el-option
+                  v-for="unit in selectedUnitOptions"
+                  :key="unit.unit"
+                  :label="unit.unit"
+                  :value="unit.unit"
+                >
+                  <span class="unit-option-row">
+                    <b>{{ unit.unit }}</b>
+                    <em>1{{ unit.unit }} ≈ {{ unit.kg_per_unit }}kg</em>
+                  </span>
+                </el-option>
+              </el-select>
+              <div v-else class="unit-locked">
                 <b>{{ form.unit }}</b>
-                <span><el-icon><Lock /></el-icon> 已锁定</span>
+                <span><el-icon><Unlock /></el-icon> 标准库带出</span>
               </div>
               <span class="field-hint unit-hint">
-                {{ customIngredient ? '自定义食材单位以审核录入为准' : '单位随标准食材自动带出，不再与列表口径冲突' }}
+                {{ customIngredient ? '自定义食材单位仍从标准单位白名单选择，待总部审核。' : unitPolicyHint }}
               </span>
+              <div
+                v-if="selectedIngredient && (selectedIngredient.spec_note || conversionHint)"
+                class="unit-conversion"
+              >
+                <p v-if="selectedIngredient.spec_note">
+                  <i>规格参考</i>
+                  <span>{{ selectedIngredient.spec_note }}</span>
+                </p>
+                <p v-if="conversionHint">
+                  <i>计量换算</i>
+                  <b>{{ conversionHint }}</b>
+                </p>
+                <small>换算值仅用于库存与溯源标准计量，采购仍按所选单位报货。</small>
+              </div>
             </el-form-item>
 
             <el-form-item label="期望到货时间" class="field-expected">
@@ -854,8 +952,8 @@ function openTrace(item: SupplyRequest) {
 
             <el-form-item label="紧急程度" class="field-urgency">
               <el-radio-group v-model="form.urgency">
-                <el-radio-button label="normal">普通</el-radio-button>
-                <el-radio-button label="urgent">加急</el-radio-button>
+                <el-radio-button value="normal">普通</el-radio-button>
+                <el-radio-button value="urgent">加急</el-radio-button>
               </el-radio-group>
               <span class="field-hint">加急需求会在看板置顶并提醒供货商优先处理。</span>
             </el-form-item>
@@ -875,7 +973,11 @@ function openTrace(item: SupplyRequest) {
           <div v-if="form.ingredient_name" class="order-preview" aria-label="要货摘要">
             <span class="preview-label"><el-icon><Document /></el-icon> 本次要货摘要</span>
             <span><i>食材</i><b>{{ form.ingredient_name }}</b><em v-if="customIngredient">自定义 · 待审核</em></span>
-            <span><i>数量</i><b>{{ formatQty(Number(form.quantity), form.unit) }}</b></span>
+            <span>
+              <i>数量</i>
+              <b>{{ formatQty(Number(form.quantity), form.unit) }}</b>
+              <em v-if="form.unit !== 'kg' && standardQuantity > 0">≈ {{ standardQuantity }}kg</em>
+            </span>
             <span><i>到货</i><b>{{ formatDateTime(form.expected_at) }}</b></span>
             <span><i>紧急</i><b>{{ form.urgency === 'urgent' ? '加急' : '普通' }}</b></span>
             <span><i>门店</i><b>{{ currentStore?.name || '本店' }}</b></span>
@@ -915,7 +1017,7 @@ function openTrace(item: SupplyRequest) {
           <div>
             <span class="section-kicker">PURCHASE REQUESTS</span>
             <h2>本店需求列表</h2>
-            <p>仅「待接单」需求可修改或撤回；「已发货」可确认签收，其余状态只读。</p>
+            <p>仅「待接单」需求可修改或撤回；已发货需求只提供“去签收”跳转，签收动作统一在本店配货签收页完成。</p>
           </div>
           <div class="board-tools">
             <el-input v-model="query" class="search-input" placeholder="搜索单号 / 食材" clearable>
@@ -976,7 +1078,7 @@ function openTrace(item: SupplyRequest) {
                 <small>{{ item.category_label }}<template v-if="item.note"> · {{ item.note }}</template></small>
               </div>
               <div class="cell cell-qty" data-label="数量">
-                <b>{{ formatQty(item.quantity, item.unit) }}</b>
+                <b>{{ supplyQuantityLabel(item.quantity, item.unit, item.standard_quantity, item.standard_unit) }}</b>
               </div>
               <div class="cell cell-expected" data-label="期望到货">
                 <b>{{ formatDateTime(item.expected_at) }}</b>
@@ -997,7 +1099,14 @@ function openTrace(item: SupplyRequest) {
                   <span class="supplier-wait">待供货商接单</span>
                 </template>
                 <template v-else-if="item.supplier_quantity !== null">
-                  <b>{{ formatQty(item.supplier_quantity, item.unit) }}</b>
+                  <b>{{
+                    supplyQuantityLabel(
+                      item.supplier_quantity,
+                      item.unit,
+                      item.allocated_standard_quantity || item.standard_quantity,
+                      item.standard_unit,
+                    )
+                  }}</b>
                   <small v-if="item.status === 'accepted'">已接单 · 预计发货 {{ formatDateTime(item.expected_ship_at) }}</small>
                   <small v-else-if="item.status === 'allocating'">配货中 · 预计发货 {{ formatDateTime(item.expected_ship_at) }}</small>
                   <small v-else>发货 {{ formatDateTime(item.shipped_at) }} · 预计 {{ shippedEtaLabel(item) }}</small>
@@ -1041,12 +1150,33 @@ function openTrace(item: SupplyRequest) {
                 <button
                   v-else-if="item.status === 'shipped'"
                   type="button"
-                  class="row-btn receive"
-                  :disabled="receivingId === item.id"
-                  @click="receive(item)"
+                  class="row-btn go-receipt"
+                  @click="goReceipt(item)"
                 >
-                  {{ receivingId === item.id ? '签收中…' : '确认签收' }}
+                  去签收
                 </button>
+                <template v-else-if="item.status === 'received'">
+                  <button
+                    v-if="item.batch_no"
+                    type="button"
+                    class="row-btn batch"
+                    @click="openTrace(item)"
+                  >
+                    查看批次
+                  </button>
+                  <button
+                    v-if="item.batch_no"
+                    type="button"
+                    class="row-btn trace"
+                    @click="goTrace(item)"
+                  >
+                    去溯源
+                  </button>
+                  <span v-else class="readonly-label">
+                    <el-icon><Lock /></el-icon>
+                    只读
+                  </span>
+                </template>
                 <span v-else class="readonly-label">
                   <el-icon><Lock /></el-icon>
                   只读
@@ -1626,6 +1756,34 @@ function openTrace(item: SupplyRequest) {
 .unit-locked b { color: #1d6048; font-size: 13px; }
 .unit-locked span { display: inline-flex; align-items: center; gap: 3px; color: #8b9b93; font-size: 8.5px; white-space: nowrap; }
 .unit-hint { min-height: 15px; }
+.unit-select :deep(.el-select__wrapper) { min-height: 34px; }
+.unit-option-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.unit-option-row b { font-size: 12px; }
+.unit-option-row em { color: #8b9b93; font-size: 9px; font-style: normal; }
+.unit-conversion {
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border: 1px dashed #cfe4d8;
+  border-radius: 8px;
+  background: #f8fcfa;
+  line-height: 1.55;
+}
+.unit-conversion p { display: flex; align-items: baseline; gap: 7px; margin: 0; }
+.unit-conversion i {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e8f5ee;
+  color: #2a7357;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 700;
+}
+.unit-conversion span { color: #5d7668; font-size: 9px; }
+.unit-conversion b { color: #166144; font-size: 10px; }
+.unit-conversion small { display: block; margin-top: 3px; color: #9aaba2; font-size: 8px; line-height: 1.45; }
+.order-preview em { color: #237a59; font-size: 9px; font-style: normal; font-weight: 700; }
 
 .order-preview {
   display: flex;
@@ -2002,7 +2160,9 @@ function openTrace(item: SupplyRequest) {
 .row-btn + .row-btn { margin-left: 8px; }
 .row-btn.edit { color: #0f7b6c; }
 .row-btn.withdraw { color: #af5d3e; }
-.row-btn.receive { color: #2f6ca8; }
+.row-btn.go-receipt { color: #2f6ca8; }
+.row-btn.batch { color: #2f6ca8; }
+.row-btn.trace { color: #25705a; }
 .row-btn:hover { text-decoration: underline; }
 .row-btn:disabled { opacity: 0.5; cursor: wait; }
 
@@ -2093,7 +2253,12 @@ function openTrace(item: SupplyRequest) {
   .field-unit { grid-column: span 1; }
   .form-head { flex-direction: column; gap: 8px; }
   .board-head { padding: 16px 14px 10px; }
-  .status-tabs { padding: 0 12px 10px; }
+  .status-tabs {
+    flex-wrap: wrap;
+    padding: 0 12px 10px;
+    overflow-x: visible;
+  }
+  .status-tab { flex-shrink: 0; }
   .request-table { min-width: 0; }
   .request-thead { display: none; }
   .request-row {

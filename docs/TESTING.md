@@ -24,7 +24,7 @@
 
 ---
 
-## 二、后端 pytest（238 项）
+## 二、后端 pytest（288 项）
 
 先安装测试依赖（`requirements-dev.txt` 已包含 requirements.txt）：
 

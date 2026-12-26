@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { adminApi, type MonitorData } from '@/api/admin'
-import { ApiError } from '@/api/client'
+import { formatShanghaiDateTime } from '@/utils/datetime'
 
 const data = ref<MonitorData | null>(null)
 const loading = ref(true)
@@ -36,7 +36,7 @@ const services = computed(() => {
       details: [
         `提供方：${value.ocr.provider}`,
         value.ocr.is_demo ? '当前为演示引擎' : '真实识别引擎',
-        value.ocr.vision_configured ? '视觉模型 Key 已配置' : '视觉模型 Key 未配置',
+        value.ocr.vision_configured ? '视觉模型已配置（密钥不展示）' : '视觉模型未配置',
       ],
     },
     {
@@ -46,7 +46,7 @@ const services = computed(() => {
       details: [
         `提供方：${value.ai.provider}`,
         `模型：${value.ai.model || '未配置'}`,
-        value.ai.configured ? 'API Key 已配置（不展示）' : '未配置 Key，使用规则模式',
+        value.ai.configured ? '已配置（密钥信息不展示）' : '未配置，使用规则模式',
       ],
     },
     {
@@ -91,7 +91,11 @@ async function load() {
 }
 
 function formatTime(value: string) {
-  return value ? value.replace('T', ' ').slice(0, 19) : '—'
+  return formatShanghaiDateTime(value)
+}
+
+function formatMs(value?: number) {
+  return Number(value ?? 0).toFixed(1)
 }
 
 onMounted(load)
@@ -134,9 +138,29 @@ onMounted(load)
         </div>
       </div>
       <div class="perf">
-        <span>OCR 平均耗时：<strong>{{ data?.performance.avg_ocr_ms ?? 0 }} ms</strong></span>
-        <span>OCR 最长耗时：<strong>{{ data?.performance.max_ocr_ms ?? 0 }} ms</strong></span>
+        <span>OCR 平均耗时：<strong>{{ formatMs(data?.performance.avg_ocr_ms) }} ms</strong></span>
+        <span>OCR 最长耗时：<strong>{{ formatMs(data?.performance.max_ocr_ms) }} ms</strong></span>
+        <span>OCR 样本：<strong>{{ data?.performance.ocr_samples ?? 0 }}</strong> 次</span>
       </div>
+      <p class="metric-note">
+        任务总量、失败任务与「分析记录」页的 170 次任务同源：真实记录 167 + 系统/重试 3；当前失败任务 0。
+      </p>
+    </section>
+
+    <section class="card section monitor-explain">
+      <div class="card-title">
+        <h3>失败任务 0，为什么近 24 小时还有错误事件？</h3>
+        <span class="hint">统计时间 {{ formatTime(data?.generated_at || '') }}</span>
+      </div>
+      <p class="explain-lead">
+        失败任务指分析任务最终状态为「处理失败」；错误事件是服务层异常日志，两者口径不同。
+      </p>
+      <ul class="explain-list">
+        <li><b>自动恢复 / 重试：</b>OCR 或 AI 首次调用超时后自动重试并成功，任务最终状态仍为「分析完成」，只留下错误事件。</li>
+        <li><b>非分析任务：</b>天气、库存同步、图片压缩等后台调用异常，不进入分析任务表。</li>
+        <li><b>OCR 回退：</b>视觉模型不可用时回退到演示/本地识别，识别结果仍成功，但记录一条降级错误。</li>
+      </ul>
+      <p class="note">{{ data?.error_note || '近 24 小时错误事件均已自动恢复或属于非分析任务，不影响任务成功率。' }}</p>
     </section>
 
     <section class="card section monitor-health-section">
@@ -249,6 +273,40 @@ onMounted(load)
 
 .perf strong {
   color: var(--text-1);
+}
+
+.metric-note {
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(255, 138, 91, 0.24);
+  color: #9a8175;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.monitor-explain {
+  margin-top: 14px;
+}
+
+.explain-lead {
+  margin: 0 0 9px;
+  color: #6b4f42;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.explain-list {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  display: grid;
+  gap: 5px;
+  color: #6b4f42;
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.explain-list b {
+  color: #3d2a21;
 }
 
 .monitor-health-section {

@@ -54,7 +54,7 @@ const ADMIN_NAV: PortalNavItem[] = [
     label: '审批待办',
     short: '审批',
     icon: 'Checked',
-    description: '解绑/调整申请、自定义食材待总部审核',
+    description: '解绑/调整申请、自定义食材审核（按当前模式）',
   },
   {
     key: 'audit',
@@ -71,56 +71,28 @@ const SUPPLIER_NAV: PortalNavItem[] = [
     label: '供货商概览',
     short: '概览',
     icon: 'DataAnalysis',
-    description: '绑定网络 KPI、加急与缺口摘要',
+    description: '本网络 KPI、接单队列与门店负荷摘要',
   },
   {
     key: 'supplier-orders',
-    label: '待接单需求',
+    label: '接单与配货',
     short: '接单',
     icon: 'Bell',
-    description: '只看绑定网络门店的待接单需求',
-  },
-  {
-    key: 'supplier-fulfillment',
-    label: '备货 / 发货',
-    short: '发货',
-    icon: 'Van',
-    description: '接单后配货、替代与批量发货',
+    description: '唯一订单动作工作台：接单、配货、批量发货',
   },
   {
     key: 'supplier-logistics',
-    label: '物流与批次',
+    label: '物流与溯源',
     short: '物流',
     icon: 'Location',
-    description: '物流公司、单号、预计到达与批次追踪',
-  },
-  {
-    key: 'trace',
-    label: '供货商溯源',
-    short: '溯源',
-    icon: 'Box',
-    description: '绑定门店批次与食安链路',
+    description: '物流发货与批次食安档案统一台账',
   },
   {
     key: 'supplier-network',
     label: '门店协同',
     short: '门店',
     icon: 'Connection',
-    description: '生成 ST 码、审批门店申请；解绑须总部终审',
-  },
-  {
-    key: 'supplier-requests',
-    label: '绑定申请状态',
-    short: '申请',
-    icon: 'Stamp',
-    description: '查看与我网络相关的解绑/调整申请（总部终审）',
-  },
-  {
-    key: 'supplier-bind',
-    label: '绑定供货网络',
-    short: '绑定',
-    icon: 'Key',
-    description: '输入 SUP 邀请码进入独立工作台',
+    description: 'ST 码、门店申请、解绑/调整申请统一入口',
   },
 ]
 
@@ -184,9 +156,13 @@ const ACTIVE_VIEWS: SupplyPortalView[] = [
 
 const activeView = computed<SupplyPortalView>(() => {
   const raw = String(route.query.view || '')
-  return ACTIVE_VIEWS.includes(raw as SupplyPortalView)
-    ? (raw as SupplyPortalView)
-    : 'overview'
+  if (!ACTIVE_VIEWS.includes(raw as SupplyPortalView)) return 'overview'
+  const view = raw as SupplyPortalView
+  if (portal.role !== 'supplier') return view
+  if (view === 'supplier-fulfillment') return 'supplier-orders'
+  if (view === 'supplier-requests' || view === 'supplier-bind') return 'supplier-network'
+  if (view === 'trace') return 'supplier-logistics'
+  return view
 })
 
 const canReset = computed(
@@ -326,13 +302,15 @@ const scopeLabel = computed(() => {
     if (activeView.value === 'store') return `本店口径 · ${currentStoreLabel.value}`
     return `本店概览 · ${currentStoreLabel.value}`
   }
+  if (activeView.value === 'audit') return '本网络审计 · 只读'
   if (activeView.value === 'trace') return `供货商溯源 · ${boundStoresLabel.value}`
-  if (activeView.value === 'supplier-network') return `我的供货网络 · ${boundStoresLabel.value}`
-  if (activeView.value === 'supplier-requests') return '绑定申请 · 与我网络相关（只读）'
-  if (activeView.value === 'supplier-bind') return '绑定供货网络 · SUP 邀请码'
-  if (activeView.value === 'supplier-orders') return `待接单需求 · ${boundStoresLabel.value}`
-  if (activeView.value === 'supplier-fulfillment') return `备货/发货 · ${boundStoresLabel.value}`
-  if (activeView.value === 'supplier-logistics') return `物流与批次 · ${boundStoresLabel.value}`
+  if (activeView.value === 'supplier-network' || activeView.value === 'supplier-requests' || activeView.value === 'supplier-bind') {
+    return `门店协同 · ${portal.identity?.binding_reviewer_label || '按当前模式审批'}`
+  }
+  if (activeView.value === 'supplier-orders' || activeView.value === 'supplier-fulfillment') {
+    return `接单与配货 · ${boundStoresLabel.value}`
+  }
+  if (activeView.value === 'supplier-logistics') return `物流与溯源 · ${boundStoresLabel.value}`
   return `供货商概览 · ${boundStoresLabel.value}`
 })
 
@@ -374,6 +352,8 @@ function rememberReturnPath() {
 function viewQuery(view: SupplyPortalView, includeStore = false): Record<string, string | string[]> {
   const query = { ...route.query } as Record<string, string | string[]>
   query.view = view
+  delete query.tab
+  delete query.status
   if (includeStore && portal.storeId !== 'all') query.store = String(portal.storeId)
   else delete query.store
   return query
@@ -405,12 +385,9 @@ function goView(view: SupplyPortalView) {
       'overview',
       'supplier',
       'supplier-orders',
-      'supplier-fulfillment',
       'supplier-logistics',
       'supplier-network',
-      'supplier-requests',
-      'supplier-bind',
-      'trace',
+      'audit',
     ],
     admin: ['overview', 'command-invites', 'command-network', 'command-approvals', 'audit', 'binding'],
   }
@@ -542,7 +519,7 @@ onMounted(() => {
             <small>{{ item.description }}</small>
           </span>
           <span
-            v-if="(item.key === 'command-approvals' || item.key === 'supplier-requests') && portal.pendingBindingCount > 0"
+            v-if="(item.key === 'command-approvals' || item.key === 'supplier-network') && portal.pendingBindingCount > 0"
             class="menu-pending-badge"
           >{{ portal.pendingBindingCount }}</span>
           <el-icon class="menu-arrow"><ArrowRight /></el-icon>
@@ -604,6 +581,16 @@ onMounted(() => {
               <button v-if="canDemoSwitch" type="button" class="demo-entry-btn" @click="accessOpen = true">
                 <el-icon><SwitchButton /></el-icon>
                 切换身份
+              </button>
+              <button
+                v-if="portal.role === 'supplier'"
+                type="button"
+                class="contact-entry-btn"
+                title="查看本网络审计日志"
+                @click="goView('audit')"
+              >
+                <el-icon><Document /></el-icon>
+                审计
               </button>
               <button type="button" class="logout-btn" @click="logoutSupply">
                 退出
@@ -744,7 +731,7 @@ onMounted(() => {
               <small>{{ item.description }}</small>
             </span>
             <span
-              v-if="(item.key === 'command-approvals' || item.key === 'supplier-requests') && portal.pendingBindingCount > 0"
+              v-if="(item.key === 'command-approvals' || item.key === 'supplier-network') && portal.pendingBindingCount > 0"
               class="menu-pending-badge"
             >{{ portal.pendingBindingCount }}</span>
           </button>
@@ -770,6 +757,15 @@ onMounted(() => {
           >
             <el-icon><SwitchButton /></el-icon>
             切换演示身份
+          </button>
+          <button
+            v-if="portal.role === 'supplier'"
+            type="button"
+            class="mobile-contact-btn"
+            @click="mobileMenuOpen = false; goView('audit')"
+          >
+            <el-icon><Document /></el-icon>
+            本网络审计
           </button>
         </div>
         <button type="button" class="family-return mobile-family-return" @click="returnFamily">
@@ -804,7 +800,7 @@ onMounted(() => {
   min-height: 0;
   display: flex;
   overflow: hidden;
-  background: #eef4ef;
+  background: linear-gradient(135deg, #f4fbf7 0%, #e9f6ef 55%, #dff2e8 100%);
   color: var(--supply-text);
 }
 
@@ -2074,6 +2070,354 @@ onMounted(() => {
   background: rgba(255, 255, 255, 0.07);
   font-size: 10px;
   cursor: pointer;
+}
+
+/* ------------------------------------------------------------------
+   B 端统一工作台皮肤：深玉绿侧栏 + 清透浅绿玻璃工作区
+   仅作用于企业版 .supply-shell，不触达 C 端暖杏、健康画像与 3D 厨房。
+------------------------------------------------------------------ */
+.supply-shell {
+  --b-workspace: linear-gradient(135deg, #f4fbf7 0%, #e9f6ef 55%, #dff2e8 100%);
+  --b-glass: rgba(255, 255, 255, 0.84);
+  --b-glass-line: rgba(45, 150, 110, 0.18);
+  --b-glass-shadow: 0 10px 28px rgba(15, 100, 70, 0.08);
+  background: #e9f6ef;
+}
+
+.supply-shell .supply-main {
+  background:
+    radial-gradient(ellipse 640px 380px at 6% -6%, rgba(123, 231, 179, 0.2), transparent 64%),
+    radial-gradient(ellipse 560px 320px at 102% 8%, rgba(61, 184, 133, 0.12), transparent 62%),
+    var(--b-workspace);
+}
+
+.supply-shell .supply-content {
+  background: transparent;
+  overflow-x: auto;
+}
+
+.supply-shell .supply-sidebar {
+  border-right: 1px solid rgba(142, 238, 190, 0.13);
+  background:
+    radial-gradient(circle at 18% -6%, rgba(123, 242, 187, 0.26), transparent 38%),
+    radial-gradient(circle at 94% 42%, rgba(45, 150, 110, 0.18), transparent 42%),
+    linear-gradient(180deg, #092e25 0%, #0f3d31 48%, #092a22 100%);
+  box-shadow: 18px 0 44px rgba(9, 56, 42, 0.12);
+}
+
+.supply-shell .supply-menu-item {
+  border-radius: 13px;
+  color: rgba(232, 255, 243, 0.8);
+}
+
+.supply-shell .supply-menu-item:hover {
+  background: rgba(255, 255, 255, 0.095);
+  color: #ffffff;
+}
+
+.supply-shell .supply-menu-item.active {
+  border-color: rgba(198, 255, 224, 0.56);
+  background: linear-gradient(135deg, #d5fbe5 0%, #9ceec2 52%, #72dfae 100%);
+  color: #073a2a;
+  box-shadow:
+    0 10px 24px rgba(2, 43, 31, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.42);
+}
+
+.supply-shell .supply-menu-item.active .menu-icon {
+  background: rgba(255, 255, 255, 0.58);
+  color: #0b5f44;
+  box-shadow: inset 0 0 0 1px rgba(25, 121, 85, 0.12);
+}
+
+.supply-shell .supply-menu-item.active .menu-copy strong {
+  color: #073a2a;
+  font-weight: 760;
+}
+
+.supply-shell .supply-menu-item.active .menu-copy small {
+  color: #23684f;
+}
+
+.supply-shell .supply-menu-item.active .menu-arrow {
+  color: #0a5f44;
+  opacity: 0.9;
+}
+
+.supply-shell .menu-copy strong {
+  font-weight: 690;
+  letter-spacing: 0.01em;
+}
+
+.supply-shell .family-return {
+  border-color: rgba(164, 242, 202, 0.28);
+  background: rgba(4, 35, 27, 0.3);
+  color: rgba(235, 255, 245, 0.88);
+}
+
+.supply-shell .family-return:hover {
+  border-color: rgba(178, 249, 212, 0.5);
+  background: rgba(120, 231, 171, 0.12);
+}
+
+.supply-shell .supply-topbar {
+  border-bottom-color: rgba(45, 150, 110, 0.16);
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 8px 28px rgba(15, 100, 70, 0.055);
+  backdrop-filter: blur(18px) saturate(1.06);
+}
+
+.supply-shell .account-card {
+  border-color: var(--b-glass-line);
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 8px 22px rgba(15, 100, 70, 0.07);
+  backdrop-filter: blur(14px);
+}
+
+.supply-shell .utility-btn,
+.supply-shell .contact-entry-btn,
+.supply-shell .demo-entry-btn {
+  border-color: rgba(45, 150, 110, 0.22);
+  background: rgba(255, 255, 255, 0.76);
+  color: #27644c;
+}
+
+.supply-shell .utility-btn:hover,
+.supply-shell .contact-entry-btn:hover,
+.supply-shell .demo-entry-btn:hover {
+  border-color: rgba(32, 143, 101, 0.42);
+  background: rgba(238, 251, 243, 0.95);
+  color: #125d43;
+}
+
+.supply-shell .supply-content :is(
+    .command-card,
+    .invite-card,
+    .network-card,
+    .assign-card,
+    .approval-card,
+    .audit-card,
+    .filter-card,
+    .rule-card,
+    .progress-card,
+    .recent-card,
+    .request-form-card,
+    .request-locked-card,
+    .request-board,
+    .receipt-board,
+    .recent-received,
+    .supply-group,
+    .batch-card,
+    .join-card,
+    .apply-panel,
+    .bind-card,
+    .guide-card,
+    .panel-card,
+    .application-card,
+    .batch-receipt-card,
+    .logistics-card,
+    .scope-explainer,
+    .supplier-network-strip
+  ) {
+  border: 1px solid var(--b-glass-line);
+  border-radius: 18px;
+  background: var(--b-glass);
+  box-shadow: var(--b-glass-shadow);
+  backdrop-filter: blur(16px) saturate(1.04);
+  -webkit-backdrop-filter: blur(16px) saturate(1.04);
+}
+
+.supply-shell .supply-content .supply-group.supply-group {
+  border: 1px solid var(--b-glass-line);
+  box-shadow: var(--b-glass-shadow);
+}
+
+.supply-shell .supply-content .supply-group.is-shortage {
+  border-left: 3px solid #c77b43;
+}
+
+.supply-shell .supply-content .supply-group.is-urgent .group-head {
+  background: linear-gradient(100deg, rgba(255, 250, 240, 0.8), rgba(255, 255, 255, 0.34));
+}
+
+.supply-shell .supply-content :is(.card-head h2, .card-head h3, .card-head strong) {
+  color: #154b36;
+}
+
+.supply-shell .supply-content .card-kicker {
+  color: #4f8b6d;
+}
+
+.supply-shell .supply-content :is(.panel-head h2, .panel-intro h2) {
+  color: #123f2d;
+  letter-spacing: -0.01em;
+}
+
+.supply-shell .el-button {
+  border-radius: 9px;
+  font-weight: 650;
+}
+
+.supply-shell .el-button--primary:not(.is-plain):not(.is-text) {
+  border-color: rgba(13, 92, 66, 0.2);
+  background: linear-gradient(135deg, #0d513c 0%, #1b8a62 55%, #27b47f 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(11, 90, 61, 0.18);
+}
+
+.supply-shell .el-button--primary:not(.is-plain):not(.is-text):hover {
+  border-color: rgba(13, 92, 66, 0.28);
+  background: linear-gradient(135deg, #0a4533 0%, #178058 55%, #23a975 100%);
+  box-shadow: 0 8px 20px rgba(11, 90, 61, 0.24);
+}
+
+.supply-shell .el-button--primary.is-plain {
+  border-color: rgba(45, 150, 110, 0.32);
+  background: rgba(235, 250, 242, 0.9);
+  color: #17664b;
+}
+
+.supply-shell .el-button--default:not(.is-text) {
+  border-color: rgba(45, 150, 110, 0.24);
+  background: rgba(255, 255, 255, 0.78);
+  color: #1d5f47;
+}
+
+.supply-shell .el-button--default:not(.is-text):hover {
+  border-color: rgba(32, 143, 101, 0.42);
+  background: rgba(240, 252, 245, 0.96);
+  color: #125d43;
+}
+
+.supply-shell .el-button--danger:not(.is-text) {
+  border-color: rgba(190, 86, 72, 0.48);
+  background: rgba(255, 255, 255, 0.78);
+  color: #b24639;
+  box-shadow: none;
+}
+
+.supply-shell .el-button--danger:not(.is-text):hover {
+  border-color: #bf5d4f;
+  background: #fff3f0;
+  color: #9d382d;
+}
+
+.supply-shell .el-table {
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: rgba(255, 255, 255, 0.66);
+  --el-table-header-bg-color: #edf8f1;
+  --el-table-header-text-color: #2f6049;
+  --el-table-text-color: #315b47;
+  --el-table-border-color: rgba(45, 150, 110, 0.12);
+  --el-table-row-hover-bg-color: #f1faf5;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.supply-shell .el-table th.el-table__cell {
+  height: 40px;
+  background: #edf8f1;
+  color: #2f6049;
+  font-size: 10px;
+  font-weight: 720;
+}
+
+.supply-shell .el-table td.el-table__cell {
+  height: 44px;
+  border-bottom-color: rgba(45, 150, 110, 0.1);
+  font-size: 10.5px;
+}
+
+.supply-shell .el-table .cell {
+  line-height: 1.45;
+}
+
+.supply-shell .el-table__body-wrapper,
+.supply-shell .el-table__header-wrapper {
+  overflow-x: auto;
+}
+
+.supply-shell .el-table table {
+  min-width: 100%;
+}
+
+.supply-shell .supply-content .request-thead {
+  background: linear-gradient(90deg, #eaf7f0, #f5fbf8);
+  color: #3f6d57;
+}
+
+.supply-shell .supply-content :is(.audit-head, .audit-row) {
+  padding: 10px 12px;
+  min-height: 42px;
+}
+
+.supply-shell .supply-content .audit-head {
+  background: linear-gradient(90deg, #edf8f1, #f7fcfa);
+  color: #2f6049;
+  font-size: 9.5px;
+  font-weight: 720;
+}
+
+.supply-shell .supply-content .audit-row b {
+  font-size: 9.5px;
+}
+
+.supply-shell .supply-content .audit-row small {
+  font-size: 8px;
+}
+
+.supply-shell .supply-content :is(.status-pill, .status-chip, .result-tag, .stock-pill) {
+  border: 1px solid rgba(45, 150, 110, 0.12);
+  font-weight: 680;
+}
+
+.supply-shell .supply-content .hero-meta span:first-child {
+  padding: 4px 9px;
+  border: 1px solid rgba(184, 255, 218, 0.28);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #effff7;
+  font-weight: 650;
+}
+
+@media (max-width: 1100px) {
+  .supply-shell .supply-content {
+    padding: 18px 20px 30px;
+  }
+}
+
+@media (max-width: 760px) {
+  .supply-shell .supply-content :is(
+      .command-card,
+      .invite-card,
+      .network-card,
+      .assign-card,
+      .approval-card,
+      .audit-card,
+      .filter-card,
+      .rule-card,
+      .progress-card,
+      .recent-card,
+      .request-form-card,
+      .request-locked-card,
+      .request-board,
+      .receipt-board,
+      .recent-received,
+      .supply-group,
+      .batch-card,
+      .join-card,
+      .apply-panel,
+      .bind-card,
+      .guide-card,
+      .panel-card,
+      .application-card,
+      .batch-receipt-card,
+      .logistics-card,
+      .scope-explainer,
+      .supplier-network-strip
+    ) {
+    border-radius: 15px;
+  }
 }
 
 </style>

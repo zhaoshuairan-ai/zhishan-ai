@@ -30,14 +30,14 @@ const router = useRouter()
 
 const auth = useAuthStore()
 
-// AI 食安智询官页面本身已有完整输入框，隐藏全局悬浮球避免遮挡
+// AI 食安智询官页面本身已有完整输入框，隐藏全局悬浮球避免遮挡；
+// 健康画像保留右下角暖杏浮球，作为 HUD 的快捷提问入口。
 const showGlobalAiLauncher = computed(
   () =>
     auth.isAuthenticated &&
     route.name !== 'assistant' &&
     route.path !== '/assistant' &&
-    route.name !== 'pantry' &&
-    route.name !== 'health-profile',
+    route.name !== 'pantry',
 )
 
 const isPantryKitchen = computed(() => route.name === 'pantry')
@@ -135,7 +135,10 @@ const mobilePageTitle = computed(() => {
   return shortTitles[String(route.name || '')] || pageTitle.value
 })
 
-const showBack = computed(() => !['home', 'login', 'admin-login'].includes(String(route.name || '')))
+// 报告页在正文工具栏内提供明确的主返回，避免全局“返回”与“返回结果页”重复。
+const showBack = computed(
+  () => !['home', 'login', 'admin-login', 'report'].includes(String(route.name || '')),
+)
 
 // 手机端返回键：非首页且确实存在上一级历史时才显示
 const mobileCanGoBack = computed(() => {
@@ -312,10 +315,27 @@ async function handleDemoReset() {
   demoResetting.value = true
   try {
     const result = await systemApi.resetDemo()
-    // 本地餐食/购物清单也清掉，重新载入后 Dashboard 会按新种子恢复到 1494 kcal。
+    // 本地餐食/购物清单也清掉，重新载入后 Dashboard 会读重置后的今日方案热量。
     try {
       window.localStorage.removeItem('fsai_diet_log_v1')
       window.localStorage.removeItem('fsai_shopping_list')
+      // 画像缓存也必须清掉，否则重置后分析页/AI 厨师仍可能读到旧的约束。
+      window.localStorage.removeItem('fsai_assistant_health_profile_v1')
+      window.localStorage.removeItem('fsai_health_profile_cache')
+      window.localStorage.removeItem('fsai_analyze_cache')
+      // 重置演示数据后回到固定评审城市，并允许下一次进入重新做一次定位确认。
+      window.localStorage.removeItem('fsai_weather_city_v2')
+      window.localStorage.removeItem('fsai_system_weather_v3')
+      window.localStorage.removeItem('fsai_weather_auto_located_v1')
+      // 清理按账号缓存的今日方案，避免重置后仍显示重置前的 1110/1494 旧方案。
+      for (const key of Object.keys(window.localStorage)) {
+        if (
+          key.startsWith('fsai_today_plan_v1') ||
+          key.startsWith('fsai_today_plan_preview_v1')
+        ) {
+          window.localStorage.removeItem(key)
+        }
+      }
     } catch {
       /* localStorage 不可用时忽略 */
     }
@@ -349,7 +369,7 @@ async function handleInstall() {
     :class="{
       'app-shell--kitchen': isPantryKitchen,
       'app-shell--health': isHealthProfile,
-      'app-shell--consumer': !isHealthProfile,
+      'app-shell--consumer': true,
     }"
   >
 
@@ -359,7 +379,7 @@ async function handleInstall() {
 
       <div class="brand-area">
 
-        <BrandMark :tone="isHealthProfile ? 'brand' : 'consumer'" />
+        <BrandMark tone="consumer" />
 
       </div>
 
@@ -468,7 +488,7 @@ async function handleInstall() {
 
     <!-- 移动端顶部栏 -->
 
-    <header v-if="!isDesktop && !isHealthProfile" class="mobile-header">
+    <header v-if="!isDesktop" class="mobile-header">
       <!-- 左侧固定区：九宫格常驻，二级页面再追加返回键 -->
       <div class="mobile-header-left">
         <button
@@ -518,7 +538,7 @@ async function handleInstall() {
 
     <!-- 桌面顶部条 -->
 
-    <header v-if="isDesktop && !isHealthProfile" class="app-header">
+    <header v-if="isDesktop" class="app-header">
 
       <div class="header-left">
 
@@ -664,7 +684,7 @@ async function handleInstall() {
 
         <div class="drawer-brand">
 
-          <BrandMark compact :tone="isHealthProfile ? 'brand' : 'consumer'" />
+          <BrandMark compact tone="consumer" />
 
         </div>
 
@@ -1472,16 +1492,22 @@ async function handleInstall() {
   padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
-  background: #051937 !important;
+  background:
+    radial-gradient(circle at 92% 4%, rgba(255, 170, 120, 0.2), transparent 30%),
+    linear-gradient(135deg, #fff7ef 0%, #ffeadc 52%, #ffe1d2 100%) !important;
 }
 
+/* 暖杏外壳与深靛蓝 HUD 之间的过渡：HUD 只占内容舱，不覆盖侧栏/顶栏。 */
 .app-main.app-main--health {
-  height: 100vh;
-  height: 100dvh;
+  height: calc(100vh - var(--header-h));
+  height: calc(100dvh - var(--header-h));
   min-height: 0 !important;
-  padding: 0 !important;
+  padding: 14px clamp(12px, 1.4vw, 22px) 16px !important;
   overflow: hidden;
-  background: #051937 !important;
+  background:
+    radial-gradient(circle at 92% 2%, rgba(255, 160, 108, 0.2), transparent 34%),
+    radial-gradient(circle at 4% 96%, rgba(249, 115, 92, 0.1), transparent 32%),
+    linear-gradient(135deg, #fff8f1 0%, #ffeadc 58%, #ffe2d3 100%) !important;
 }
 
 .nav-badge {
@@ -1530,8 +1556,12 @@ async function handleInstall() {
   }
 
   .app-main.app-main--health {
-    height: calc(100vh - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
-    height: calc(100dvh - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
+    height: calc(100vh - 56px - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
+    height: calc(100dvh - 56px - var(--tabbar-h, 60px) - env(safe-area-inset-bottom));
+    padding: 8px 8px 10px !important;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 

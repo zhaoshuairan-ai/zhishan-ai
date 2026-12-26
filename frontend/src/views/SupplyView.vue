@@ -9,7 +9,6 @@ import type {
   SupplyCreateRequestPayload,
   SupplyDashboard,
   SupplyInventory,
-  SupplyJoinResult,
   SupplyMetrics,
   SupplyRequest,
   SupplyRequestStatus,
@@ -28,10 +27,8 @@ import SupplyNetworkPanel from './supply/SupplyNetworkPanel.vue'
 import SupplyReceiptPanel from './supply/SupplyReceiptPanel.vue'
 import SupplyStoreOverviewPanel from './supply/SupplyStoreOverviewPanel.vue'
 import SupplyStorePanel from './supply/SupplyStorePanel.vue'
-import SupplySupplierBindPanel from './supply/SupplySupplierBindPanel.vue'
-import SupplySupplierLogisticsPanel from './supply/SupplySupplierLogisticsPanel.vue'
-import SupplySupplierNetworkPanel from './supply/SupplySupplierNetworkPanel.vue'
-import SupplySupplierOrdersPanel from './supply/SupplySupplierOrdersPanel.vue'
+import SupplySupplierCollaborationPanel from './supply/SupplySupplierCollaborationPanel.vue'
+import SupplySupplierLogisticsTracePanel from './supply/SupplySupplierLogisticsTracePanel.vue'
 import SupplySupplierOverviewPanel from './supply/SupplySupplierOverviewPanel.vue'
 import SupplySupplierPanel from './supply/SupplySupplierPanel.vue'
 import SupplyTracePanel from './supply/SupplyTracePanel.vue'
@@ -62,10 +59,43 @@ const VIEWS: SupplyPortalView[] = [
   'binding',
 ]
 
-const activeView = computed<SupplyPortalView>(() => {
+const rawView = computed<SupplyPortalView>(() => {
   const raw = String(route.query.view || '')
   return VIEWS.includes(raw as SupplyPortalView) ? (raw as SupplyPortalView) : 'overview'
 })
+
+const activeView = computed<SupplyPortalView>(() => {
+  const raw = rawView.value
+  if (role.value !== 'supplier') return raw
+  // 旧链接兼容：合并后的供货商路由在内部统一到 4 个一级页面。
+  if (raw === 'supplier-fulfillment') return 'supplier-orders'
+  if (raw === 'supplier-requests' || raw === 'supplier-bind') return 'supplier-network'
+  if (raw === 'trace') return 'supplier-logistics'
+  return raw
+})
+
+const supplierOrderStatus = computed<'all' | SupplyRequestStatus>(() => {
+  const requested = String(route.query.status || '')
+  if (requested === 'all') return 'all'
+  if (['pending', 'accepted', 'allocating', 'shipped', 'received'].includes(requested)) {
+    return requested as SupplyRequestStatus
+  }
+  if (rawView.value === 'supplier-fulfillment') return 'all'
+  return 'pending'
+})
+
+const supplierLogisticsTab = computed<'logistics' | 'batches'>(() => {
+  const tab = String(route.query.supplier_tab || route.query.tab || '')
+  if (tab === 'batches' || rawView.value === 'trace') return 'batches'
+  return 'logistics'
+})
+
+const supplierCollaborationTab = computed<'stores' | 'requests'>(() =>
+  rawView.value === 'supplier-requests' ||
+  String(route.query.supplier_tab || route.query.tab || '') === 'requests'
+    ? 'requests'
+    : 'stores',
+)
 
 const storeFilter = computed<'all' | number>({
   get: () => portal.storeId,
@@ -74,6 +104,8 @@ const storeFilter = computed<'all' | number>({
 
 const traceFocusBatch = computed(() => String(route.query.batch || ''))
 const traceFocusStatus = computed(() => String(route.query.batch_status || ''))
+const receiptFocusBatch = computed(() => String(route.query.receipt_batch || ''))
+const receiptFocusRequest = computed(() => Number(route.query.receipt_request || 0))
 
 const pantryPrefillItems = computed(() =>
   String(route.query.items || '')
@@ -85,7 +117,7 @@ const pantryPrefillItems = computed(() =>
 
 const ROLE_VIEWS: Record<'store' | 'supplier' | 'admin', SupplyPortalView[]> = {
   store: ['overview', 'store', 'receipt', 'trace'],
-  supplier: ['overview', 'supplier', 'supplier-orders', 'supplier-fulfillment', 'supplier-logistics', 'supplier-network', 'supplier-requests', 'supplier-bind', 'trace'],
+  supplier: ['overview', 'supplier', 'supplier-orders', 'supplier-logistics', 'supplier-network', 'audit'],
   admin: ['overview', 'command-invites', 'command-network', 'command-approvals', 'audit', 'binding'],
 }
 
@@ -378,9 +410,50 @@ function openView(view: SupplyPortalView) {
   const nextQuery = { ...route.query } as Record<string, string | string[]>
   nextQuery.view = view
   delete nextQuery.store
+  delete nextQuery.status
+  delete nextQuery.tab
+  delete nextQuery.supplier_tab
   delete nextQuery.batch
   delete nextQuery.batch_status
+  delete nextQuery.receipt_batch
+  delete nextQuery.receipt_request
   // 回顶交给 route.query.view watcher，避免在组件内再做 scrollIntoView 造成二次跳动。
+  void router.replace({ name: 'supply', query: nextQuery })
+}
+
+function openSupplierOrders(status: 'all' | SupplyRequestStatus = 'all'): void {
+  if (!canAccess('supplier-orders')) {
+    notifyPermissionOnce()
+    return
+  }
+  portal.setView('supplier-orders')
+  const nextQuery = { ...route.query } as Record<string, string | string[]>
+  nextQuery.view = 'supplier-orders'
+  nextQuery.status = status
+  delete nextQuery.tab
+  delete nextQuery.supplier_tab
+  delete nextQuery.batch
+  delete nextQuery.batch_status
+  delete nextQuery.receipt_batch
+  delete nextQuery.receipt_request
+  void router.replace({ name: 'supply', query: nextQuery })
+}
+
+function openReceiptTarget(payload: { batchNo?: string; requestId?: number } = {}) {
+  if (!canAccess('receipt')) {
+    notifyPermissionOnce()
+    return
+  }
+  portal.setView('receipt')
+  const nextQuery = { ...route.query } as Record<string, string | string[]>
+  nextQuery.view = 'receipt'
+  delete nextQuery.store
+  delete nextQuery.batch
+  delete nextQuery.batch_status
+  if (payload.batchNo) nextQuery.receipt_batch = payload.batchNo
+  else delete nextQuery.receipt_batch
+  if (payload.requestId) nextQuery.receipt_request = String(payload.requestId)
+  else delete nextQuery.receipt_request
   void router.replace({ name: 'supply', query: nextQuery })
 }
 
@@ -393,6 +466,8 @@ function openTraceTarget(payload: { batchNo?: string; batchStatus?: string }) {
   const nextQuery = { ...route.query } as Record<string, string | string[]>
   nextQuery.view = 'trace'
   delete nextQuery.store
+  delete nextQuery.receipt_batch
+  delete nextQuery.receipt_request
   if (payload.batchNo) nextQuery.batch = payload.batchNo
   else delete nextQuery.batch
   if (payload.batchStatus) nextQuery.batch_status = payload.batchStatus
@@ -406,12 +481,32 @@ function handleReceiptNavigate(payload: {
   batchStatus?: string
 }) {
   if (payload.view === 'trace') openTraceTarget(payload)
-  else openView('receipt')
+  else openReceiptTarget(payload)
 }
 
-function handleTraceNavigate(payload: { view: 'trace' | 'receipt' }) {
-  if (payload.view === 'receipt') openView('receipt')
+function handleTraceNavigate(payload: { view: 'trace' | 'receipt'; batchNo?: string }) {
+  if (payload.view === 'receipt') openReceiptTarget({ batchNo: payload.batchNo })
   else openView('trace')
+}
+
+function handleStoreNavigate(payload: {
+  view: 'receipt' | 'trace'
+  requestId?: number
+  batchNo?: string
+}) {
+  if (payload.view === 'receipt') {
+    openReceiptTarget({ requestId: payload.requestId, batchNo: payload.batchNo })
+    return
+  }
+  openTraceTarget({ batchNo: payload.batchNo })
+}
+
+function handleOverviewReceipt(payload: { requestId?: number; batchNo?: string }) {
+  openReceiptTarget(payload)
+}
+
+function handleOverviewTrace(payload: { batchNo?: string }) {
+  openTraceTarget({ batchNo: payload.batchNo })
 }
 
 function openStoreView(view: SupplyPortalView, status?: SupplyRequestStatus): void {
@@ -419,12 +514,6 @@ function openStoreView(view: SupplyPortalView, status?: SupplyRequestStatus): vo
   statusFilter.value = status || 'all'
   storeInitialStatus.value = status || 'all'
   openView(view)
-}
-
-function onSupplierBound(result: SupplyJoinResult): void {
-  const supplierId = result.supplier_id || result.collaboration?.supplier?.id || null
-  if (supplierId) portal.supplierId = supplierId
-  void load()
 }
 
 let loadSequence = 0
@@ -1019,6 +1108,8 @@ onUnmounted(() => {
       :loading="loading || refreshing"
       :store-id="portal.storeId === 'all' ? null : portal.storeId"
       @navigate="openStoreView"
+      @open-receipt="handleOverviewReceipt"
+      @open-trace="handleOverviewTrace"
       @refresh="load({ silent: true })"
     />
 
@@ -1057,6 +1148,7 @@ onUnmounted(() => {
         :store-id="portal.storeId === 'all' ? null : portal.storeId"
         :prefill-items="pantryPrefillItems"
         :initial-status="storeInitialStatus"
+        @navigate="handleStoreNavigate"
         @refresh="load({ silent: true })"
       />
     </template>
@@ -1066,6 +1158,8 @@ onUnmounted(() => {
       :dashboard="dashboard"
       :loading="loading || refreshing"
       :store-id="portal.storeId === 'all' ? null : portal.storeId"
+      :focus-request-id="receiptFocusRequest"
+      :focus-batch-no="receiptFocusBatch"
       @refresh="load({ silent: true })"
       @navigate="handleReceiptNavigate"
     />
@@ -1075,45 +1169,37 @@ onUnmounted(() => {
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @navigate="openView"
-      @refresh="load({ silent: true })"
-    />
-
-    <SupplySupplierOrdersPanel
-      v-else-if="activeView === 'supplier-orders' && role === 'supplier'"
-      :dashboard="dashboard"
-      :loading="loading || refreshing"
+      @open-orders="openSupplierOrders"
       @refresh="load({ silent: true })"
     />
 
     <SupplySupplierPanel
-      v-else-if="activeView === 'supplier-fulfillment' && role === 'supplier'"
-      id="supply-supplier-fulfillment"
+      v-else-if="activeView === 'supplier-orders' && role === 'supplier'"
+      id="supply-supplier-orders"
       :dashboard="dashboard"
       :loading="loading || refreshing"
+      :initial-status="supplierOrderStatus"
       @refresh="load({ silent: true })"
     />
 
-    <SupplySupplierLogisticsPanel
+    <SupplySupplierLogisticsTracePanel
       v-else-if="activeView === 'supplier-logistics' && role === 'supplier'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
+      :initial-tab="supplierLogisticsTab"
+      :focus-batch="traceFocusBatch"
+      :focus-status="traceFocusStatus"
       @refresh="load({ silent: true })"
+      @navigate="handleTraceNavigate"
     />
 
-    <SupplySupplierNetworkPanel
+    <SupplySupplierCollaborationPanel
       v-else-if="activeView === 'supplier-network' && role === 'supplier'"
-      id="supply-supplier-network"
       :dashboard="dashboard"
       :loading="loading || refreshing"
+      :initial-tab="supplierCollaborationTab"
       @refresh="load({ silent: true })"
-    />
-
-    <SupplySupplierBindPanel
-      v-else-if="activeView === 'supplier-bind' && role === 'supplier'"
-      :dashboard="dashboard"
-      :loading="loading || refreshing"
-      @refresh="load({ silent: true })"
-      @bound="onSupplierBound"
+      @navigate="openView"
     />
 
     <SupplyInviteManagerPanel
@@ -1140,24 +1226,16 @@ onUnmounted(() => {
       @navigate="openView"
     />
 
-    <SupplyApprovalPanel
-      v-else-if="activeView === 'supplier-requests' && role === 'supplier'"
-      mode="supplier"
-      :dashboard="dashboard"
-      :loading="loading || refreshing"
-      @refresh="load({ silent: true })"
-      @navigate="openView"
-    />
-
     <SupplyAuditPanel
-      v-else-if="activeView === 'audit' && role === 'admin'"
+      v-else-if="activeView === 'audit' && (role === 'admin' || role === 'supplier')"
+      :mode="role === 'supplier' ? 'supplier' : 'admin'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       @refresh="load({ silent: true })"
     />
 
     <SupplyTracePanel
-      v-else-if="activeView === 'trace' && (role === 'store' || role === 'supplier')"
+      v-else-if="activeView === 'trace' && role === 'store'"
       :dashboard="dashboard"
       :loading="loading || refreshing"
       :focus-batch="traceFocusBatch"
@@ -1357,6 +1435,7 @@ onUnmounted(() => {
           </span>
           <span v-if="selected.urgency === 'urgent'" class="urgent-flag">加急单</span>
           <span v-if="selected.substitute_name" class="substitute-flag">替代配货</span>
+          <span v-if="selected.reassign_required" class="reassign-flag">待重新分配</span>
         </div>
 
         <div class="detail-store">
@@ -2426,13 +2505,20 @@ onUnmounted(() => {
 }
 
 .urgent-flag,
-.substitute-flag {
+.substitute-flag,
+.reassign-flag {
   flex: 0 0 auto;
   padding: 1px 5px;
   border-radius: 4px;
   font-size: 8px;
   line-height: 1.45;
   font-weight: 600;
+}
+
+.reassign-flag {
+  color: #6b4fa0;
+  background: #eee7fb;
+  border: 1px solid #d9c9f2;
 }
 
 .urgent-flag {

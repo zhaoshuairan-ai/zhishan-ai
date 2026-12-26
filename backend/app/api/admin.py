@@ -218,6 +218,7 @@ def admin_users():
         q=request.args.get("q", ""),
         status=request.args.get("status", ""),
         role=request.args.get("role", ""),
+        account_type=request.args.get("account_type", ""),
         page=page,
         per_page=per_page,
     )
@@ -786,6 +787,12 @@ def admin_publish_prompt(prompt_id: int):
         raise ValidationError("Prompt 模板不存在")
     item.status = "active"
     item.updated_at = utcnow()
+    admin_service.log_audit(
+        "prompt.publish",
+        target_type="prompt",
+        target_id=item.id,
+        detail={"name": item.name, "version": item.version, "status": item.status},
+    )
     db.session.commit()
     return ok({"prompt": item.to_public()}, "Prompt 已发布")
 
@@ -818,6 +825,12 @@ def admin_update_prompt(prompt_id: int):
     item.system_prompt = system_prompt[:20000]
     item.version = _bump_prompt_version(item.version)
     item.updated_at = utcnow()
+    admin_service.log_audit(
+        "prompt.update",
+        target_type="prompt",
+        target_id=item.id,
+        detail={"name": item.name, "version": item.version, "status": item.status},
+    )
     db.session.commit()
     return ok({"prompt": item.to_public()}, "Prompt 已保存，版本号已更新")
 
@@ -829,8 +842,19 @@ def admin_draft_prompt(prompt_id: int):
     item = PromptTemplate.query.filter_by(id=prompt_id).first()
     if item is None:
         raise ValidationError("Prompt 模板不存在")
+    if (
+        item.status == "active"
+        and PromptTemplate.query.filter_by(status="active").count() <= 1
+    ):
+        raise ValidationError("当前仅剩 1 个生效版本，请先发布新版本再转为草稿")
     item.status = "draft"
     item.updated_at = utcnow()
+    admin_service.log_audit(
+        "prompt.draft",
+        target_type="prompt",
+        target_id=item.id,
+        detail={"name": item.name, "version": item.version, "status": item.status},
+    )
     db.session.commit()
     return ok({"prompt": item.to_public()}, "Prompt 已转为草稿")
 

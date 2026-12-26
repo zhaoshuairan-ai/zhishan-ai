@@ -825,6 +825,7 @@ def test_supplier_batch_confirm_normal_uses_substitute_and_batch_ship(client, au
         if item["status"] in ("pending", "accepted") and item["urgency"] == "normal"
     ]
     assert len(normal_pending) == 2
+    assert {item["ingredient_name"] for item in normal_pending} == {"东北大米", "鲜鸡蛋"}
     assert "油菜" in dashboard["meta"]["substitutes"]["菠菜"]
 
     confirmed = client.post(
@@ -838,7 +839,9 @@ def test_supplier_batch_confirm_normal_uses_substitute_and_batch_ship(client, au
     assert result["failed"] == []
     assert all(item["status"] == "allocating" for item in result["allocated"])
 
-    fish = next(item for item in result["allocated"] if item["ingredient_name"] == "巴沙鱼柳")
+    # 巴沙鱼柳在演示基线中已进入配货中，并带龙利鱼柳替代；它不属于本轮待接单批处理。
+    fish = next(item for item in dashboard["requests"] if item["ingredient_name"] == "巴沙鱼柳")
+    assert fish["status"] == "allocating"
     assert fish["substitute_name"] == "龙利鱼柳"
     assert fish["supplier_quantity"] == fish["quantity"]
     assert fish["expected_ship_at"]
@@ -1187,6 +1190,19 @@ def test_invite_refresh_revoke_and_store_unbind(client, auth, supply_data, app):
     )
     assert revoked.status_code == 200
     assert revoked.get_json()["data"]["invite"]["status"] == "revoked"
+    # 已作废码只能留档：不可重置、不可重复作废。
+    assert (
+        client.post(
+            f"/api/supply/invites/{store_invite['id']}/refresh?role=admin", headers=auth
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/api/supply/invites/{store_invite['id']}/revoke?role=admin", headers=auth
+        ).status_code
+        == 409
+    )
 
     store = next(item for item in full["stores"] if item["name"] == "社区店")
     removed = client.delete(
@@ -1265,7 +1281,8 @@ def test_invite_refresh_revoke_and_store_unbind(client, auth, supply_data, app):
 def test_store_and_supplier_cannot_access_admin_modules(client, auth, supply_data):
     full = client.get("/api/supply/dashboard?role=admin", headers=auth).get_json()["data"]
     store = full["stores"][0]
-    invite_id = full["invites"][0]["id"]
+    # 已作废码按规则不可重置；这里取有效码验证越权/Owner 重置边界。
+    invite_id = next(item for item in full["invites"] if item["is_valid"])["id"]
     store_scope = f"role=store&store_id={store['id']}"
     supplier_scope = "role=supplier"
 
@@ -1296,7 +1313,8 @@ def test_store_and_supplier_cannot_access_admin_modules(client, auth, supply_dat
         == 200
     )
     assert client.get(f"/api/supply/audit-logs?{store_scope}", headers=auth).status_code == 403
-    assert client.get(f"/api/supply/audit-logs?{supplier_scope}", headers=auth).status_code == 403
+    # 供货商 Owner 可查看本网络审计，但不能借此读取指挥台全局审计。
+    assert client.get(f"/api/supply/audit-logs?{supplier_scope}", headers=auth).status_code == 200
     assert (
         client.delete(
             f"/api/supply/collaboration/stores/{store['id']}?{store_scope}", headers=auth

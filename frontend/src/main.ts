@@ -11,6 +11,7 @@ import 'element-plus/theme-chalk/dark/css-vars.css'
 import App from './App.vue'
 import router from './router'
 import './styles/main.css'
+import './styles/admin-theme.css'
 
 // 启动前先应用外观偏好，避免深色模式闪白
 applyUiPreferences(loadUiPreferences())

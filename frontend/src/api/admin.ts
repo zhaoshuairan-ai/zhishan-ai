@@ -25,20 +25,29 @@ export interface AdminOverview {
     users_new_7d: number
     records: number
     analyzed: number
+    pending_review: number
     failed: number
     success_rate: number
     real_records: number
+    system_records: number
     knowledge: number
+    knowledge_all: number
     knowledge_published: number
+    knowledge_pending: number
+    knowledge_offline: number
     knowledge_draft: number
     assistant_entries: number
     rules: number
     rules_enabled: number
+    feedback_total: number
     feedback_open: number
+    feedback_resolved: number
+    recent_audit_total: number
   }
   trend: Array<{ date: string; count: number }>
   status_distribution: Array<{ status: string; count: number }>
   recent_audit: AuditLogItem[]
+  recent_audit_total: number
   generated_at: string
 }
 
@@ -60,6 +69,13 @@ export interface AuditLogItem {
 
 export interface AdminUserItem extends User {
   role: 'admin' | 'user'
+  role_label: string
+  account_type: 'admin' | 'store' | 'supplier' | 'family' | 'personal'
+  account_type_label: string
+  company_name: string
+  company_label: string
+  binding_network: string
+  enterprise_role: '' | 'store_manager' | 'supplier'
   is_active: boolean
   last_login_at: string | null
   record_count: number
@@ -71,7 +87,13 @@ export interface AdminUserList {
   page: number
   per_page: number
   pages: number
-  stats: { total: number; active: number; disabled: number; admin: number }
+  stats: {
+    total: number
+    active: number
+    disabled: number
+    admin: number
+    account_types?: Record<'admin' | 'store' | 'supplier' | 'family' | 'personal', number>
+  }
 }
 
 export interface AdminRecordItem extends RecordSummary {
@@ -86,6 +108,17 @@ export interface AdminRecordList {
   per_page: number
   pages: number
   status_options: Array<{ value: string; label: string }>
+  status_counts: {
+    all: number
+    analyzed: number
+    pending_review: number
+    failed: number
+  }
+  summary: {
+    tasks: number
+    real_records: number
+    system_records: number
+  }
 }
 
 export interface AdminRecordDetail extends RecordDetail {
@@ -107,6 +140,9 @@ export interface FeedbackItem {
   created_at: string
   updated_at: string
   username?: string
+  display_name?: string
+  record_food_name?: string
+  record_status_label?: string
 }
 
 export interface PromptTemplateItem {
@@ -171,7 +207,17 @@ export interface AdminKnowledgeList {
   per_page: number
   pages: number
   categories: Array<{ value: string; label: string }>
-  stats: { total: number; published: number; draft: number; offline: number; pending?: number; verified?: number; ai?: number; local?: number }
+  stats: {
+    total: number
+    published: number
+    draft: number
+    offline: number
+    pending?: number
+    verified?: number
+    ai?: number
+    local?: number
+    category_counts?: Array<{ value: string; label: string; count: number }>
+  }
 }
 
 export interface RuleItem {
@@ -233,10 +279,11 @@ export interface MonitorData {
     ai_total: number
     errors_24h: number
   }
-  performance: { avg_ocr_ms: number; max_ocr_ms: number }
+  performance: { avg_ocr_ms: number; max_ocr_ms: number; ocr_samples?: number }
   recent_errors: Array<{ id: number; kind: string; level: string; message: string; detail: Record<string, unknown>; created_at: string }>
   generated_at: string
   note: string
+  error_note?: string
 }
 
 export interface AdminMeta {
@@ -422,7 +469,7 @@ export const adminApi = {
     return request<{ deleted: boolean }>({ url: `/admin/records/${id}`, method: 'DELETE', data: { confirm: true } })
   },
   feedback(params: Record<string, unknown>) {
-    return request<{ items: FeedbackItem[]; total: number; stats: { open: number; resolved: number } }>({
+    return request<{ items: FeedbackItem[]; total: number; stats: { open: number; resolved: number; total?: number } }>({
       url: '/admin/feedback',
       method: 'GET',
       params,

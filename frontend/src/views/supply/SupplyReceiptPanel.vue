@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { supplyApi } from '@/api'
 import type {
@@ -9,10 +9,12 @@ import type {
 } from '@/api/types'
 import {
   copyText,
+  countSupplyStatuses,
   downloadCsv,
   formatSupplyTime,
   pad2,
   shippedEtaLabel,
+  supplyQuantityLabel,
 } from '@/utils/supply'
 import {
   batchExpiryLabel,
@@ -27,6 +29,9 @@ const props = defineProps<{
   dashboard: SupplyDashboard | null
   loading: boolean
   storeId: number | null
+  /** 从本店要货的“去签收”跳入时，定位到对应批次。 */
+  focusRequestId?: number
+  focusBatchNo?: string
 }>()
 
 const emit = defineEmits<{
@@ -37,6 +42,7 @@ const emit = defineEmits<{
 type ReceiptTab = 'pending' | 'received' | 'all'
 
 const activeTab = ref<ReceiptTab>('pending')
+const focusedBatchKey = ref('')
 const selectedBatchKeys = ref<string[]>([])
 const receiving = ref(false)
 const lastSignedBatchNo = ref('')
@@ -66,7 +72,16 @@ const scope = computed(() =>
   props.storeId ? { role: 'store' as const, store_id: props.storeId } : undefined,
 )
 
-const allBatches = computed(() => buildStoreBatches(props.dashboard?.requests || []))
+const requestRows = computed(() => props.dashboard?.requests || [])
+const requestCounts = computed(() => countSupplyStatuses(requestRows.value))
+const totalRequestCount = computed(() => requestRows.value.length)
+const allBatches = computed(() => buildStoreBatches(requestRows.value))
+/** “全部签收记录”只含已发货/已签收批次，配货中尚未发货的批次不属于签收记录。 */
+const signatureBatches = computed(() =>
+  allBatches.value.filter(
+    (batch) => batch.pending_requests.length > 0 || batch.received_requests.length > 0,
+  ),
+)
 const pendingBatches = computed(() =>
   allBatches.value.filter((batch) => batch.pending_requests.length > 0),
 )
@@ -81,31 +96,31 @@ const allocatingBatches = computed(() =>
 const pendingOrderCount = computed(() =>
   pendingBatches.value.reduce((sum, batch) => sum + batch.pending_requests.length, 0),
 )
-const todayReceivedBatchCount = computed(
+const todayReceivedBatches = computed(() =>
+  allBatches.value.filter((batch) =>
+    batch.received_requests.some((item) => isTodaySupplyTime(item.received_at)),
+  ),
+)
+const todayReceivedBatchCount = computed(() => todayReceivedBatches.value.length)
+const todayReceivedOrderCount = computed(
   () =>
-    allBatches.value.filter((batch) =>
-      batch.received_requests.some((item) => isTodaySupplyTime(item.received_at)),
+    requestRows.value.filter(
+      (item) => item.status === 'received' && isTodaySupplyTime(item.received_at),
     ).length,
-)
-const nearExpiryCount = computed(
-  () => allBatches.value.filter((batch) => batch.near_expiry).length,
-)
-const expiredCount = computed(
-  () => allBatches.value.filter((batch) => batch.expired).length,
 )
 const receivedOrderCount = computed(() =>
   allBatches.value.reduce((sum, batch) => sum + batch.received_requests.length, 0),
 )
+/** 签收页只用批次/需求同一份数据计算履约，不读另一套 metrics 口径。 */
 const fulfillmentRate = computed(() => {
-  const metrics = props.dashboard?.metrics
-  if (!metrics || !metrics.requests) return 0
-  return Math.round(Number(metrics.fulfillment_rate || 0) * 10) / 10
+  if (!totalRequestCount.value) return 0
+  return Math.round((receivedOrderCount.value / totalRequestCount.value) * 1000) / 10
 })
 
 const visibleBatches = computed(() => {
   if (activeTab.value === 'pending') return pendingBatches.value
   if (activeTab.value === 'received') return receivedBatches.value
-  return allBatches.value
+  return signatureBatches.value
 })
 
 const tabs = computed<Array<{ key: ReceiptTab; label: string; count: number; hint: string }>>(() => [
@@ -124,8 +139,8 @@ const tabs = computed<Array<{ key: ReceiptTab; label: string; count: number; hin
   {
     key: 'all',
     label: '全部签收记录',
-    count: allBatches.value.length,
-    hint: '本店已生成批次号的全部记录',
+    count: signatureBatches.value.length,
+    hint: '已发货与已签收的批次记录，不含配货中',
   },
 ])
 
@@ -177,9 +192,9 @@ const emptyCopy = computed(() => {
     }
     return {
       title: '当前没有待签收批次',
-      body: allBatches.value.length
-        ? '本店批次都已签收，或供货商尚未发货。发货后会自动出现在这里。'
-        : '本店还没有生成批次。先到『本店要货』提交需求，供货商配货后批次会同步到这里。',
+      body: signatureBatches.value.length
+        ? '本店待签收批次已处理完，或供货商尚未发货。发货后会自动出现在这里。'
+        : '本店还没有已发货批次。先到『本店要货』提交需求，供货商配货发货后批次会同步到这里。',
       primary: '查看全部批次（去本店溯源）',
       secondary: '刷新同步',
     }
@@ -202,7 +217,7 @@ const emptyCopy = computed(() => {
 
 const preparingNote = computed(() => {
   if (activeTab.value !== 'pending' || !allocatingBatches.value.length) return ''
-  return `另有 ${allocatingBatches.value.length} 个批次配货中（尚未发货），发货后会出现在待签收。`
+  return `另有 ${allocatingBatches.value.length} 个批次配货中、尚未发货，发货后会出现在待签收。`
 })
 
 watch(activeTab, () => {
@@ -216,6 +231,44 @@ watch(
     selectedBatchKeys.value = selectedBatchKeys.value.filter((key) => keys.has(key))
   },
   { deep: false },
+)
+
+function focusIncomingBatch() {
+  const requestId = Number(props.focusRequestId || 0)
+  const batchNo = String(props.focusBatchNo || '')
+  if (!requestId && !batchNo) {
+    focusedBatchKey.value = ''
+    return
+  }
+  const target = allBatches.value.find(
+    (batch) =>
+      (batchNo && batch.batch_no === batchNo) ||
+      (requestId && batch.requests.some((item) => item.id === requestId)),
+  )
+  if (!target) {
+    focusedBatchKey.value = ''
+    return
+  }
+  focusedBatchKey.value = target.key
+  activeTab.value = target.pending_requests.length
+    ? 'pending'
+    : target.received_requests.length
+      ? 'received'
+      : 'all'
+  nextTick(() => {
+    window.setTimeout(() => {
+      const card = Array.from(document.querySelectorAll('.batch-receipt-card')).find(
+        (node) => (node as HTMLElement).dataset.batchKey === target.key,
+      ) as HTMLElement | undefined
+      card?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 120)
+  })
+}
+
+watch(
+  () => [props.focusRequestId, props.focusBatchNo, allBatches.value],
+  focusIncomingBatch,
+  { immediate: true },
 )
 
 function formatTime(value: string | null | undefined): string {
@@ -369,9 +422,22 @@ function temperatureLabel(batch: StoreBatch): string {
   return `${batch.receipt_temperature}℃ · ${batch.receipt_temperature_status_label}`
 }
 
+function batchQuantityLabel(batch: StoreBatch): string {
+  const units = new Set(batch.requests.map((item) => item.unit))
+  if (units.size <= 1 && batch.purchase_unit) {
+    return supplyQuantityLabel(
+      batch.purchase_quantity,
+      batch.purchase_unit,
+      batch.quantity,
+      'kg',
+    )
+  }
+  return `${batch.quantity}kg（标准量）`
+}
+
 function differenceLabel(batch: StoreBatch): string {
   if (!batch.receipt_diff_quantity) return '无差异'
-  return `差异 ${batch.receipt_diff_quantity}${batch.unit}`
+  return `差异 ${batch.receipt_diff_quantity}${batch.receipt_diff_unit || batch.unit}`
 }
 
 function emptyPrimary() {
@@ -480,19 +546,19 @@ function exportReceipts() {
           <small>{{ pendingOrderCount }} 单已发货，等待本店验收</small>
         </article>
         <article class="receipt-kpi">
-          <span>今日签收批次</span>
-          <strong>{{ todayReceivedBatchCount }}</strong>
-          <small>按到店验收日期统计，单位「批次」</small>
+          <span>配货中待发</span>
+          <strong>{{ allocatingBatches.length }}<em>批</em></strong>
+          <small>已锁批次、尚未发货，不进入待签收</small>
         </article>
         <article class="receipt-kpi">
-          <span>累计签收批次</span>
-          <strong>{{ receivedBatches.length }}</strong>
-          <small>{{ receivedOrderCount }} 单已签收 · 订单履约 {{ fulfillmentRate }}%</small>
+          <span>今日签收</span>
+          <strong>{{ todayReceivedOrderCount }}<em>单</em></strong>
+          <small>{{ todayReceivedBatchCount }} 批 · 按到店验收日期统计</small>
         </article>
-        <article class="receipt-kpi alert">
-          <span>临期 / 异常提醒</span>
-          <strong>{{ nearExpiryCount + expiredCount }}</strong>
-          <small>临期 {{ nearExpiryCount }} 批 · 过期 {{ expiredCount }} 批</small>
+        <article class="receipt-kpi">
+          <span>累计签收</span>
+          <strong>{{ receivedOrderCount }}<em>单</em></strong>
+          <small>{{ receivedBatches.length }} 批已签收 / 累计需求 {{ totalRequestCount }} 单 · 履约 {{ fulfillmentRate }}%</small>
         </article>
       </section>
 
@@ -569,11 +635,13 @@ function exportReceipts() {
             v-for="batch in visibleBatches"
             :key="batch.key"
             class="batch-receipt-card"
+            :data-batch-key="batch.key"
             :class="{
               'is-near': batch.near_expiry,
               'is-expired': batch.expired,
               'is-received': batch.stage === 'received',
               'is-pending': batch.pending_requests.length > 0,
+              'is-focused': focusedBatchKey === batch.key,
             }"
           >
             <header class="batch-receipt-head">
@@ -620,7 +688,7 @@ function exportReceipts() {
               <div class="batch-receipt-main">
                 <div class="ingredient-line">
                   <strong>{{ batchNamesLabel(batch) }}</strong>
-                  <b>{{ batch.quantity }}{{ batch.unit }}</b>
+                  <b>{{ batchQuantityLabel(batch) }}</b>
                   <span v-if="batch.request_nos.length > 1">共 {{ batch.request_nos.length }} 单</span>
                   <span v-if="batch.pending_requests.length > 1" class="pending-order-pill">
                     待签 {{ batch.pending_requests.length }} 单
@@ -751,7 +819,7 @@ function exportReceipts() {
               <strong>{{ batch.batch_no }}</strong>
               <small>{{ batchNamesLabel(batch) }} · {{ formatTime(batch.received_at) }}</small>
             </span>
-            <span class="recent-qty">{{ batch.quantity }}{{ batch.unit }}</span>
+            <span class="recent-qty">{{ batchQuantityLabel(batch) }}</span>
             <span class="recent-result">
               {{ temperatureLabel(batch) }}
               <small>{{ differenceLabel(batch) }}</small>
@@ -794,7 +862,7 @@ function exportReceipts() {
         </template>
         <template v-else-if="acceptanceBatch">
           <strong>{{ acceptanceBatch.batch_no }} · {{ batchNamesLabel(acceptanceBatch) }}</strong>
-          <span>{{ acceptanceBatch.quantity }}{{ acceptanceBatch.unit }} · {{ acceptanceBatch.supplier_name }}</span>
+          <span>{{ batchQuantityLabel(acceptanceBatch) }} · {{ acceptanceBatch.supplier_name }}</span>
         </template>
       </div>
 
@@ -1018,6 +1086,13 @@ function exportReceipts() {
   color: #fff;
 }
 
+.receipt-kpi strong em {
+  margin-left: 3px;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+}
+
 .receipt-kpi small {
   color: #94a89c;
   font-size: 9px;
@@ -1233,6 +1308,11 @@ function exportReceipts() {
 
 .batch-receipt-card.is-expired {
   background: linear-gradient(180deg, #fff8f6, #fff 42%);
+}
+
+.batch-receipt-card.is-focused {
+  box-shadow: inset 3px 0 0 #2d8a67;
+  background: linear-gradient(180deg, #f1fbf6, #fff 55%);
 }
 
 .batch-receipt-head {

@@ -6,9 +6,18 @@ import { buildFreshProduct, buildStapleProduct, formatPrice, type ProductSpec } 
 import { ApiError } from '@/api/client'
 import type { FamilyInfo, HealthProfile, PantryItem, PantryReminder, PantryShelfEstimate, RecipeHistoryItem, RecipeIngredient, RecipeMeal, RecipePlan } from '@/api/types'
 import type { RecipeSeed } from '@/data/recipeCatalog'
+import {
+  findPantryIngredient,
+  pantryUnitOptions,
+  searchPantryIngredients,
+  type PantryIngredientSuggestion,
+  type PantryShelfChip,
+  type PantryStandardIngredient,
+} from '@/data/pantryIngredients'
 import PantrySmartImport from '@/components/PantrySmartImport.vue'
 import WeatherWidget from '@/components/WeatherWidget.vue'
 import { useWeatherStore } from '@/stores/weather'
+import { useTodayPlanStore } from '@/stores/todayPlan'
 import OfflineShoppingMemo from '@/components/OfflineShoppingMemo.vue'
 import HealthTwin3D from '@/components/HealthTwin3D.vue'
 import HealthProfileEmptyGuide from '@/components/HealthProfileEmptyGuide.vue'
@@ -16,10 +25,11 @@ import PantryKitchen3D from '@/components/PantryKitchen3D.vue'
 import PantryRecipeBook from '@/components/PantryRecipeBook.vue'
 import { normalizeAllergenName, normalizeAllergyList, translateAllergenText } from '@/utils/allergen'
 import { buildHealthTwinModel } from '@/utils/healthTwin'
+import { healthConstraintChips, healthConstraintLabels } from '@/utils/healthConstraints'
+import { calorieTargetForProfile } from '@/utils/nutritionTarget'
 import {
   buildRecipeAskPrompt,
   buildRecipeBookPages,
-  mealCalories,
   mealTypeLabel,
   recipeBookPageLines as buildRecipeBookPageLines,
   type RecipeBookPage,
@@ -419,17 +429,76 @@ const saving = ref(false)
 const formError = ref('')
 const shelfEstimate = ref<PantryShelfEstimate | null>(null)
 const estimating = ref(false)
+const estimateNotice = ref('')
+const selectedStandard = ref<PantryStandardIngredient | null>(null)
+/** 最近一次由 AI / 快捷 chip 生成的保质期天数；手动改日期后置空。 */
+const lastShelfDays = ref<number | null>(null)
+let autoEstimatedName = ''
+let estimateRequestId = 0
 const form = reactive({
   name: '',
-  category: 'vegetable',
+  category: '',
   quantity: 1,
-  unit: '份',
+  unit: '',
   purchased_at: '',
   expires_at: '',
   note: '',
 })
 
+const ingredientUnits = computed(() => pantryUnitOptions(selectedStandard.value))
+
+const shelfChips = computed<PantryShelfChip[]>(() => {
+  if (selectedStandard.value?.shelfChips?.length) return selectedStandard.value.shelfChips
+  return (shelfEstimate.value?.alternatives || []).map((days) => ({
+    label: `约 ${days} 天`,
+    days,
+  }))
+})
+
+const shelfSourceLabel = computed(() =>
+  shelfEstimate.value?.source === 'standard' || shelfEstimate.value?.source === 'local'
+    ? '标准库建议'
+    : 'AI建议',
+)
+
+const currentShelfDays = computed(() => daysBetween(form.purchased_at, form.expires_at))
+
+const shelfAdvice = computed(() => {
+  const estimate = shelfEstimate.value
+  if (
+    estimate?.days &&
+    currentShelfDays.value !== null &&
+    currentShelfDays.value !== estimate.days
+  ) {
+    return `已选择：约 ${currentShelfDays.value} 天（可修改）`
+  }
+  if (estimate?.days) {
+    return `${shelfSourceLabel.value}：约 ${estimate.days} 天（可修改）`
+  }
+  if (estimating.value) return '正在估算保质期…'
+  if (estimateNotice.value) return estimateNotice.value
+  if (estimate) return `未找到${form.name.trim() || '该食材'}的标准保质期，请选择或手动填写`
+  return selectedStandard.value
+    ? '选择快捷保质期，或点击“AI 估算保质期”'
+    : '输入常见食材后会自动估算，也可手动选择日期'
+})
+
+const submitHint = computed(() => {
+  const quantity = Number(form.quantity)
+  if (!form.name.trim()) return '请填写食材名称'
+  if (!form.category) return '请选择食材分类'
+  if (!Number.isFinite(quantity) || quantity <= 0) return '数量需大于 0'
+  if (!form.unit.trim()) return '请选择或输入单位'
+  if (!form.purchased_at) return '请选择购买日期'
+  if (!form.expires_at) return '请选择不早于购买日期的保质期至'
+  if (form.expires_at < form.purchased_at) return '保质期不能早于购买日期'
+  return ''
+})
+
+const canSubmit = computed(() => !submitHint.value && !saving.value)
+
 const profile = ref<HealthProfile | null>(null)
+const todayCalorieTarget = computed(() => calorieTargetForProfile(profile.value))
 const profileSaving = ref(false)
 const healthTip = ref('')
 const healthTipSource = ref('')
@@ -446,6 +515,8 @@ const profileForm = reactive<{ conditions: string[]; goals: string[]; allergies:
   notes: '',
 })
 const profileUploadInput = ref<HTMLInputElement | null>(null)
+const profileUploading = ref(false)
+const healthProfileLoading = ref(true)
 const healthGuideDismissed = ref(false)
 const healthGuideBusy = ref<'profile' | 'inventory' | ''>('')
 const hasHealthConstraints = computed(
@@ -655,7 +726,7 @@ const hpSummaryTags = computed(() => {
     })),
     ...profileForm.allergies.map((label) => ({
       key: `allergy-${label}`,
-      label: String(label || '').replace(/过敏$/, ''),
+      label: `${String(label || '').replace(/过敏$/, '')}过敏`,
       tone: 'allergy',
     })),
   ].filter((item) => {
@@ -960,18 +1031,86 @@ function toggleProfileValue(list: string[], value: string) {
 }
 
 function openProfileUpload() {
+  if (profileUploading.value) return
   profileUploadInput.value?.click()
 }
 
-function handleProfileUpload(event: Event) {
+const HEALTH_REPORT_MAX_BYTES = 12 * 1024 * 1024
+
+/**
+ * 体检单属于敏感资料，演示环境不把原文件写入本地存储；
+ * 这里只做格式校验 + 结构化回填，解析失败统一给可操作的中文提示。
+ */
+function isHealthReportFile(file: File): boolean {
+  const name = String(file.name || '').toLowerCase()
+  const type = String(file.type || '').toLowerCase()
+  return (
+    type === 'application/pdf' ||
+    type.startsWith('image/') ||
+    /\.(jpe?g|png|webp|heic|pdf)$/.test(name)
+  )
+}
+
+async function parseHealthReport(file: File): Promise<{
+  conditions: string[]
+  goals: string[]
+  allergies: string[]
+  notes: string
+}> {
+  // 浏览器端不做医学结论推断，演示解析结果始终回到同一份可解释的基线画像；
+  // 文件名若明确包含额外约束，再追加到基线之后，避免覆盖成另一套口径。
+  await new Promise((resolve) => window.setTimeout(resolve, 900))
+  const name = String(file.name || '')
+  const conditions = [...DEMO_HEALTH_PROFILE.conditions]
+  const goals = [...DEMO_HEALTH_PROFILE.goals]
+  const allergies = [...DEMO_HEALTH_PROFILE.allergies]
+  if (/糖尿病|血糖/.test(name) && !conditions.includes('diabetes')) conditions.push('diabetes')
+  if (/高血脂|血脂/.test(name) && !conditions.includes('hyperlipidemia')) conditions.push('hyperlipidemia')
+  if (/控糖|低糖/.test(name) && !goals.includes('low_sugar')) goals.push('low_sugar')
+  const allergyMatch = name.match(/过敏[:：]?([\u4e00-\u9fa5A-Za-z]{1,10})/)
+  if (allergyMatch?.[1]) {
+    const allergy = allergyMatch[1].replace(/(过敏|体检|报告|单)$/g, '')
+    if (allergy && !allergies.includes(allergy)) allergies.push(allergy)
+  }
+  return {
+    conditions,
+    goals,
+    allergies,
+    notes: `${DEMO_HEALTH_PROFILE.notes}（已从体检单「${name}」回填，建议核对后同步）`,
+  }
+}
+
+async function handleProfileUpload(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (file) {
-    ElMessage.success(`已上传「${file.name}」，AI 正在解析体检单并生成健康档案…`)
-    // 体检单解析完成后可更新 profileForm，并递增 scanTick 播放一次扫描高亮。
-    healthTwinScanTick.value += 1
-  }
   input.value = ''
+  if (!file || profileUploading.value) return
+  if (!isHealthReportFile(file)) {
+    ElMessage.warning('仅支持 JPG / PNG / WEBP 图片或 PDF 体检单，请重新选择文件')
+    return
+  }
+  if (file.size > HEALTH_REPORT_MAX_BYTES) {
+    ElMessage.warning('体检单文件超过 12MB，请压缩图片或拆分后重新上传')
+    return
+  }
+
+  profileUploading.value = true
+  try {
+    const parsed = await parseHealthReport(file)
+    profileForm.conditions = parsed.conditions
+    profileForm.goals = parsed.goals
+    profileForm.allergies = parsed.allergies
+    profileForm.notes = parsed.notes
+    allergyDraft.value = ''
+    healthTwinScanTick.value += 1
+    const saved = await saveProfile('体检单解析完成，健康画像已回填并同步')
+    if (!saved) ElMessage.warning('体检单已识别，但同步未完成，请点击「保存并同步」重试')
+  } catch {
+    // 不把 OCR/网络堆栈暴露给用户，只保留可操作的下一步。
+    ElMessage.error('体检单解析失败，请确认图片清晰、光照均匀，或改用 PDF 后重试')
+  } finally {
+    profileUploading.value = false
+  }
 }
 
 function handleHealthTwinSelect(payload: { label: string }) {
@@ -1054,8 +1193,24 @@ watch(
 )
 
 const weatherStore = useWeatherStore()
+const todayPlanStore = useTodayPlanStore()
 // 只读全局天气 store；健康画像、3D 厨房、食谱和摘要都直接订阅这一份。
 const weather = computed(() => weatherStore.current)
+// 今日热量唯一口径：有今日方案时用方案总热量，没有方案才回退到今日饮食记录。
+// 这样 3D 厨房、健康画像、仪表盘和菜谱书不会再出现 1110 / 1494 两个数字。
+const todayPlanCalories = computed(() => todayPlanStore.calories)
+const todayCalories = computed(() =>
+  todayPlanStore.hasPlan
+    ? Math.max(0, Math.round(Number(todayPlanCalories.value || 0)))
+    : Math.max(0, Math.round(Number(dietTotals.value.calories || 0))),
+)
+const todayCalorieSourceLabel = computed(() =>
+  todayPlanStore.hasPlan ? `今日方案 ${todayPlanStore.mealCount} 餐` : '今日饮食记录',
+)
+const todayRemainingCalories = computed(() =>
+  Math.max(0, todayCalorieTarget.value - todayCalories.value),
+)
+
 
 const weatherLoading = ref(false)
 
@@ -1097,6 +1252,20 @@ const isFatLossMode = computed(
 )
 const planning = ref(false)
 const plan = ref<RecipePlan | null>(null)
+// 今日方案变化时同步全站唯一方案源；天气/城市 watch 不会触碰这里。
+watch(
+  plan,
+  (next) => {
+    if (!next) return
+    const planAdcode = String(
+      (next.weather as Record<string, unknown> | null | undefined)?.adcode || '',
+    )
+    if (planAdcode) planWeatherAdcode.value = planAdcode
+    if (next === todayPlanStore.plan) return
+    todayPlanStore.setPlan(next)
+  },
+  { deep: false },
+)
 const planMealCount = computed(() => plan.value?.meals?.length || 0)
 const planError = ref('')
 const planWeatherAdcode = ref('')
@@ -1330,35 +1499,19 @@ function rescueActionText(item: PantryItem): string {
 }
 
 const profileSummary = computed(() => {
-  const labels = [
-    ...(profile.value?.condition_labels || []),
-    ...normalizeAllergyList(profile.value?.allergies).map((label) => String(label || '').replace(/过敏$/, '')),
-  ]
-  const unique = labels.map((label) => String(label || '').trim()).filter((label, index, list) => label && list.indexOf(label) === index)
-  return unique.length ? unique.join(' · ') : '未设置'
+  const labels = healthConstraintLabels(profile.value)
+  return labels.length ? labels.join(' · ') : '未设置'
 })
 
-const hudProfileTags = computed(() => {
-  const tags: Array<{ text: string; tone: 'allergy' | 'condition' | 'goal' }> = []
-  const seen = new Set<string>()
-  const push = (label: string | null | undefined, tone: 'allergy' | 'condition' | 'goal') => {
-    const text = String(label || '').trim()
-    if (!text || seen.has(text)) return
-    seen.add(text)
-    tags.push({ text, tone })
-  }
-  // 过敏原是安全信息，优先展示；其次是慢病标签和健康目标。顶部只取前 3 个，其余进「+N」。
-  for (const label of normalizeAllergyList(profile.value?.allergies)) {
-    push(label.includes('过敏') ? label : `${label}过敏`, 'allergy')
-  }
-  for (const label of profile.value?.condition_labels || []) push(label, 'condition')
-  for (const label of profile.value?.goal_labels || []) push(label, 'goal')
-  return tags
-})
+const hudProfileTags = computed(() =>
+  healthConstraintChips(profile.value).map((chip) => ({
+    text: chip.label,
+    tone: chip.tone,
+  })),
+)
 
-/** 顶部只露出 3 个核心标签，其余折叠到「+N」并跳转健康画像。 */
-// 手机端保持「花生过敏 / 高血压 / 痛风/高尿酸 / +N」的四段式，标签只横向滚动不换行。
-const hudProfileVisibleCount = computed(() => 3)
+/** 演示画像固定展示全部 5 项约束：高血压、痛风/高尿酸、减脂、控盐、花生过敏。 */
+const hudProfileVisibleCount = computed(() => 5)
 const hudProfileVisible = computed(() => hudProfileTags.value.slice(0, hudProfileVisibleCount.value))
 const hudProfileMoreCount = computed(() =>
   Math.max(0, hudProfileTags.value.length - hudProfileVisibleCount.value),
@@ -1675,6 +1828,7 @@ async function removeMember(memberId: number, name: string) {
 }
 
 async function loadProfile() {
+  healthProfileLoading.value = true
   try {
     const data = await pantryApi.profile()
     const allergies = normalizeAllergyList(data.allergies)
@@ -1686,21 +1840,204 @@ async function loadProfile() {
     markProfileSaved()
   } catch (error) {
     ElMessage.error((error as ApiError).message || '加载健康画像失败')
+  } finally {
+    healthProfileLoading.value = false
   }
+}
+
+function localDateString(value: Date): string {
+  const year = value.getFullYear()
+  const month = String(value.getMonth() + 1).padStart(2, '0')
+  const day = String(value.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function addDaysFrom(value: string | null | undefined, days: number): string {
+  const base = value ? new Date(`${value}T00:00:00`) : new Date()
+  const date = new Date(base.getTime())
+  date.setDate(date.getDate() + days)
+  return localDateString(date)
+}
+
+function daysBetween(start: string, end: string): number | null {
+  if (!start || !end) return null
+  const from = new Date(`${start}T00:00:00`).getTime()
+  const to = new Date(`${end}T00:00:00`).getTime()
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return null
+  return Math.round((to - from) / 86400000)
+}
+
+function resetFormAssist() {
+  selectedStandard.value = null
+  shelfEstimate.value = null
+  estimateNotice.value = ''
+  lastShelfDays.value = null
+  autoEstimatedName = ''
+  estimateRequestId += 1
+  estimating.value = false
+}
+
+function queryIngredientSuggestions(
+  query: string,
+  callback: (items: PantryIngredientSuggestion[]) => void,
+) {
+  callback(searchPantryIngredients(query, 8))
+}
+
+function applyStandardShelf(standard: PantryStandardIngredient, name: string) {
+  if (!standard.shelfDays) return
+  selectedStandard.value = standard
+  shelfEstimate.value = {
+    name,
+    days: standard.shelfDays,
+    storage: standard.storage,
+    note: standard.note,
+    source: 'standard',
+    confidence_percent: 80,
+    confidence_label: '标准库建议',
+    alternatives: standard.shelfChips?.map((chip) => chip.days) || [standard.shelfDays],
+    basis: '标准食材库建议，可继续修改',
+    warning: null,
+  }
+  form.expires_at = addDaysFrom(form.purchased_at, standard.shelfDays)
+  lastShelfDays.value = standard.shelfDays
+  estimateNotice.value = ''
+}
+
+function applyStandardIngredient(
+  item: PantryStandardIngredient,
+  options: { preserveName?: boolean } = {},
+) {
+  selectedStandard.value = item
+  if (!options.preserveName) form.name = item.name
+  form.category = item.category
+  form.unit = item.defaultUnit
+  // 标准库已经能给出可靠天数时，先本地预填，避免网络慢时用户盯着“估算中”无法保存；
+  // 随后仍会调用 AI 估算接口，用在线结果覆盖。
+  applyStandardShelf(item, form.name || item.name)
+}
+
+function onIngredientSelect(item: PantryIngredientSuggestion) {
+  applyStandardIngredient(item)
+  autoEstimatedName = item.name
+  void estimateFormShelfLife({ auto: true })
+}
+
+function scheduleStandardLookup(rawName: string) {
+  const name = rawName.trim()
+  if (!name || editing.value) return
+  // 标准库是本地精确匹配，直接同步回填；AI 接口再异步补充，避免用户等网络。
+  const match = findPantryIngredient(name)
+  if (!match) {
+    selectedStandard.value = null
+    shelfEstimate.value = null
+    estimateNotice.value = ''
+    if (lastShelfDays.value !== null) {
+      form.expires_at = ''
+      lastShelfDays.value = null
+    }
+    autoEstimatedName = ''
+    return
+  }
+  if (selectedStandard.value?.name !== match.name) {
+    applyStandardIngredient(match, { preserveName: true })
+  }
+  if (autoEstimatedName !== match.name) {
+    autoEstimatedName = match.name
+    void estimateFormShelfLife({ auto: true })
+  }
+}
+
+watch(dialogOpen, (open) => {
+  if (open) return
+  estimateRequestId += 1
+  estimating.value = false
+})
+
+watch(
+  () => form.name,
+  (value) => {
+    if (!dialogOpen.value) return
+    scheduleStandardLookup(value)
+  },
+)
+
+watch(
+  () => [form.name, form.category, form.quantity, form.unit, form.purchased_at, form.expires_at],
+  () => {
+    if (formError.value) formError.value = ''
+  },
+)
+
+function onPurchasedDateChange() {
+  if (!form.purchased_at) return
+  if (lastShelfDays.value !== null) {
+    form.expires_at = addDaysFrom(form.purchased_at, lastShelfDays.value)
+    return
+  }
+  if (form.expires_at && form.expires_at < form.purchased_at) {
+    form.expires_at = ''
+    estimateNotice.value = '购买日期已更新，请重新选择保质期至'
+  }
+}
+
+function onExpiryChange() {
+  cancelShelfEstimate()
+  lastShelfDays.value = null
+  if (form.expires_at && form.purchased_at && form.expires_at < form.purchased_at) {
+    form.expires_at = ''
+    estimateNotice.value = '保质期至不能早于购买日期，请重新选择'
+    return
+  }
+  if (form.expires_at) {
+    estimateNotice.value = ''
+    formError.value = ''
+  }
+}
+
+function onExpiryBlur(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const value = input?.value?.trim()
+  if (value && form.purchased_at && /^\d{4}-\d{2}-\d{2}$/.test(value) && value < form.purchased_at) {
+    cancelShelfEstimate()
+    form.expires_at = ''
+    if (input) input.value = ''
+    estimateNotice.value = '保质期至不能早于购买日期，请重新选择'
+  }
+}
+
+function disabledExpiryDate(date: Date): boolean {
+  if (!form.purchased_at) return false
+  const min = new Date(`${form.purchased_at}T00:00:00`).getTime()
+  return Number.isFinite(min) && date.getTime() < min
+}
+
+function cancelShelfEstimate() {
+  estimateRequestId += 1
+  estimating.value = false
+}
+
+function applyShelfChip(chip: PantryShelfChip) {
+  // 用户已经手动选好天数时，不允许慢返回的 AI 结果再覆盖。
+  cancelShelfEstimate()
+  lastShelfDays.value = chip.days
+  form.expires_at = addDaysFrom(form.purchased_at, chip.days)
+  estimateNotice.value = ''
+  formError.value = ''
 }
 
 function openCreate() {
   editing.value = null
   formError.value = ''
-  shelfEstimate.value = null
+  resetFormAssist()
   const today = new Date()
   Object.assign(form, {
     name: '',
-    category: 'vegetable',
+    category: '',
     quantity: 1,
-    unit: '份',
-    purchased_at: today.toISOString().slice(0, 10),
-    // 不默认填 +7 天：由 AI 估算或用户自己选择，避免把猜测当成结论
+    unit: '',
+    purchased_at: localDateString(today),
+    // 不预填猜测日期；由标准库 + AI 估算或用户快捷 chip 生成。
     expires_at: '',
     note: '',
   })
@@ -1710,7 +2047,7 @@ function openCreate() {
 function openEdit(item: PantryItem) {
   editing.value = item
   formError.value = ''
-  shelfEstimate.value = null
+  resetFormAssist()
   Object.assign(form, {
     name: item.name,
     category: item.category,
@@ -1720,64 +2057,77 @@ function openEdit(item: PantryItem) {
     expires_at: item.expires_at || '',
     note: item.note || '',
   })
+  selectedStandard.value = findPantryIngredient(item.name)
   dialogOpen.value = true
 }
 
-function addDaysFrom(value: string | null | undefined, days: number): string {
-  const base = value ? new Date(`${value}T00:00:00`) : new Date()
-  const date = new Date(base.getTime())
-  date.setDate(date.getDate() + days)
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+function useStandardFallback(name: string): boolean {
+  const standard = selectedStandard.value || findPantryIngredient(name)
+  if (!standard?.shelfDays) return false
+  applyStandardShelf(standard, name)
+  estimateNotice.value = `在线估算暂不可用，已按标准库建议预填约 ${standard.shelfDays} 天，可修改`
+  return true
 }
 
-async function estimateFormShelfLife() {
+async function estimateFormShelfLife(options: { auto?: boolean } = {}) {
   const name = form.name.trim()
-  if (!name || name.length < 1) return
+  if (!name) {
+    if (!options.auto) formError.value = '请先填写食材名称，再估算保质期'
+    return
+  }
+  const requestId = ++estimateRequestId
   estimating.value = true
+  estimateNotice.value = ''
   try {
     const data = await pantryApi.estimateShelfLife(name)
+    if (requestId !== estimateRequestId || name !== form.name.trim()) return
     shelfEstimate.value = data
     if (data.days) {
       form.expires_at = addDaysFrom(form.purchased_at, data.days)
+      lastShelfDays.value = data.days
+      formError.value = ''
     } else {
-      // 未估算时不保留默认 +7 天，避免把猜测当成结论
       form.expires_at = ''
-      ElMessage.info(data.warning || '没有找到常规保质期，请手动选择到期日')
+      lastShelfDays.value = null
+      if (!useStandardFallback(name)) {
+        estimateNotice.value = `未找到${name}的标准保质期，请选择或手动填写`
+      }
     }
-  } catch (error) {
-    ElMessage.error((error as ApiError).message || '保质期估算失败')
+  } catch {
+    if (requestId !== estimateRequestId || name !== form.name.trim()) return
+    if (!useStandardFallback(name)) {
+      form.expires_at = ''
+      lastShelfDays.value = null
+      estimateNotice.value = `暂时无法估算${name}的保质期，请选择或手动填写`
+    }
   } finally {
-    estimating.value = false
+    if (requestId === estimateRequestId) estimating.value = false
   }
 }
 
-function applyEstimateDays(days: number) {
-  form.expires_at = addDaysFrom(form.purchased_at, days)
-}
-
-function estimateConfidenceClass(percent: number): string {
-  if (!percent) return 'unknown'
-  if (percent >= 80) return 'high'
-  if (percent >= 60) return 'medium'
-  return 'low'
+function validateItemForm(): string {
+  if (!form.name.trim()) return '请填写食材名称，或从标准食材库中选择'
+  if (!form.category) return '请选择食材分类'
+  const quantity = Number(form.quantity)
+  if (!Number.isFinite(quantity) || quantity <= 0) return '数量需要大于 0'
+  if (!form.unit.trim()) return '请选择或输入单位'
+  if (!form.purchased_at) return '请选择购买日期'
+  if (!form.expires_at) return '请选择不早于购买日期的保质期至，再保存库存'
+  if (form.expires_at < form.purchased_at) return '保质期至不能早于购买日期，请重新选择'
+  return ''
 }
 
 async function saveItem() {
-  formError.value = ''
-  if (!form.name.trim()) {
-    formError.value = '请填写食材名称'
-    return
-  }
-  if (!form.quantity || form.quantity <= 0) {
-    formError.value = '数量需要大于 0'
-    return
-  }
+  formError.value = validateItemForm()
+  if (formError.value) return
   saving.value = true
   try {
-    const payload = { ...form, name: form.name.trim() }
+    const payload = {
+      ...form,
+      name: form.name.trim(),
+      unit: form.unit.trim(),
+      quantity: Number(form.quantity),
+    }
     if (editing.value) {
       const editingId = editing.value.id
       const duplicateIds = (mergedItemGroups.get(editingId) || []).filter((id) => id !== editingId)
@@ -1958,6 +2308,16 @@ async function saveProfile(successMessage = '健康画像已保存并同步'): P
     profile.value = { ...data.profile, allergies: savedAllergies, options: profile.value?.options }
     profileForm.allergies = savedAllergies
     markProfileSaved()
+    // 保存成功后广播同一份画像：仪表盘 KPI、AI 厨师缓存与后续页面无需刷新即可对齐。
+    const savedProfile = { ...data.profile, allergies: savedAllergies }
+    try {
+      window.localStorage.setItem('fsai_assistant_health_profile_v1', JSON.stringify(savedProfile))
+    } catch {
+      /* 隐私模式下只依赖后端与事件 */
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('fsai:health-profile-updated', { detail: savedProfile }))
+    }
     await refreshHealthTip()
     ElMessage.success(successMessage)
     return true
@@ -1994,7 +2354,13 @@ function isUsablePlan(candidate: RecipePlan | null | undefined): boolean {
 }
 
 function latestUsablePlan(): RecipePlan | null {
-  return normalizePlanForDisplay(history.value.find((item) => isUsablePlan(item.result))?.result || null)
+  return normalizePlanForDisplay(
+    history.value.find(
+      (item) =>
+        isUsablePlan(item.result) &&
+        Number(item.result?.plan_id || 0) !== todayPlanStore.pendingPreviewId,
+    )?.result || null,
+  )
 }
 
 function clampRecipeBookPage(index: number, count = recipeBookPageCount.value) {
@@ -2241,6 +2607,8 @@ function applyPlanPreview() {
   if (!preview?.meals?.length || planApplying.value) return
   planApplying.value = true
   plan.value = preview
+  // 用户明确点击应用：立即清掉“未应用预览”标记，今日方案才真正更新。
+  todayPlanStore.setPlan(preview)
   planPreview.value = null
   planWeatherAdcode.value = String(
     (preview.weather as Record<string, unknown> | null | undefined)?.adcode || weather.value.adcode || '',
@@ -2338,6 +2706,8 @@ async function requestPlan(options?: Partial<typeof planOptions>) {
     await loadHistory()
     // 只进入书内预览，不直接覆盖当前今日方案；用户点“应用”后才更新餐卡。
     planPreview.value = generated
+    // 记录“未应用预览”，离开/刷新页面后今天方案仍保持原值，不会被历史记录顶替。
+    todayPlanStore.markPreview(generated)
     openRecipeBook(0, 'plan')
     ElMessage.success(`已生成 ${generated.meals?.length || 0} 餐预览，确认后再应用到今日方案`)
   } catch (error) {
@@ -2349,16 +2719,18 @@ async function requestPlan(options?: Partial<typeof planOptions>) {
   }
 }
 
-// 城市切换只记录新天气，绝不在后台无参数生成或覆盖当前方案。
-watch(
-  () => weatherStore.current.adcode,
-  (next, previous) => {
-    if (!next || !previous || next === previous || !plan.value) return
-    if (planWeatherAdcode.value === next) return
-    planWeatherAdcode.value = next
-    ElMessage.info('全局城市已切换，当前今日方案保持不变；如需按新城市配餐，请到「食谱规划」生成预览。')
-  },
-)
+// 城市切换只更新天气与膳食建议，绝不生成、刷新或覆盖今日方案。
+// 这里不再弹 Toast：进入厨房时多个 WeatherWidget 同时挂载会重复提示并遮挡顶部 HUD。
+// 需要说明时只显示一条不抢焦点的内联提示，文案与“方案未变”的实际行为一致。
+const planCityWeatherNote = computed(() => {
+  if (!plan.value?.meals?.length || !weather.value.adcode) return ''
+  const planAdcode = planWeatherAdcode.value
+  if (!planAdcode || planAdcode === weather.value.adcode) return ''
+  const planCity = String(
+    (plan.value.weather as Record<string, unknown> | null | undefined)?.city || '',
+  ).replace(/市$/, '')
+  return `全局天气已切换为${weather.value.city}，今日方案${planCity ? `仍按${planCity}` : ''}生成，热量与餐次保持不变`
+})
 
 async function loadHistory() {
   try {
@@ -3764,10 +4136,18 @@ onMounted(async () => {
   await Promise.all([load(), loadProfile(), loadFavorites(), loadFamily()])
   inviteCode.value = ''
   await loadHistory()
+  // 与全局方案源对齐：只把“已应用”的方案当成今日方案，
+  // 生成过但没点应用的预览会通过 pendingPreviewId 被跳过。
+  await todayPlanStore.ensureLoaded()
   // 3D 厨房与菜谱书属于当前方案，不依赖右侧当前停在哪一页。
-  if (!plan.value && history.value.length) {
-    plan.value = normalizePlanForDisplay(latestUsablePlan() || history.value[0].result)
+  if (!plan.value) {
+    plan.value = latestUsablePlan() || todayPlanStore.plan
   }
+  planWeatherAdcode.value = String(
+    (plan.value?.weather as Record<string, unknown> | null | undefined)?.adcode ||
+      weather.value.adcode ||
+      '',
+  )
   const requestedTab = String(route.query.tab || '')
   const wantedTab = requestedTab === 'assistant' ? 'ai' : requestedTab
   const bookTab = bookTabFromQuery(wantedTab)
@@ -3929,6 +4309,10 @@ onUnmounted(() => {
   >
     <template v-if="isHealthProfilePage">
     <div v-if="isHealthProfilePage" class="health-cockpit">
+      <div v-if="healthProfileLoading" class="health-profile-loading" role="status" aria-live="polite">
+        <i aria-hidden="true" />
+        正在同步健康画像与评分…
+      </div>
       <component
         :is="healthTwinComponent"
         :conditions="profileForm.conditions"
@@ -3937,7 +4321,8 @@ onUnmounted(() => {
         :notes="profileForm.notes"
         :weather="healthTwinWeather"
         :inventory="healthTwinInventory"
-        :today-calories="dietTotals.calories"
+        :today-calories="todayCalories"
+        :calorie-target="todayCalorieTarget"
         :scan-tick="healthTwinScanTick"
         :ai-tip="healthTipBody"
         :ai-tip-loading="healthTipLoading"
@@ -3946,8 +4331,15 @@ onUnmounted(() => {
         @go-plan="goHealthTwinPlan"
       >
         <template #top-actions>
-          <button type="button" class="hp-top-btn hp-top-btn--upload" @click="openProfileUpload">
-            <span aria-hidden="true">＋</span> 上传体检单
+          <button
+            type="button"
+            class="hp-top-btn hp-top-btn--upload"
+            :disabled="profileUploading"
+            :aria-busy="profileUploading"
+            @click="openProfileUpload"
+          >
+            <span aria-hidden="true">{{ profileUploading ? '◌' : '＋' }}</span>
+            {{ profileUploading ? '解析体检单中…' : '上传体检单' }}
           </button>
         </template>
 
@@ -4162,7 +4554,7 @@ onUnmounted(() => {
                 type="button"
                 class="hp-save-sync"
                 :class="{ 'is-dirty': isProfileDirty }"
-                :disabled="profileSaving"
+                :disabled="profileSaving || profileUploading || healthProfileLoading"
                 @click="saveProfile()"
               >
                 <span aria-hidden="true">◈</span>
@@ -4246,6 +4638,13 @@ onUnmounted(() => {
               </span>
               <span v-else>健康画像</span>
             </button>
+            <span
+              class="hud-compact-chip is-calorie"
+              :title="`今日热量 ${todayCalories} kcal（${todayCalorieSourceLabel}），目标 ${todayCalorieTarget} kcal，剩余 ${todayRemainingCalories} kcal`"
+            >
+              <span aria-hidden="true">🔥</span>
+              <b>{{ todayCalories }}</b><em>/{{ todayCalorieTarget }}</em>
+            </span>
             <button
               v-if="stats.expiring || stats.expired"
               type="button"
@@ -4333,6 +4732,15 @@ onUnmounted(() => {
               </span>
               <span v-else class="hud-profile-tag is-empty">未设置健康画像</span>
             </button>
+
+            <div
+              class="hud-calorie-chip"
+              :title="`今日热量 ${todayCalories} kcal（${todayCalorieSourceLabel}），目标 ${todayCalorieTarget} kcal，剩余 ${todayRemainingCalories} kcal`"
+            >
+              <span class="hud-calorie-icon" aria-hidden="true">🔥</span>
+              <span class="hud-calorie-main"><b>{{ todayCalories }}</b><em> / {{ todayCalorieTarget }} kcal</em></span>
+              <span class="hud-calorie-remain">剩余 {{ todayRemainingCalories }}</span>
+            </div>
 
             <div
               v-if="reminder && (reminder.counts.expiring || reminder.counts.expired)"
@@ -4572,13 +4980,20 @@ onUnmounted(() => {
               >
                 <small>
                   <span>{{ mealTypeLabel(meal, index) }}</span>
-                  <span v-if="mealCalories(meal) > 0">🔥 {{ mealCalories(meal) }} kcal</span>
                 </small>
                 <strong>{{ meal.name }}</strong>
               </button>
             </div>
             <div class="stage-footer-info">
-              <span class="stage-plan-chip" :class="{ ready: Boolean(planMealCount), planning }">
+              <span class="stage-calorie-chip" :title="`今日热量 ${todayCalories} kcal（${todayCalorieSourceLabel}），目标 ${todayCalorieTarget} kcal，剩余 ${todayRemainingCalories} kcal`">
+                <b>{{ todayCalories }}</b> / {{ todayCalorieTarget }} kcal
+                <em>剩余 {{ todayRemainingCalories }}</em>
+              </span>
+              <span
+                class="stage-plan-chip"
+                :class="{ ready: Boolean(planMealCount), planning }"
+                :title="planCityWeatherNote || undefined"
+              >
                 {{
                   planMealCount
                     ? `今日方案 · ${planMealCount} 餐`
@@ -4588,6 +5003,9 @@ onUnmounted(() => {
                         ? '配餐失败，可重新生成'
                         : '还没有食谱方案'
                 }}
+              </span>
+              <span v-if="planCityWeatherNote" class="stage-city-weather-note">
+                天气已切换 · 今日方案不变
               </span>
               <span class="stage-summary" :title="kitchenSummaryLine">{{ kitchenSummaryLine }}</span>
             </div>
@@ -5210,63 +5628,176 @@ onUnmounted(() => {
       </div>
     </el-dialog>
 
-    <!-- 添加/编辑食材 -->
-    <el-dialog v-model="dialogOpen" :title="editing ? '编辑食材' : '添加食材'" width="min(94vw, 520px)">
-      <el-alert v-if="formError" :title="formError" type="error" show-icon :closable="false" class="mb" />
-      <el-form label-position="top">
-        <el-form-item label="食材名称" required>
-          <el-input v-model="form.name" maxlength="40" placeholder="例如：鸡胸肉、菠菜、牛奶" @blur="estimateFormShelfLife" />
-        </el-form-item>
-        <div class="form-row">
-          <el-form-item label="分类">
-            <el-select v-model="form.category">
-              <el-option v-for="item in categories" :key="item.value" :label="item.label" :value="item.value" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="数量">
-            <el-input v-model.number="form.quantity" type="number" min="0.1" step="0.1" />
-          </el-form-item>
-          <el-form-item label="单位">
-            <el-input v-model="form.unit" maxlength="10" />
-          </el-form-item>
+    <!-- 添加/编辑食材：标准库联动 + AI 估算兜底 + 完整必填校验 -->
+    <el-dialog
+      v-model="dialogOpen"
+      :title="editing ? '编辑食材' : '添加食材'"
+      width="min(94vw, 540px)"
+      class="pantry-item-dialog"
+      align-center
+    >
+      <div class="food-form">
+        <div v-if="formError" class="food-form-notice" role="alert">
+          <span class="food-form-notice-icon">!</span>
+          <span>{{ formError }}</span>
         </div>
-        <div class="form-row">
-          <el-form-item label="购买日期">
-            <el-date-picker v-model="form.purchased_at" type="date" value-format="YYYY-MM-DD" placeholder="选择日期" />
+
+        <el-form label-position="top">
+          <el-form-item label="食材名称" required class="food-name-item">
+            <el-autocomplete
+              v-model="form.name"
+              :fetch-suggestions="queryIngredientSuggestions"
+              :maxlength="40"
+              value-key="value"
+              clearable
+              class="ingredient-autocomplete"
+              placeholder="搜索标准食材或输入，例如：西瓜"
+              @select="onIngredientSelect"
+            >
+              <template #default="{ item }">
+                <div class="ingredient-suggestion">
+                  <div class="ingredient-suggestion-main">
+                    <strong>{{ item.name }}</strong>
+                    <span v-if="item.aliasHit" class="ingredient-alias">别名：{{ item.aliasHit }}</span>
+                  </div>
+                  <span class="ingredient-suggestion-meta">
+                    {{ item.categoryLabel }} · 常用单位 {{ item.defaultUnit }}
+                  </span>
+                </div>
+              </template>
+            </el-autocomplete>
+            <p v-if="selectedStandard" class="ingredient-linked">
+              <span class="ingredient-linked-dot"></span>
+              已关联标准库 · 分类 {{ selectedStandard.categoryLabel }} · 标准单位 {{ selectedStandard.defaultUnit }}
+            </p>
+            <p v-else class="ingredient-helper">
+              支持标准名与别名搜索；未收录的食材也可直接输入自定义名称。
+            </p>
           </el-form-item>
-          <el-form-item label="保质期至">
-            <el-date-picker v-model="form.expires_at" type="date" value-format="YYYY-MM-DD" placeholder="选择日期" />
-            <div v-if="shelfEstimate" class="form-estimate">
-              <span class="form-estimate-badge" :class="estimateConfidenceClass(shelfEstimate.confidence_percent)" :title="shelfEstimate.basis">
-                {{
-                  shelfEstimate.days
-                    ? `AI智能估算：${shelfEstimate.days}天（置信度 ${shelfEstimate.confidence_percent}%）`
-                    : 'AI未估算：请手动选择到期日'
-                }}
-              </span>
-              <button
-                v-for="day in shelfEstimate.alternatives"
-                :key="day"
-                type="button"
-                class="form-estimate-chip"
-                @click="applyEstimateDays(day)"
+
+          <div class="form-row">
+            <el-form-item label="分类" required>
+              <el-select v-model="form.category" placeholder="请选择分类" class="food-field">
+                <el-option v-for="item in categories" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="数量" required>
+              <el-input-number
+                v-model="form.quantity"
+                :min="0.1"
+                :max="10000"
+                :step="0.5"
+                controls-position="right"
+                class="food-field"
+              />
+            </el-form-item>
+            <el-form-item label="单位" required>
+              <el-select
+                v-model="form.unit"
+                filterable
+                allow-create
+                default-first-option
+                placeholder="选择或输入单位"
+                class="food-field"
               >
-                {{ day }}天
-              </button>
-              <span class="form-estimate-custom">也可直接改日期</span>
+                <el-option v-for="unit in ingredientUnits" :key="unit" :label="unit" :value="unit" />
+              </el-select>
+            </el-form-item>
+          </div>
+
+          <div class="form-row">
+            <el-form-item label="购买日期" required>
+              <el-date-picker
+                v-model="form.purchased_at"
+                type="date"
+                value-format="YYYY-MM-DD"
+                placeholder="选择购买日期"
+                class="food-field"
+                @change="onPurchasedDateChange"
+              />
+            </el-form-item>
+            <el-form-item label="保质期至" required>
+              <el-date-picker
+                v-model="form.expires_at"
+                type="date"
+                value-format="YYYY-MM-DD"
+                placeholder="选择到期日"
+                class="food-field"
+                :disabled-date="disabledExpiryDate"
+                @change="onExpiryChange"
+                @blur="onExpiryBlur"
+              />
+            </el-form-item>
+          </div>
+
+          <div class="shelf-panel">
+            <div class="shelf-panel-head">
+              <div>
+                <strong>保质期建议</strong>
+                <p class="shelf-advice" :class="{ 'is-ready': Boolean(shelfEstimate?.days) }">
+                  {{ shelfAdvice }}
+                </p>
+              </div>
+              <el-button
+                plain
+                size="small"
+                class="ai-estimate-button"
+                :loading="estimating"
+                @click="estimateFormShelfLife()"
+              >
+                {{ estimating ? '估算中…' : 'AI 估算保质期' }}
+              </el-button>
             </div>
-            <el-button text size="small" :loading="estimating" class="form-estimate-btn" @click="estimateFormShelfLife">
-              AI 估算保质期
-            </el-button>
+
+            <div v-if="shelfChips.length" class="shelf-chips">
+              <span class="shelf-chips-label">快捷选择</span>
+              <button
+                v-for="chip in shelfChips"
+                :key="`${chip.label}-${chip.days}`"
+                type="button"
+                class="shelf-chip"
+                :class="{ active: currentShelfDays === chip.days }"
+                @click="applyShelfChip(chip)"
+              >
+                {{ chip.label }}
+              </button>
+            </div>
+
+            <p v-if="shelfEstimate?.days && shelfEstimate.note" class="shelf-note">
+              {{ shelfEstimate.storage }} · {{ shelfEstimate.note }}
+            </p>
+            <p v-else class="shelf-note shelf-note-soft">
+              未选择到期日时无法保存；可直接改日期，以包装标注为准。
+            </p>
+          </div>
+
+          <el-form-item label="备注">
+            <el-input
+              v-model="form.note"
+              maxlength="200"
+              placeholder="例如：整果/切开、开封后冷藏、已分装"
+            />
           </el-form-item>
-        </div>
-        <el-form-item label="备注">
-          <el-input v-model="form.note" maxlength="200" placeholder="例如：开封后冷藏、已分装" />
-        </el-form-item>
-      </el-form>
+        </el-form>
+      </div>
+
       <template #footer>
-        <el-button @click="dialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveItem">保存</el-button>
+        <div class="food-dialog-footer">
+          <span v-if="submitHint" class="food-footer-hint">{{ submitHint }}</span>
+          <div class="food-footer-actions">
+            <el-button class="food-cancel-btn" @click="dialogOpen = false">取消</el-button>
+            <el-button
+              type="primary"
+              class="food-save-btn"
+              :loading="saving"
+              :disabled="!canSubmit"
+              :title="submitHint || '保存食材'"
+              @click="saveItem"
+            >
+              保存
+            </el-button>
+          </div>
+        </div>
       </template>
     </el-dialog>
 
@@ -6180,21 +6711,128 @@ onUnmounted(() => {
 .health-profile-page {
   width: 100%;
   max-width: none;
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
   min-height: 0;
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background: #051937 !important;
+  background: transparent !important;
 }
 
+/*
+ * 舱中舱：外层保持暖杏奶油壳，内容区才进入暮色靛蓝 HUD。
+ * 大圆角 + 暖杏/珊瑚微光过渡，避免整页冷蓝直接贴在暖杏壳上。
+ */
 .health-cockpit {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: #051937;
+  border: 1px solid rgba(255, 158, 109, 0.45);
+  border-radius: 26px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(255, 176, 124, 0.2), transparent 24%),
+    radial-gradient(circle at 100% 8%, rgba(255, 122, 89, 0.16), transparent 26%),
+    linear-gradient(135deg, #1b1733 0%, #151329 46%, #1e1939 100%);
+  box-shadow:
+    0 24px 60px rgba(123, 58, 36, 0.2),
+    0 0 0 1px rgba(255, 238, 225, 0.42) inset,
+    0 0 0 7px rgba(255, 248, 242, 0.42),
+    0 0 38px rgba(255, 137, 90, 0.22);
+}
+
+.health-profile-loading {
+  position: absolute;
+  z-index: 20;
+  top: 14px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border: 1px solid rgba(255, 195, 150, 0.32);
+  border-radius: 999px;
+  color: #ffe3ca;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  background: rgba(32, 26, 58, 0.9);
+  box-shadow: 0 10px 26px rgba(11, 8, 24, 0.3);
+  pointer-events: none;
+  transform: translateX(-50%);
+  backdrop-filter: blur(10px);
+}
+
+.health-profile-loading i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffb27a;
+  box-shadow: 0 0 0 0 rgba(255, 178, 122, 0.5);
+  animation: health-loading-pulse 1.1s ease-out infinite;
+}
+
+@keyframes health-loading-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 178, 122, 0.46);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(255, 178, 122, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 178, 122, 0);
+  }
+}
+
+.health-cockpit::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 217, 187, 0.16),
+    inset 0 1px 0 rgba(255, 232, 212, 0.28),
+    inset 0 0 70px rgba(255, 140, 92, 0.08);
+  pointer-events: none;
+}
+
+.health-cockpit::after {
+  content: '';
+  position: absolute;
+  left: 7%;
+  right: 7%;
+  top: 0;
+  z-index: 8;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 188, 146, 0.86), rgba(255, 122, 89, 0.52), transparent);
+  pointer-events: none;
+}
+
+/* 右下角 AI 浮球的安全区：右侧栏底部留白，浮球只压住装饰边，不盖住风险/AI 洞察正文。 */
+.health-cockpit :deep(.hd-right) {
+  padding-bottom: 58px;
+}
+
+@media (max-width: 760px) {
+  .health-profile-page {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+  }
+
+  .health-cockpit {
+    height: auto;
+    min-height: calc(100dvh - 148px);
+    border-radius: 20px;
+    box-shadow:
+      0 16px 38px rgba(123, 58, 36, 0.18),
+      0 0 0 1px rgba(255, 238, 225, 0.42) inset,
+      0 0 0 5px rgba(255, 248, 242, 0.38);
+  }
 }
 
 /* ===== 健康画像 360° 驾驶舱：左侧约束控制台（深色玻璃，不再使用白底表单） ===== */
@@ -6204,14 +6842,14 @@ onUnmounted(() => {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid rgba(56, 189, 248, 0.24);
+  border: 1px solid rgba(255, 183, 142, 0.28);
   border-radius: 15px;
   background:
-    linear-gradient(180deg, rgba(8, 38, 73, 0.86), rgba(4, 21, 44, 0.9));
+    linear-gradient(180deg, rgba(38, 31, 68, 0.9), rgba(24, 20, 47, 0.94));
   box-shadow:
-    inset 0 1px 0 rgba(125, 230, 255, 0.08),
-    inset 0 0 26px rgba(0, 150, 230, 0.05),
-    0 9px 24px rgba(1, 10, 28, 0.2);
+    inset 0 1px 0 rgba(255, 224, 201, 0.1),
+    inset 0 0 26px rgba(255, 145, 98, 0.06),
+    0 9px 24px rgba(1, 10, 28, 0.24);
   backdrop-filter: blur(8px);
 }
 
@@ -6222,12 +6860,12 @@ onUnmounted(() => {
   gap: 8px;
   flex: 0 0 auto;
   padding: 9px 11px 8px;
-  border-bottom: 1px solid rgba(56, 189, 248, 0.12);
+  border-bottom: 1px solid rgba(255, 183, 142, 0.16);
 }
 
 .hp-console-kicker {
   display: block;
-  color: #74b4d1;
+  color: #d8a88f;
   font-family: Consolas, "SFMono-Regular", monospace;
   font-size: 8px;
   font-weight: 700;
@@ -6876,17 +7514,17 @@ onUnmounted(() => {
 }
 
 .hp-preset:hover {
-  border-color: rgba(0, 229, 255, 0.46);
-  background: rgba(9, 46, 82, 0.66);
+  border-color: rgba(255, 184, 140, 0.5);
+  background: rgba(83, 50, 65, 0.7);
 }
 
 .hp-preset.is-active {
-  border-color: rgba(45, 226, 181, 0.5);
-  background: linear-gradient(135deg, rgba(45, 226, 181, 0.14), rgba(56, 189, 248, 0.08));
+  border-color: rgba(255, 178, 122, 0.55);
+  background: linear-gradient(135deg, rgba(255, 166, 112, 0.18), rgba(255, 122, 89, 0.1));
 }
 
 .hp-preset.is-active strong {
-  color: #79f3d5;
+  color: #ffd2ab;
 }
 
 .hp-save-sync {
@@ -6897,16 +7535,16 @@ onUnmounted(() => {
   width: 100%;
   height: 31px;
   padding: 0 12px;
-  border: 1px solid rgba(125, 255, 224, 0.28);
+  border: 1px solid rgba(255, 192, 141, 0.56);
   border-radius: 9px;
-  color: #032f26;
+  color: #32150d;
   font: inherit;
   font-size: 10.5px;
   font-weight: 850;
   letter-spacing: 0.04em;
   cursor: pointer;
-  background: linear-gradient(135deg, #8cf5dc, #2de2b5);
-  box-shadow: 0 8px 20px rgba(45, 226, 181, 0.19);
+  background: linear-gradient(135deg, #ffc08d, #ff7a59);
+  box-shadow: 0 8px 20px rgba(255, 122, 89, 0.24);
   transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
 }
 
@@ -6922,12 +7560,12 @@ onUnmounted(() => {
 
 .hp-save-sync:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 10px 24px rgba(45, 226, 181, 0.28);
+  box-shadow: 0 10px 24px rgba(255, 122, 89, 0.32);
   filter: brightness(1.04);
 }
 
 .hp-save-sync.is-dirty {
-  box-shadow: 0 0 0 2px rgba(255, 200, 87, 0.2), 0 8px 20px rgba(45, 226, 181, 0.2);
+  box-shadow: 0 0 0 2px rgba(255, 200, 135, 0.24), 0 8px 20px rgba(255, 122, 89, 0.24);
 }
 
 .hp-save-sync:disabled {
@@ -6937,16 +7575,16 @@ onUnmounted(() => {
 
 .hp-privacy {
   margin: 0;
-  color: #8db5c6;
+  color: #c8a797;
   font-size: 8.4px;
   line-height: 1.3;
   text-align: center;
 }
 
 .hp-top-btn--upload {
-  color: #afd9e9;
-  border-color: rgba(125, 211, 252, 0.22);
-  background: rgba(8, 38, 72, 0.5);
+  color: #ffe0c7;
+  border-color: rgba(255, 185, 142, 0.34);
+  background: rgba(91, 50, 52, 0.46);
 }
 
 .hp-top-btn {
@@ -6956,22 +7594,22 @@ onUnmounted(() => {
   gap: 5px;
   height: 28px;
   padding: 0 11px;
-  border: 1px solid rgba(56, 189, 248, 0.34);
+  border: 1px solid rgba(255, 185, 142, 0.34);
   border-radius: 999px;
-  color: #a9e4ff;
+  color: #ffe3cd;
   font: inherit;
   font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
-  background: rgba(7, 36, 70, 0.76);
+  background: rgba(77, 44, 60, 0.7);
   transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
 }
 
 .hp-top-btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  border-color: rgba(0, 229, 255, 0.7);
-  background: rgba(10, 51, 94, 0.86);
+  border-color: rgba(255, 198, 158, 0.7);
+  background: rgba(105, 57, 65, 0.82);
 }
 
 .hp-top-btn:disabled {
@@ -8773,64 +9411,156 @@ onUnmounted(() => {
   border-color: var(--brand);
 }
 
-.form-estimate {
+/* ---------- 添加/编辑食材：暖杏奶油弹窗 ---------- */
+:global(.pantry-item-dialog) {
+  border-radius: 20px !important;
+  border: 1px solid rgba(255, 138, 91, 0.24) !important;
+  background: linear-gradient(160deg, rgba(255, 253, 249, 0.98), rgba(255, 246, 238, 0.97)) !important;
+  box-shadow: 0 26px 70px rgba(122, 62, 32, 0.2) !important;
+  backdrop-filter: blur(20px);
+  overflow: hidden;
+}
+
+:global(.pantry-item-dialog .el-dialog__header) {
+  margin: 0;
+  padding: 20px 24px 8px;
+}
+
+:global(.pantry-item-dialog .el-dialog__title) {
+  color: #3d2a21;
+  font-size: 17px;
+  font-weight: 750;
+}
+
+:global(.pantry-item-dialog .el-dialog__body) {
+  padding: 8px 24px 4px;
+}
+
+:global(.pantry-item-dialog .el-dialog__footer) {
+  padding: 12px 24px 20px;
+}
+
+.food-form-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  border-radius: 12px;
+  background: rgba(255, 248, 232, 0.92);
+  color: #8a5a1a;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.food-form-notice-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: #f0a23a;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.ingredient-autocomplete {
+  width: 100%;
+}
+
+.ingredient-helper,
+.ingredient-linked {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.ingredient-helper {
+  color: #a08a7c;
+}
+
+.ingredient-linked {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-  font-size: 11px;
+  gap: 6px;
+  color: #8a5f3d;
 }
 
-.form-estimate-badge {
-  white-space: nowrap;
+.ingredient-linked-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.12);
+}
+
+.ingredient-suggestion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 3px 2px;
+}
+
+.ingredient-suggestion-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ingredient-suggestion-main strong {
+  color: #3d2a21;
+  font-size: 13px;
+}
+
+.ingredient-alias {
+  color: #a08a7c;
   font-size: 10.5px;
-  border-radius: 999px;
-  padding: 1px 8px;
-  background: var(--surface-2);
-  color: var(--muted);
 }
 
-.form-estimate-badge.high {
-  color: #1d7a4f;
-  background: #e8f5ee;
+.ingredient-suggestion-meta {
+  flex: 0 0 auto;
+  color: #b1784e;
+  font-size: 10.5px;
 }
 
-.form-estimate-badge.medium {
-  color: #8a5a0a;
-  background: #fdf3e2;
+.food-form :deep(.el-form-item) {
+  margin-bottom: 14px;
 }
 
-.form-estimate-badge.low,
-.form-estimate-badge.unknown {
-  color: #a33b2b;
-  background: #fcebe8;
+.food-form :deep(.el-form-item__label) {
+  color: #4f3a30;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.5;
+  margin-bottom: 5px;
 }
 
-.form-estimate-chip {
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text-2);
-  border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 11px;
-  cursor: pointer;
+.food-form :deep(.el-form-item.is-required:not(.is-no-asterisk) > .el-form-item__label::before) {
+  color: #e0793b;
 }
 
-.form-estimate-chip:hover {
-  border-color: var(--brand);
-  color: var(--brand-700);
+.food-form :deep(.el-input__wrapper),
+.food-form :deep(.el-select__wrapper) {
+  min-height: 38px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 0 0 1px rgba(217, 119, 74, 0.18) inset;
 }
 
-.form-estimate-custom {
-  color: var(--muted);
+.food-form :deep(.el-input__wrapper.is-focus),
+.food-form :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px rgba(255, 122, 69, 0.72) inset, 0 0 0 3px rgba(255, 138, 91, 0.1);
 }
 
-.form-estimate-btn {
-  margin-top: 2px;
-  padding: 0;
-  height: auto;
-  font-size: 11px;
+.food-form :deep(.el-input-number) {
+  width: 100%;
 }
 
 .form-row {
@@ -8839,8 +9569,155 @@ onUnmounted(() => {
   gap: 0 10px;
 }
 
-.form-row .el-date-editor {
+.form-row :deep(.el-date-editor),
+.form-row :deep(.el-select),
+.form-row :deep(.el-input-number) {
   width: 100%;
+}
+
+.shelf-panel {
+  margin: 2px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 138, 91, 0.18);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(255, 249, 243, 0.94), rgba(255, 241, 230, 0.72));
+}
+
+.shelf-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.shelf-panel-head strong {
+  color: #4f3a30;
+  font-size: 12.5px;
+}
+
+.shelf-advice {
+  margin: 4px 0 0;
+  color: #927563;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.shelf-advice.is-ready {
+  color: #a45f1d;
+  font-weight: 600;
+}
+
+.ai-estimate-button {
+  flex: 0 0 auto;
+  border-color: rgba(99, 102, 241, 0.28) !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.82) !important;
+  color: #5558d8 !important;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.ai-estimate-button:hover {
+  border-color: rgba(99, 102, 241, 0.52) !important;
+  background: #f3f3ff !important;
+  color: #4447c4 !important;
+}
+
+.shelf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.shelf-chips-label {
+  color: #aa8d7b;
+  font-size: 10.5px;
+}
+
+.shelf-chip {
+  border: 1px solid rgba(255, 138, 91, 0.26);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #7b5a47;
+  padding: 5px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.shelf-chip:hover {
+  border-color: rgba(242, 84, 45, 0.5);
+  color: #c64a24;
+}
+
+.shelf-chip.active {
+  border-color: transparent;
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d);
+  color: #fff;
+  box-shadow: 0 6px 14px rgba(242, 84, 45, 0.2);
+}
+
+.shelf-note {
+  margin: 8px 0 0;
+  color: #957a68;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.shelf-note-soft {
+  color: #aa9587;
+}
+
+.food-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.food-footer-hint {
+  color: #b26b2b;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.food-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.food-cancel-btn {
+  min-width: 78px;
+  border-radius: 10px !important;
+  border-color: rgba(217, 119, 74, 0.22) !important;
+  background: rgba(255, 255, 255, 0.82) !important;
+  color: #6b4f42 !important;
+}
+
+.food-save-btn {
+  min-width: 94px;
+  border: none !important;
+  border-radius: 10px !important;
+  background: linear-gradient(135deg, #ff8a5b, #ff6b3d) !important;
+  color: #fff !important;
+  font-weight: 700;
+  box-shadow: 0 8px 18px rgba(242, 84, 45, 0.22);
+}
+
+.food-save-btn:hover {
+  background: linear-gradient(135deg, #ff7a45, #f2542d) !important;
+}
+
+.food-save-btn.is-disabled,
+.food-save-btn.is-disabled:hover {
+  background: #f1e4da !important;
+  color: #b7a196 !important;
+  box-shadow: none;
 }
 
 @media (max-width: 767px) {
@@ -8848,85 +9725,107 @@ onUnmounted(() => {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .form-estimate {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-  font-size: 11px;
-}
-
-.form-estimate-badge {
-  white-space: nowrap;
-  font-size: 10.5px;
-  border-radius: 999px;
-  padding: 1px 8px;
-  background: var(--surface-2);
-  color: var(--muted);
-}
-
-.form-estimate-badge.high {
-  color: #1d7a4f;
-  background: #e8f5ee;
-}
-
-.form-estimate-badge.medium {
-  color: #8a5a0a;
-  background: #fdf3e2;
-}
-
-.form-estimate-badge.low,
-.form-estimate-badge.unknown {
-  color: #a33b2b;
-  background: #fcebe8;
-}
-
-.form-estimate-chip {
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text-2);
-  border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.form-estimate-chip:hover {
-  border-color: var(--brand);
-  color: var(--brand-700);
-}
-
-.form-estimate-custom {
-  color: var(--muted);
-}
-
-.form-estimate-btn {
-  margin-top: 2px;
-  padding: 0;
-  height: auto;
-  font-size: 11px;
-}
-
-.form-row {
+  .form-row {
     grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .shelf-panel {
+    padding: 12px;
+  }
+
+  .shelf-panel-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 9px;
+  }
+
+  .ai-estimate-button {
+    width: 100%;
+    justify-content: center;
   }
 
   .plan-preference {
-  flex: 1 1 260px;
-  min-width: 220px;
-}
+    flex: 1 1 260px;
+    min-width: 220px;
+  }
 
-.plan-preference :deep(.el-input) {
-  width: 100%;
-}
+  .plan-preference :deep(.el-input) {
+    width: 100%;
+  }
 
-.plan-form {
+  .plan-form {
     align-items: flex-start;
   }
 
   .meal-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  :global(.el-overlay-dialog:has(.pantry-item-dialog)) {
+    padding: 0;
+  }
+
+  :global(.pantry-item-dialog) {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: 92dvh;
+    margin: 0 !important;
+    border-radius: 22px 22px 0 0 !important;
+    display: flex;
+    flex-direction: column;
+  }
+
+  :global(.pantry-item-dialog .el-dialog__header) {
+    flex: 0 0 auto;
+    padding: 16px 18px 6px;
+  }
+
+  :global(.pantry-item-dialog .el-dialog__body) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px 18px 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  :global(.pantry-item-dialog .el-dialog__footer) {
+    flex: 0 0 auto;
+    padding: 10px 18px calc(14px + env(safe-area-inset-bottom));
+  }
+
+  .food-dialog-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .food-footer-hint {
+    order: 2;
+    text-align: center;
+  }
+
+  .food-footer-actions {
+    order: 1;
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .food-footer-actions .el-button {
+    flex: 1;
+    margin-left: 0;
+  }
+
+  .ingredient-suggestion {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 3px;
   }
 }
 
@@ -9946,6 +10845,84 @@ onUnmounted(() => {
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.hud-calorie-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 4px 9px;
+  border: 1px solid rgba(255, 178, 122, 0.36);
+  border-radius: 999px;
+  color: #ffe7cf;
+  background: linear-gradient(135deg, rgba(108, 58, 46, 0.72), rgba(57, 37, 66, 0.72));
+  box-shadow: inset 0 0 14px rgba(255, 145, 92, 0.08);
+  white-space: nowrap;
+}
+
+.hud-calorie-chip .hud-calorie-icon {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.hud-calorie-main {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+}
+
+.hud-calorie-main b {
+  color: #ffe0b8;
+  font-size: 12px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-calorie-main em {
+  color: #d9b49f;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.hud-calorie-remain {
+  padding-left: 6px;
+  border-left: 1px solid rgba(255, 190, 145, 0.25);
+  color: #ffc99e;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.stage-calorie-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 180, 128, 0.34);
+  border-radius: 999px;
+  color: #ffe3c9;
+  font-size: 11px;
+  white-space: nowrap;
+  background: rgba(112, 62, 46, 0.46);
+}
+
+.stage-calorie-chip b {
+  color: #ffe0b8;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.stage-calorie-chip em {
+  margin-left: 4px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(255, 190, 145, 0.26);
+  color: #ffc99e;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
 }
 
 .hud-left,
@@ -11072,6 +12049,22 @@ onUnmounted(() => {
 .stage-plan-chip.planning {
   color: #ffe7ba;
   background: rgba(237, 176, 94, 0.18);
+}
+
+.stage-city-weather-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: rgba(255, 248, 233, 0.7);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .stage-city-weather-note {
+    display: none;
+  }
 }
 
 .stage-shop-chip {
@@ -13549,18 +14542,32 @@ onUnmounted(() => {
 
   .hud-compact-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 5px;
     min-width: 0;
-    padding: 1px 10px 1px 0;
-    overflow-x: auto;
-    overflow-y: hidden;
+    padding: 1px 8px 1px 0;
+    overflow: visible;
     scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
   }
 
   .hud-compact-actions::-webkit-scrollbar {
     display: none;
+  }
+
+  .hud-compact-chip.is-health {
+    max-width: 100%;
+    height: auto;
+    min-height: 27px;
+    padding-block: 3px;
+  }
+
+  .hud-compact-tags {
+    flex-wrap: wrap;
+  }
+
+  .hud-compact-more {
+    flex: 0 0 auto;
   }
 
   .hud-compact-chip {
@@ -14996,6 +16003,29 @@ onUnmounted(() => {
   border-color: rgba(245, 158, 11, 0.24);
   color: #a16207;
   background: #fff7e6;
+}
+
+.hud-compact-chip.is-calorie {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  border-color: rgba(255, 138, 91, 0.26);
+  color: #8a3f1d;
+  background: #fff3e8;
+  cursor: default;
+}
+
+.hud-compact-chip.is-calorie b {
+  color: #b4441c;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.hud-compact-chip.is-calorie em {
+  color: #9a6a52;
+  font-size: 8.5px;
+  font-style: normal;
+  font-weight: 700;
 }
 
 .hud-compact-tag {

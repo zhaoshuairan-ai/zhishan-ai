@@ -401,7 +401,7 @@ export interface AnalyzeUploadResult {
 }
 
 export interface ReportSource {
-  id: number
+  id: number | null
   title: string
   source_name: string
   source_url: string | null
@@ -1137,6 +1137,7 @@ export interface SupplyScope {
   network_name?: string
   bound_store_count: number
   bound_store_names: string[]
+  global_store_count?: number
   is_bound: boolean
   can_create_request: boolean
   permission_note: string
@@ -1166,6 +1167,20 @@ export interface SupplyInvite {
   revoked_at: string | null
   created_at: string | null
   updated_at: string | null
+  /** 真实绑定目标；未使用时为“待绑定门店/网络”。 */
+  binding_target?: string
+  binding_target_label?: string
+  binding_target_type?: 'store' | 'supplier'
+  binding_target_id?: number | null
+  binding_target_code?: string
+  binding_target_state?: 'bound' | 'unused' | 'archived'
+  binding_targets?: Array<{
+    type: 'store' | 'supplier'
+    id: number | null
+    name: string
+    code: string
+    label: string
+  }>
 }
 
 export interface SupplyStoreApplication {
@@ -1211,9 +1226,17 @@ export interface SupplyBindingRequest {
   reason: string
   status: SupplyBindingRequestStatus
   status_label: string
+  approval_mode: 'command' | 'supplier_owner'
+  approval_mode_label: string
   review_note: string
   reviewed_by_user_id: number | null
   reviewer_name: string
+  reviewer_role: 'admin' | 'supplier_owner' | 'store_self_service' | ''
+  reviewer_role_label: string
+  supplier_note: string
+  supplier_noted_by_user_id: number | null
+  supplier_noted_by_name: string
+  supplier_noted_at: string | null
   before_binding: string
   after_binding: string
   created_at: string | null
@@ -1233,7 +1256,14 @@ export interface SupplyBindingRequestSummary {
 export interface SupplyBindingRequestList {
   items: SupplyBindingRequest[]
   summary: SupplyBindingRequestSummary
+  approval_mode: 'command' | 'supplier_owner'
+  approval_mode_label: string
+  reviewer_label: string
+  owner_configured: boolean
+  is_owner: boolean
   can_review: boolean
+  can_comment: boolean
+  can_self_unbind: boolean
   can_withdraw: boolean
   status_options: Array<{ value: SupplyBindingRequestStatus; label: string }>
   type_options: Array<{ value: 'unbind' | 'adjust'; label: string }>
@@ -1273,6 +1303,7 @@ export interface SupplySupplierCollaboration {
   supply_note?: string
   unbind_requested_at?: string | null
   unbind_reason?: string
+  approval_mode?: 'command' | 'supplier_owner' | ''
   status: string
   bound_store_count: number
   bound_stores: SupplyStore[]
@@ -1367,6 +1398,28 @@ export interface SupplySession {
   unbind_requested_at?: string | null
   latest_binding_request?: SupplyBindingRequest | null
   is_network_owner?: boolean
+  binding_approval_mode?: 'command' | 'supplier_owner'
+  binding_approval_mode_label?: string
+  binding_reviewer_label?: string
+  supplier_owner_configured?: boolean
+  can_review_binding_requests?: boolean
+  can_comment_binding_requests?: boolean
+  can_self_unbind?: boolean
+  binding_blockers?: {
+    open_requests?: number
+    open_order_count: number
+    locked_batches: number
+    locked_quantity: number
+    blocked: boolean
+    message: string
+    status_counts?: Record<string, number>
+    stores?: Array<{
+      store_id: number
+      store_name: string
+      open_order_count: number
+      locked_batches: number
+    }>
+  } | null
   can_demo_switch: boolean
   demo_mode: boolean
   permission_note: string
@@ -1474,6 +1527,14 @@ export interface SupplyRequest {
   ingredient_reviewed_at?: string | null
   quantity: number
   unit: string
+  purchase_unit?: string
+  /** 后台统一保留的 kg 标准量，用于库存、备货、批次与统计。 */
+  standard_unit?: string
+  unit_factor?: number
+  standard_quantity?: number
+  allocated_standard_quantity?: number
+  /** 总部强制解绑后，原网络仍需继续处理的未完成单。 */
+  reassign_required?: boolean
   expected_at: string | null
   expected_ship_at: string | null
   urgency: SupplyUrgency
@@ -1682,6 +1743,10 @@ export interface SupplyCreateRequestPayload {
   category: string
   quantity: number
   unit: string
+  /** 采购单位对应的 kg 系数；后端会用标准库配置重新校验并计算。 */
+  unit_factor?: number
+  standard_unit?: string
+  standard_quantity?: number
   expected_at: string
   urgency: SupplyUrgency
   note: string

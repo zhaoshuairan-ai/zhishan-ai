@@ -405,7 +405,18 @@ def ensure_report(record: AnalysisRecord) -> ReportMeta:
     if report is None:
         report = ReportMeta(record_id=record.id, report_no=generate_report_no(record.id), snapshot_hash=payload_hash)
         db.session.add(report)
-        db.session.commit()
+        try:
+            db.session.commit()
+        except Exception as exc:  # 并发刷新可能同时创建，唯一约束冲突时复用已有报告
+            from sqlalchemy.exc import IntegrityError
+
+            if not isinstance(exc, IntegrityError):
+                db.session.rollback()
+                raise
+            db.session.rollback()
+            report = ReportMeta.query.filter_by(record_id=record.id).first()
+            if report is None:
+                raise
         record.report = report
     return report
 

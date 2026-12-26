@@ -194,7 +194,7 @@ def ensure_demo_user() -> dict:
         display_name="演示账号",
         password_hash=hash_password(password),
         is_demo=True,
-        default_city="北京",
+        default_city="唐山",
         created_at=utcnow(),
     )
     db.session.add(user)

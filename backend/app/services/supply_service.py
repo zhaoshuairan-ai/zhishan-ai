@@ -14,8 +14,10 @@ from sqlalchemy import or_
 from ..extensions import db
 from ..models import (
     AUDIT_ACTIONS,
+    BINDING_APPROVAL_MODES,
     BINDING_REQUEST_STATUS,
     BINDING_REQUEST_TYPES,
+    BINDING_REVIEW_ROLES,
     REQUEST_STATUS,
     SUBSTITUTE_RULES,
     SUPPLY_CATEGORIES,
@@ -35,6 +37,13 @@ from ..models import (
 from ..models.user import utcnow
 from ..utils.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from ..utils.security import hash_password
+from .supply_units import (
+    inventory_standard_quantity,
+    is_standard_ingredient,
+    resolve_unit,
+    standard_quantity as to_standard_quantity,
+    standard_to_inventory_quantity,
+)
 
 OPEN_STATUSES = ("pending", "accepted", "allocating", "shipped")
 NEAR_EXPIRY_DAYS = 3
@@ -156,6 +165,7 @@ class SupplyScope:
             "network_name": supplier.name if supplier else "",
             "bound_store_count": bound_count,
             "bound_store_names": bound_names,
+            "global_store_count": Store.query.count() if self.role == "supplier" else bound_count,
             "is_bound": self.is_bound,
             "can_create_request": bool(self.role == "store" and self.is_bound),
             "permission_note": DEMO_PERMISSION_NOTE,
@@ -529,6 +539,15 @@ def identity_for_user(user) -> dict:
             .first()
         )
 
+    approval_scope = SupplyScope(role=role, store=store, supplier=network_supplier)
+    approval_context = binding_approval_context(approval_scope, user)
+    if role == "store" and store:
+        current_blockers = binding_blockers(store)
+    elif role == "supplier" and network_supplier:
+        current_blockers = binding_network_blockers(network_supplier)
+    else:
+        current_blockers = None
+
     return {
         "role": role,
         "role_label": SUPPLY_ROLE_LABELS.get(role, role),
@@ -561,6 +580,14 @@ def identity_for_user(user) -> dict:
             and supplier
             and (supplier.owner_user_id is None or supplier.owner_user_id == user.id)
         ),
+        "binding_approval_mode": approval_context["approval_mode"],
+        "binding_approval_mode_label": approval_context["approval_mode_label"],
+        "binding_reviewer_label": approval_context["reviewer_label"],
+        "supplier_owner_configured": approval_context["owner_configured"],
+        "can_review_binding_requests": approval_context["can_review"],
+        "can_comment_binding_requests": approval_context["can_comment"],
+        "can_self_unbind": approval_context["can_self_unbind"],
+        "binding_blockers": current_blockers,
         # 仅指挥台演示管理员在门户内看到快捷演示入口；门店/供货商账号门户内不出现切换。
         "can_demo_switch": bool(getattr(user, "is_demo", False)),
         "demo_mode": bool(current_app.config.get("SUPPLY_DEMO_MODE", False)),
@@ -772,6 +799,10 @@ def register_enterprise_account(payload: dict, *, ip: str = "") -> dict:
             raise ConflictError("该供货网络名称已存在，请更换")
         now = utcnow()
         sup_code = _generate_supplier_invite_code()
+        inherited_mode = configured_binding_approval_mode()
+        existing_network = SupplySupplier.query.order_by(SupplySupplier.id.asc()).first()
+        if existing_network and existing_network.approval_mode in BINDING_APPROVAL_MODES:
+            inherited_mode = existing_network.approval_mode
         supplier = SupplySupplier(
             name=network_name,
             invite_code=sup_code,
@@ -779,6 +810,7 @@ def register_enterprise_account(payload: dict, *, ip: str = "") -> dict:
             contact_name=contact_name,
             phone=phone,
             address=address,
+            approval_mode=inherited_mode,
             status="active",
             created_at=now,
             updated_at=now,
@@ -1214,8 +1246,106 @@ def record_view(actor: dict | None, scope: SupplyScope) -> None:
     )
 
 
+def _invite_targets(invite: SupplyInvite) -> list[dict]:
+    """把邀请码核销记录还原成真实的门店/供货网络绑定目标。
+
+    邀请码本身只记录 used_count，真实门店在 supply_invite_uses 里；这里统一回填，
+    避免前端拿“示例门店”硬编码冒充绑定对象。
+    """
+    uses = (
+        SupplyInviteUse.query.filter_by(invite_id=invite.id)
+        .order_by(SupplyInviteUse.used_at.asc(), SupplyInviteUse.id.asc())
+        .all()
+    )
+    targets: list[dict] = []
+    seen: set[str] = set()
+    for use in uses:
+        if use.store_id or use.store_name:
+            store = db.session.get(Store, use.store_id) if use.store_id else None
+            name = (store.name if store else use.store_name or "").strip()
+            if not name:
+                continue
+            code = (store.code if store else "").strip()
+            key = f"store:{use.store_id or name}"
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append(
+                {
+                    "type": "store",
+                    "id": use.store_id,
+                    "name": name,
+                    "code": code,
+                    "label": f"{name} {code}".strip(),
+                }
+            )
+        elif use.supplier_id or use.supplier_name:
+            supplier = (
+                db.session.get(SupplySupplier, use.supplier_id) if use.supplier_id else None
+            )
+            name = (supplier.name if supplier else use.supplier_name or "").strip()
+            if not name:
+                continue
+            key = f"supplier:{use.supplier_id or name}"
+            if key in seen:
+                continue
+            seen.add(key)
+            targets.append(
+                {
+                    "type": "supplier",
+                    "id": use.supplier_id,
+                    "name": name,
+                    "code": "",
+                    "label": name,
+                }
+            )
+    return targets
+
+
+def _invite_public(invite: SupplyInvite) -> dict:
+    data = invite.to_public()
+    targets = _invite_targets(invite)
+    if not targets and invite.code_type == "supplier" and invite.supplier:
+        targets = [
+            {
+                "type": "supplier",
+                "id": invite.supplier_id,
+                "name": invite.supplier.name,
+                "code": "",
+                "label": invite.supplier.name,
+            }
+        ]
+    if targets:
+        first = targets[0]
+        suffix = f" 等 {len(targets)} 家" if len(targets) > 1 and first["type"] == "store" else ""
+        data["binding_target"] = f"{first['label']}{suffix}"
+        data["binding_target_label"] = data["binding_target"]
+        data["binding_target_type"] = first["type"]
+        data["binding_target_id"] = first["id"]
+        data["binding_target_code"] = first["code"]
+        data["binding_target_state"] = "bound"
+    elif invite.code_type == "store" and invite.used_count > 0:
+        data["binding_target"] = "历史核销记录已归档"
+        data["binding_target_label"] = data["binding_target"]
+        data["binding_target_type"] = "store"
+        data["binding_target_id"] = None
+        data["binding_target_code"] = ""
+        data["binding_target_state"] = "archived"
+    else:
+        data["binding_target"] = (
+            "待绑定门店" if invite.code_type == "store" else "待绑定供货网络"
+        )
+        data["binding_target_label"] = data["binding_target"]
+        data["binding_target_type"] = invite.code_type
+        data["binding_target_id"] = None
+        data["binding_target_code"] = ""
+        data["binding_target_state"] = "unused"
+    data["binding_targets"] = targets
+    return data
+
+
 def _invite_public_list(invites: list[SupplyInvite]) -> list[dict]:
-    return [invite.to_public() for invite in invites]
+    return [_invite_public(invite) for invite in invites]
 
 
 def list_invites(
@@ -1303,7 +1433,7 @@ def create_invite(
         commit=False,
     )
     db.session.commit()
-    return {"invite": invite.to_public()}
+    return {"invite": _invite_public(invite)}
 
 
 def refresh_invite(
@@ -1345,7 +1475,7 @@ def refresh_invite(
         commit=False,
     )
     db.session.commit()
-    return {"invite": invite.to_public(), "reset": reset}
+    return {"invite": _invite_public(invite), "reset": reset}
 
 
 def revoke_invite(
@@ -1357,6 +1487,8 @@ def revoke_invite(
     _require_admin_or_supplier(scope)
     invite = _invite_or_404(invite_id)
     _assert_invite_manageable(scope, invite, actor)
+    if invite.status == "revoked":
+        raise ConflictError("邀请码已作废，不可重复作废；如需继续邀请请生成新码")
     invite.status = "revoked"
     invite.revoked_at = utcnow()
     invite.updated_at = utcnow()
@@ -1368,11 +1500,11 @@ def revoke_invite(
         object_type="invite",
         object_id=invite.id,
         object_no=invite.code,
-        detail="作废邀请码",
+        detail="作废邀请码；旧码立即失效，已绑定门店/网络与历史审计保留",
         commit=False,
     )
     db.session.commit()
-    return {"invite": invite.to_public()}
+    return {"invite": _invite_public(invite)}
 
 
 def _find_invite(code: str, code_type: str) -> SupplyInvite:
@@ -1647,6 +1779,180 @@ def update_contact_profile(user, payload: dict, *, scope: SupplyScope) -> dict:
     }
 
 
+def configured_binding_approval_mode() -> str:
+    """部署级默认模式；数据库为空时使用，兼容无指挥台的独立部署。"""
+    mode = str(current_app.config.get("SUPPLY_BINDING_APPROVAL_MODE") or "command").strip().lower()
+    return mode if mode in BINDING_APPROVAL_MODES else "command"
+
+
+def effective_binding_approval_mode(supplier: SupplySupplier | None = None) -> str:
+    """网络显式配置优先，否则沿用部署默认；任何非法值都退回三端模式。"""
+    mode = str(getattr(supplier, "approval_mode", "") or "").strip().lower()
+    if mode in BINDING_APPROVAL_MODES:
+        return mode
+    return configured_binding_approval_mode()
+
+
+def _binding_scope_supplier(scope: SupplyScope | None) -> SupplySupplier | None:
+    if scope is None:
+        return None
+    if scope.role == "supplier":
+        return scope.supplier
+    if scope.role == "store":
+        return scope.supplier
+    return scope.supplier
+
+
+def binding_approval_context(
+    scope: SupplyScope | None, user=None, *, mode: str | None = None
+) -> dict:
+    """统一计算当前审批角色，避免前端各页面各自推断权限。"""
+    supplier = _binding_scope_supplier(scope)
+    effective = mode if mode in BINDING_APPROVAL_MODES else effective_binding_approval_mode(supplier)
+    is_admin = bool(scope and scope.role == "admin")
+    if is_admin and mode not in BINDING_APPROVAL_MODES:
+        # 指挥台展示全局模式；只有全部网络一致时才显示该模式，否则按部署默认展示。
+        modes = {
+            effective_binding_approval_mode(row)
+            for row in SupplySupplier.query.all()
+        }
+        effective = modes.pop() if len(modes) == 1 else configured_binding_approval_mode()
+    owner_configured = bool(supplier and supplier.owner_user_id)
+    is_owner = bool(
+        supplier
+        and owner_configured
+        and getattr(user, "id", None) == supplier.owner_user_id
+    )
+    can_review = is_admin or (effective == "supplier_owner" and is_owner)
+    can_comment = bool(scope and scope.role == "supplier" and supplier)
+    can_self_unbind = bool(
+        scope
+        and scope.role == "store"
+        and scope.store
+        and scope.store.supplier_id
+        and effective == "supplier_owner"
+        and not owner_configured
+    )
+    if is_admin:
+        reviewer_label = "总部指挥台"
+    elif effective == "supplier_owner":
+        reviewer_label = "供货网络 Owner" if owner_configured else "门店自助（网络未配置 Owner）"
+    else:
+        reviewer_label = "总部指挥台"
+    return {
+        "approval_mode": effective,
+        "approval_mode_label": BINDING_APPROVAL_MODES.get(effective, effective),
+        "reviewer_label": reviewer_label,
+        "owner_configured": owner_configured,
+        "is_owner": is_owner,
+        "can_review": can_review,
+        "can_comment": can_comment,
+        "can_self_unbind": can_self_unbind,
+    }
+
+
+def binding_blockers(store: Store | None) -> dict:
+    """未完成订单与锁定批次是解绑硬约束；只统计，不清理任何历史数据。"""
+    if store is None:
+        return {
+            "open_requests": 0,
+            "open_order_count": 0,
+            "locked_batches": 0,
+            "locked_quantity": 0.0,
+            "blocked": False,
+            "message": "",
+        }
+    status_counts = {
+        status: SupplyRequest.query.filter_by(store_id=store.id, status=status).count()
+        for status in OPEN_STATUSES
+    }
+    open_order_count = sum(status_counts.values())
+    inventory_rows = SupplyInventory.query.filter_by(store_id=store.id).all()
+    locked_batches = sum(
+        1 for item in inventory_rows if float(item.reserved_quantity or 0) > 0
+    )
+    locked_quantity = round(
+        sum(max(0.0, float(item.reserved_quantity or 0)) for item in inventory_rows), 3
+    )
+    blocked = bool(open_order_count or locked_batches)
+    return {
+        "open_requests": status_counts["pending"],
+        "open_order_count": open_order_count,
+        "status_counts": status_counts,
+        "locked_batches": locked_batches,
+        "locked_quantity": locked_quantity,
+        "blocked": blocked,
+        "message": (
+            "存在未完成订单/锁定批次，需先处理或由供货商确认"
+            if blocked
+            else ""
+        ),
+    }
+
+
+def binding_network_blockers(supplier: SupplySupplier | None, stores: list[Store] | None = None) -> dict:
+    rows = stores if stores is not None else (
+        Store.query.filter_by(supplier_id=supplier.id).all() if supplier else []
+    )
+    totals = {
+        "open_order_count": 0,
+        "locked_batches": 0,
+        "locked_quantity": 0.0,
+        "blocked": False,
+        "stores": [],
+    }
+    for store in rows:
+        detail = binding_blockers(store)
+        if not detail["blocked"]:
+            continue
+        totals["open_order_count"] += detail["open_order_count"]
+        totals["locked_batches"] += detail["locked_batches"]
+        totals["locked_quantity"] += detail["locked_quantity"]
+        totals["stores"].append(
+            {
+                "store_id": store.id,
+                "store_name": store.name,
+                "open_order_count": detail["open_order_count"],
+                "locked_batches": detail["locked_batches"],
+            }
+        )
+    totals["locked_quantity"] = round(totals["locked_quantity"], 3)
+    totals["blocked"] = bool(totals["open_order_count"] or totals["locked_batches"])
+    totals["message"] = (
+        "存在未完成订单/锁定批次，需先处理或由供货商确认"
+        if totals["blocked"]
+        else ""
+    )
+    return totals
+
+
+def assert_binding_not_blocked(store: Store | None) -> None:
+    detail = binding_blockers(store)
+    if detail["blocked"]:
+        raise ConflictError(detail["message"], details={"binding_blockers": detail})
+
+
+def _binding_reviewer(
+    item: SupplyBindingRequest, scope: SupplyScope | None, user
+) -> tuple[bool, str]:
+    """返回 (是否可审, 实际操作角色)；总部始终兜底，Owner 仅限本网络。"""
+    if scope is not None and scope.role == "admin":
+        return True, "admin"
+    supplier = item.supplier
+    if (
+        scope is not None
+        and scope.role == "supplier"
+        and scope.supplier is not None
+        and supplier is not None
+        and scope.supplier.id == supplier.id
+        and effective_binding_approval_mode(supplier) == "supplier_owner"
+        and supplier.owner_user_id is not None
+        and supplier.owner_user_id == getattr(user, "id", None)
+    ):
+        return True, "supplier_owner"
+    return False, ""
+
+
 def _binding_request_or_404(request_id: int) -> SupplyBindingRequest:
     item = db.session.get(SupplyBindingRequest, request_id)
     if item is None:
@@ -1683,7 +1989,7 @@ def binding_request_summary(scope: SupplyScope | None) -> dict:
 
 
 def list_binding_requests(
-    *, status: str = "", scope: SupplyScope | None = None
+    *, status: str = "", scope: SupplyScope | None = None, user=None
 ) -> dict:
     """按登录作用域返回解绑/调整申请；门店看本店，供货商看本网络，总部看全部。"""
     if status and status not in BINDING_REQUEST_STATUS:
@@ -1692,17 +1998,94 @@ def list_binding_requests(
     if status:
         query = query.filter(SupplyBindingRequest.status == status)
     rows = query.order_by(SupplyBindingRequest.created_at.desc(), SupplyBindingRequest.id.desc()).limit(120).all()
+    context = binding_approval_context(scope, user)
     return {
         "items": [item.to_public() for item in rows],
         "summary": binding_request_summary(scope),
-        "can_review": bool(scope and scope.role == "admin"),
+        "can_review": context["can_review"],
+        "can_comment": context["can_comment"],
         "can_withdraw": bool(scope and scope.role in ("store", "supplier")),
+        **{
+            key: context[key]
+            for key in (
+                "approval_mode",
+                "approval_mode_label",
+                "reviewer_label",
+                "owner_configured",
+                "is_owner",
+                "can_self_unbind",
+            )
+        },
         "status_options": [
             {"value": key, "label": label} for key, label in BINDING_REQUEST_STATUS.items()
         ],
         "type_options": [
             {"value": key, "label": label} for key, label in BINDING_REQUEST_TYPES.items()
         ],
+    }
+
+
+def ensure_demo_binding_request(*, user, scope: SupplyScope) -> dict:
+    """指挥台一键生成/重置一条待审批申请，保证评委可完整演示审批闭环。
+
+    这是演示数据入口：只补一条 pending 申请，不改变门店的真实绑定，也不写正式审计，
+    因此不会推高“审计累计/今日”口径；正式审批通过/驳回仍走 review_binding_request。
+    """
+    if scope.role != "admin":
+        raise ForbiddenError("只有总部指挥台可以生成演示待审批记录")
+    bound_stores = (
+        Store.query.filter(Store.supplier_id.isnot(None))
+        .order_by(Store.id.asc())
+        .all()
+    )
+    if not bound_stores:
+        raise ConflictError("当前没有已绑定门店，无法生成解绑审批演示")
+    preferred = sorted(
+        bound_stores,
+        key=lambda store: (
+            0 if store.name == "社区店" else 1 if store.name == "城东店" else 2,
+            store.id,
+        ),
+    )
+    for store in preferred:
+        pending = SupplyBindingRequest.query.filter_by(
+            store_id=store.id, requester_role="store", status="pending"
+        ).first()
+        if pending:
+            return {
+                "created": False,
+                "request": pending.to_public(),
+                "message": f"已有待审批申请 {pending.request_no}，可直接演示通过/驳回闭环",
+            }
+    store = preferred[0]
+    supplier = store.supplier
+    if supplier is None:
+        raise ConflictError("演示门店未绑定供货网络，无法生成解绑审批")
+    now = utcnow()
+    item = SupplyBindingRequest(
+        request_no=_next_binding_request_no(),
+        requester_role="store",
+        requester_user_id=None,
+        requester_name=store.manager or "演示店长",
+        requester_phone=store.phone or "",
+        store_id=store.id,
+        supplier_id=supplier.id,
+        request_type="unbind",
+        reason=f"演示：{store.name}申请调整供货网络，等待审批闭环",
+        status="pending",
+        approval_mode=effective_binding_approval_mode(supplier),
+        before_binding=f"{store.name} → {supplier.name}",
+        created_at=now,
+        updated_at=now,
+    )
+    store.unbind_requested_at = now
+    store.unbind_reason = item.reason
+    db.session.add(item)
+    db.session.commit()
+    return {
+        "created": True,
+        "request": item.to_public(),
+        "message": f"已生成待审批申请 {item.request_no}，可在通过/驳回后查看门店端与供货商端同步",
     }
 
 
@@ -1721,10 +2104,61 @@ def request_enterprise_unbind(user, payload: dict, *, scope: SupplyScope) -> dic
             store_id=store.id, requester_role="store", status="pending"
         ).first()
         if pending:
-            raise ConflictError("本店已有待总部审批的申请，请先等待结果或撤回后重提")
+            raise ConflictError("本店已有待审批的申请，请先等待结果或撤回后重提")
         supplier = store.supplier
         request_type = request_type if request_type in BINDING_REQUEST_TYPES else "unbind"
         before = f"{store.name} → {supplier.name if supplier else '未绑定供货网络'}"
+        approval_context = binding_approval_context(scope, user)
+        if approval_context["can_self_unbind"]:
+            # 双端模式下连供货商 Owner 都没有时，门店可在无未完成订单/锁定批次时
+            # 直接解绑；仍写申请记录与审计，历史订单、库存、批次、审计全部保留。
+            assert_binding_not_blocked(store)
+            item = SupplyBindingRequest(
+                request_no=_next_binding_request_no(),
+                requester_role="store",
+                requester_user_id=user.id,
+                requester_name=store.manager or getattr(user, "display_name", "") or store.name,
+                requester_phone=store.phone or getattr(user, "phone", "") or "",
+                store_id=store.id,
+                supplier_id=store.supplier_id,
+                request_type=request_type,
+                reason=reason or "门店申请调整供货网络",
+                status="approved",
+                approval_mode=approval_context["approval_mode"],
+                review_note="当前供货网络未配置 Owner，门店在无未完成订单/锁定批次时自助解绑",
+                reviewer_role="store_self_service",
+                reviewer_name="门店自助",
+                before_binding=before,
+                after_binding=f"{store.name} → 未绑定（门店自助解绑，可使用新邀请码重新绑定）",
+                created_at=now,
+                reviewed_at=now,
+                updated_at=now,
+            )
+            store.supplier_id = None
+            store.supplier_bound_at = None
+            store.unbind_requested_at = None
+            store.unbind_reason = ""
+            store.updated_at = now
+            db.session.add(item)
+            db.session.flush()
+            record_audit(
+                actor=actor_from_user(user),
+                action="self_service_unbind",
+                scope=scope,
+                store=store,
+                supplier=supplier,
+                object_type="binding_request",
+                object_id=item.id,
+                object_no=item.request_no,
+                detail=f"门店自助解绑：{before}；当前网络未配置供货商 Owner；历史订单、库存、批次与审计全部保留",
+                commit=False,
+            )
+            db.session.commit()
+            return {
+                "message": "已自助解绑；原绑定、历史订单与批次均保留，可使用新的 ST 邀请码重新绑定",
+                "request": item.to_public(),
+                "session": identity_for_user(user),
+            }
         item = SupplyBindingRequest(
             request_no=_next_binding_request_no(),
             requester_role="store",
@@ -1736,6 +2170,7 @@ def request_enterprise_unbind(user, payload: dict, *, scope: SupplyScope) -> dic
             request_type=request_type,
             reason=reason or "门店申请调整供货网络",
             status="pending",
+            approval_mode=approval_context["approval_mode"],
             before_binding=before,
             created_at=now,
         )
@@ -1769,9 +2204,14 @@ def request_enterprise_unbind(user, payload: dict, *, scope: SupplyScope) -> dic
             supplier_id=supplier.id, requester_role="supplier", status="pending"
         ).first()
         if pending:
-            raise ConflictError("本供货网络已有待总部审批的申请，请先等待结果或撤回后重提")
+            raise ConflictError("本供货网络已有待审批的申请，请先等待结果或撤回后重提")
         request_type = request_type if request_type in BINDING_REQUEST_TYPES else "adjust"
         before = f"{supplier.name} · 供货网络绑定关系"
+        approval_context = binding_approval_context(scope, user)
+        if approval_context["approval_mode"] == "supplier_owner" and not approval_context["owner_configured"]:
+            raise ConflictError(
+                "当前供货网络未配置 Owner，无法提交需 Owner 终审的调整申请；请联系总部处理"
+            )
         item = SupplyBindingRequest(
             request_no=_next_binding_request_no(),
             requester_role="supplier",
@@ -1782,6 +2222,7 @@ def request_enterprise_unbind(user, payload: dict, *, scope: SupplyScope) -> dic
             request_type=request_type,
             reason=reason or "供货商申请调整绑定关系",
             status="pending",
+            approval_mode=approval_context["approval_mode"],
             before_binding=before,
             created_at=now,
         )
@@ -1859,17 +2300,24 @@ def review_binding_request(
     user,
     scope: SupplyScope,
 ) -> dict:
-    """总部审批解绑/调整申请；通过门店申请时才真正清除绑定。"""
-    _require_role(scope, "admin")
+    """总部或供货商 Owner 审批解绑/调整申请；通过门店申请时才真正清除绑定。"""
     decision = str(decision or "").strip().lower()
     if decision not in ("approve", "reject"):
         raise ValidationError("审批结果只能是通过或驳回")
     item = _binding_request_or_404(request_id)
+    can_review, reviewer_role = _binding_reviewer(item, scope, user)
+    if not can_review:
+        raise ForbiddenError(
+            "当前审批模式下只有总部指挥台或本供货网络 Owner 可以审批绑定申请"
+        )
     if item.status != "pending":
         raise ConflictError("该申请已处理，不能重复审批")
     note = str(note or "").strip()[:300]
+    if decision == "reject" and not note:
+        raise ValidationError("驳回必须填写原因")
     before = item.before_binding or "原绑定关系"
     after = before
+    reviewer_label = BINDING_REVIEW_ROLES.get(reviewer_role, "审批人")
     action = "approve_unbind_request" if decision == "approve" else "reject_unbind_request"
     if decision == "approve" and item.requester_role == "store":
         store = item.store
@@ -1877,16 +2325,20 @@ def review_binding_request(
             raise NotFoundError("申请关联门店不存在")
         if store.supplier_id != item.supplier_id:
             raise ConflictError("门店当前绑定关系已变化，请驳回后重新提交申请")
-        after = f"{store.name} → 未绑定（总部审批通过，可使用新邀请码重新绑定）"
+        assert_binding_not_blocked(store)
+        after = f"{store.name} → 未绑定（{reviewer_label}审批通过，可使用新邀请码重新绑定）"
         store.supplier_id = None
         store.supplier_bound_at = None
         store.unbind_requested_at = None
         store.unbind_reason = ""
         store.updated_at = utcnow()
     elif decision == "approve" and item.requester_role == "supplier":
-        # 供货网络自身没有“直接解绑所有门店”的语义；通过只记录总部受理，
-        # 具体门店关系由总部在供货网络页重新分配，避免误伤历史订单。
-        after = f"{item.supplier.name if item.supplier else '供货网络'} · 等待总部重新分配绑定关系"
+        # 供货网络自身没有“直接解绑所有门店”的语义；通过只记录受理，
+        # 具体门店关系由总部/网络 Owner 重新分配，避免误伤历史订单。
+        blockers = binding_network_blockers(item.supplier)
+        if blockers["blocked"]:
+            raise ConflictError(blockers["message"], details={"binding_blockers": blockers})
+        after = f"{item.supplier.name if item.supplier else '供货网络'} · 等待重新分配绑定关系"
         if item.supplier:
             item.supplier.unbind_requested_at = None
             item.supplier.unbind_reason = ""
@@ -1899,9 +2351,14 @@ def review_binding_request(
             item.supplier.unbind_reason = ""
         after = f"{before}（申请驳回，保持原绑定关系）"
     item.status = "approved" if decision == "approve" else "rejected"
-    item.review_note = note or ("总部已通过解绑/调整申请" if decision == "approve" else "总部驳回申请")
+    item.review_note = note or (
+        f"{reviewer_label}已通过解绑/调整申请"
+        if decision == "approve"
+        else f"{reviewer_label}驳回申请"
+    )
     item.reviewed_by_user_id = getattr(user, "id", None)
     item.reviewer_name = getattr(user, "display_name", "") or getattr(user, "username", "")
+    item.reviewer_role = reviewer_role
     item.reviewed_at = utcnow()
     item.after_binding = after
     record_audit(
@@ -1913,23 +2370,119 @@ def review_binding_request(
         object_type="binding_request",
         object_id=item.id,
         object_no=item.request_no,
-        detail=f"{'通过' if decision == 'approve' else '驳回'}绑定申请：{before} → {after}；审批备注：{item.review_note}",
+        detail=(
+            f"{reviewer_label}{'通过' if decision == 'approve' else '驳回'}绑定申请："
+            f"{before} → {after}；审批备注：{item.review_note}"
+        ),
+        commit=False,
+    )
+    db.session.commit()
+    if decision == "approve" and item.requester_role == "store":
+        message = "申请已通过，门店绑定已解除"
+    elif decision == "approve":
+        message = "申请已通过，将继续处理重新分配"
+    else:
+        message = "申请已驳回，申请人可修改原因后重新提交"
+    return {
+        "message": message,
+        "request": item.to_public(),
+        "summary": binding_request_summary(scope),
+    }
+
+
+def comment_binding_request(
+    request_id: int, *, note: str, user, scope: SupplyScope
+) -> dict:
+    """供货商对绑定申请提交处理意见/异议备注；不改变状态与审批结果。"""
+    if scope is None or scope.role != "supplier" or scope.supplier is None:
+        raise ForbiddenError("只有供货商端可以提交绑定申请处理意见")
+    item = _binding_request_or_404(request_id)
+    if item.supplier_id != scope.supplier.id:
+        raise ForbiddenError("只能对本供货网络的申请提交处理意见")
+    if item.status != "pending":
+        raise ConflictError("该申请已处理，不能再提交处理意见")
+    text = str(note or "").strip()
+    if not text:
+        raise ValidationError("请填写处理意见/异议备注")
+    item.supplier_note = text[:300]
+    item.supplier_noted_by_user_id = getattr(user, "id", None)
+    item.supplier_noted_by_name = (
+        getattr(user, "display_name", "") or getattr(user, "username", "")
+    )
+    item.supplier_noted_at = utcnow()
+    item.updated_at = utcnow()
+    record_audit(
+        actor=actor_from_user(user),
+        action="comment_binding_request",
+        scope=scope,
+        store=item.store,
+        supplier=item.supplier,
+        object_type="binding_request",
+        object_id=item.id,
+        object_no=item.request_no,
+        detail=f"供货商提交处理意见，不改变审批状态：{item.supplier_note}",
         commit=False,
     )
     db.session.commit()
     return {
-        "message": "申请已通过，门店绑定已解除" if decision == "approve" and item.requester_role == "store" else (
-            "申请已通过，总部将继续处理重新分配" if decision == "approve" else "申请已驳回，门店可重新提交"
-        ),
+        "message": "处理意见已记录，审批状态不变",
         "request": item.to_public(),
         "summary": binding_request_summary(scope),
+    }
+
+
+def set_binding_approval_mode(
+    mode: str, *, user, scope: SupplyScope
+) -> dict:
+    """指挥台切换三端/双端审批模式；同时同步尚未处理的申请，避免入口错位。"""
+    _require_role(scope, "admin")
+    normalized = str(mode or "").strip().lower()
+    if normalized not in BINDING_APPROVAL_MODES:
+        raise ValidationError("审批模式只能是 command 或 supplier_owner")
+    suppliers = SupplySupplier.query.all()
+    for supplier in suppliers:
+        supplier.approval_mode = normalized
+        supplier.updated_at = utcnow()
+    pending_requests = SupplyBindingRequest.query.filter_by(status="pending").all()
+    for item in pending_requests:
+        item.approval_mode = normalized
+        item.updated_at = utcnow()
+    record_audit(
+        actor=actor_from_user(user),
+        action="update_binding_approval_mode",
+        scope=scope,
+        object_type="binding_approval_mode",
+        object_no=normalized,
+        detail=(
+            f"切换绑定申请审批模式为「{BINDING_APPROVAL_MODES[normalized]}」；"
+            f"同步 {len(pending_requests)} 条待审批申请，历史绑定与订单不变"
+        ),
+        commit=False,
+    )
+    db.session.commit()
+    return {
+        "message": (
+            "已切换为三端模式：供货商只读，总部指挥台终审"
+            if normalized == "command"
+            else "已切换为双端模式：本网络 Owner 可终审，无 Owner 时门店按规则自助解绑"
+        ),
+        "approval_mode": normalized,
+        "approval_mode_label": BINDING_APPROVAL_MODES[normalized],
+        "pending_count": len(pending_requests),
     }
 
 
 def list_unbound_accounts() -> list[dict]:
     """指挥台可选择尚未绑定企业的普通账号进行分配。"""
     users = (
-        User.query.filter(User.role == "user", User.supply_role.is_(None))
+        User.query.filter(
+            User.role == "user",
+            User.supply_role.is_(None),
+            # 只展示企业版注册后尚未分配身份的真实账号；家庭端账号与演示账号
+            # 不属于企业待分配池，否则会把“0 个待分配”显示成大量家庭账号。
+            User.enterprise_portal.isnot(None),
+            User.is_demo.is_(False),
+        )
         .order_by(User.created_at.desc())
         .limit(100)
         .all()
@@ -2049,7 +2602,7 @@ def join_collaboration(
     refreshed = resolve_scope(role="store", store_id=store.id, supplier_id=supplier.id)
     return {
         "already_bound": already_bound,
-        "invite": invite.to_public(),
+        "invite": _invite_public(invite),
         "collaboration": collaboration_payload(refreshed),
         "message": "已加入企业协同" if not already_bound else "门店已在该供货商的协同范围内",
     }
@@ -2096,7 +2649,7 @@ def join_supplier_network(
     )
     return {
         "already_bound": already,
-        "invite": invite.to_public(),
+        "invite": _invite_public(invite),
         "supplier_id": supplier.id,
         "collaboration": collaboration_payload(refreshed),
         "message": "已绑定供货网络" if not already else "已在该供货网络内",
@@ -2374,9 +2927,18 @@ def unbind_store(
     actor: dict | None = None,
 ) -> dict:
     if scope is None or scope.role != "admin":
-        raise ForbiddenError("门店/供货商不能单方面解绑；请提交总部审批，仅指挥台管理员可强制解绑")
+        raise ForbiddenError("门店/供货商不能单方面解绑；请提交审批，仅指挥台管理员可强制解绑")
     store = _store_or_404(store_id)
     old_supplier = store.supplier
+    # 总部强制解绑保留处理未完成单的能力：不再用未完成订单/锁定批次阻断，
+    # 而是把未完成单标记为“待重新分配”，原供货网络仍可继续处理。
+    open_requests = SupplyRequest.query.filter(
+        SupplyRequest.store_id == store.id,
+        SupplyRequest.status.in_(OPEN_STATUSES),
+    ).all()
+    for request in open_requests:
+        request.reassign_required = True
+        request.updated_at = utcnow()
     store.supplier_id = None
     store.supplier_bound_at = None
     store.unbind_requested_at = None
@@ -2391,6 +2953,7 @@ def unbind_store(
         request.review_note = "总部执行强制解绑，申请一并办结"
         request.reviewed_by_user_id = (actor or {}).get("id")
         request.reviewer_name = (actor or {}).get("display_name", "")
+        request.reviewer_role = "admin"
         request.reviewed_at = utcnow()
         request.after_binding = f"{store.name} → 未绑定（总部强制解绑）"
         request.updated_at = utcnow()
@@ -2406,7 +2969,8 @@ def unbind_store(
         object_no=store.code,
         detail=(
             f"总部强制解除门店「{store.name}」与供货网络「{old_supplier.name if old_supplier else '—'}」的绑定；"
-            f"历史订单、库存、批次与审计全部保留；同时办结 {len(pending_requests)} 条待审批申请"
+            f"历史订单、库存、批次与审计全部保留；{len(open_requests)} 条未完成单转待重新分配；"
+            f"同时办结 {len(pending_requests)} 条待审批申请"
         ),
         commit=False,
     )
@@ -2441,25 +3005,35 @@ def list_audit_logs(
     page: int = 1,
     per_page: int = 20,
 ) -> dict:
-    _require_role(scope, "admin")
+    if scope is None or scope.role not in ("admin", "supplier"):
+        raise ForbiddenError("当前账号角色无权查看审计日志")
     query = SupplyAuditLog.query
-    if role:
-        query = query.filter(SupplyAuditLog.role == role)
-    if scope_type == "global":
-        query = query.filter(
-            SupplyAuditLog.store_id.is_(None),
-            SupplyAuditLog.supplier_id.is_(None),
-        )
-    elif scope_type == "store":
-        query = query.filter(SupplyAuditLog.store_id.isnot(None))
-    elif scope_type == "supplier":
-        # 网络级操作不绑定具体门店；门店绑定记录归入门店范围，避免双重计数。
-        query = query.filter(
-            SupplyAuditLog.supplier_id.isnot(None),
-            SupplyAuditLog.store_id.is_(None),
-        )
-    if store_id:
-        query = query.filter(SupplyAuditLog.store_id == store_id)
+    if scope.role == "supplier":
+        # 供货商只能读本网络日志；门店级订单日志同时带 supplier_id，仍归本网络可见。
+        if scope.supplier is None:
+            raise ForbiddenError("当前账号尚未绑定供货网络")
+        query = query.filter(SupplyAuditLog.supplier_id == scope.supplier.id)
+        role = ""
+        scope_type = ""
+        store_id = None
+    else:
+        if role:
+            query = query.filter(SupplyAuditLog.role == role)
+        if scope_type == "global":
+            query = query.filter(
+                SupplyAuditLog.store_id.is_(None),
+                SupplyAuditLog.supplier_id.is_(None),
+            )
+        elif scope_type == "store":
+            query = query.filter(SupplyAuditLog.store_id.isnot(None))
+        elif scope_type == "supplier":
+            # 网络级操作不绑定具体门店；门店绑定记录归入门店范围，避免双重计数。
+            query = query.filter(
+                SupplyAuditLog.supplier_id.isnot(None),
+                SupplyAuditLog.store_id.is_(None),
+            )
+        if store_id:
+            query = query.filter(SupplyAuditLog.store_id == store_id)
     if action:
         query = query.filter(SupplyAuditLog.action == action)
     if result:
@@ -2504,7 +3078,9 @@ def list_audit_logs(
         "pages": math.ceil(total / per_page) if total else 0,
         "action_counts": action_counts,
         "actions": AUDIT_ACTIONS,
-        "summary": _audit_summary(),
+        "summary": _audit_summary(
+            supplier_id=scope.supplier.id if scope.role == "supplier" and scope.supplier else None
+        ),
     }
 
 
@@ -2537,18 +3113,39 @@ def _find_inventory_any_store(
     )
 
 
-def _stock_for(store_id: int, ingredient_name: str, quantity: float) -> tuple[str, str, SupplyInventory | None]:
+def _stock_for(
+    store_id: int,
+    ingredient_name: str,
+    category: str,
+    quantity: float,
+    standard_qty: float,
+) -> tuple[str, str, SupplyInventory | None]:
+    """库存始终按 kg 标准量比较，避免“2条”直接和 kg 库存相减。"""
     inventory = _find_inventory(store_id, ingredient_name)
     if not inventory or inventory.available_quantity <= 0:
         available = inventory.available_quantity if inventory else 0
-        return "shortage", f"当前可配 {available:g}{inventory.unit if inventory else ''}，低于要货量 {quantity:g}", inventory
-    if inventory.available_quantity < quantity:
+        available_kg = inventory_standard_quantity(
+            ingredient_name, category, available, inventory.unit if inventory else "kg"
+        )
         return (
             "shortage",
-            f"当前可配 {inventory.available_quantity:g}{inventory.unit}，缺口 {quantity - inventory.available_quantity:g}{inventory.unit}",
+            f"当前可配 {available_kg:g}kg，低于标准要货量 {standard_qty:g}kg",
             inventory,
         )
-    if inventory.available_quantity <= inventory.min_stock:
+    available_kg = inventory_standard_quantity(
+        ingredient_name, category, inventory.available_quantity, inventory.unit
+    )
+    if available_kg < standard_qty:
+        return (
+            "shortage",
+            f"当前可配 {available_kg:g}kg，缺口 {standard_qty - available_kg:g}kg"
+            f"（采购量 {quantity:g}）",
+            inventory,
+        )
+    min_stock_kg = inventory_standard_quantity(
+        ingredient_name, category, inventory.min_stock, inventory.unit
+    )
+    if available_kg <= min_stock_kg:
         return "low", "配货后可能低于安全库存", inventory
     return "sufficient", "", inventory
 
@@ -2798,7 +3395,11 @@ def _ai_context() -> dict:
         "weekday": f"周{weekday}",
         "weekend": weekend,
         "cold_weather": cold,
-        "weather": "冬季低温" if cold else "常规气温",
+        # 企业版指挥台与 C 端评审快照共用“唐山 -7°C 晴”，避免只显示温度、缺城市。
+        "weather": "唐山 -7°C 晴" if cold else "唐山常规气温",
+        "weather_city": "唐山",
+        "weather_temperature": -7 if cold else 20,
+        "weather_description": "晴" if cold else "常规",
         "weather_note": "演示场景因子；接入真实气象接口后可替换为门店所在城市天气。",
         "festival": festival,
         "coverage_days": 2 + (1 if weekend else 0) + (1 if festival != "常规经营周期" else 0),
@@ -3077,25 +3678,31 @@ def _scoped_entities(scope: SupplyScope) -> tuple[list[Store], list[SupplyInvent
     else:
         stores = Store.query.order_by(Store.id.asc()).all()
         store_ids = [store.id for store in stores]
-    if not store_ids:
+    if not store_ids and scope.role != "supplier":
         return stores, [], []
     inventory = (
         SupplyInventory.query.filter(SupplyInventory.store_id.in_(store_ids))
         .order_by(SupplyInventory.store_id.asc(), SupplyInventory.id.asc())
         .all()
+        if store_ids
+        else []
     )
     requests = (
         SupplyRequest.query.filter(SupplyRequest.store_id.in_(store_ids))
         .order_by(SupplyRequest.created_at.desc(), SupplyRequest.id.desc())
         .all()
+        if store_ids
+        else []
     )
     return stores, inventory, requests
 
 
-def _audit_summary() -> dict:
-    """指挥台审计口径：总览与审计页共用，避免缓存/页面各自计数。"""
+def _audit_summary(*, supplier_id: int | None = None) -> dict:
+    """审计口径：指挥台为全局；供货商仅统计本网络，避免全局数字泄漏。"""
     today_start = _utc_naive_for_local_day(_local_today())
     base = SupplyAuditLog.query
+    if supplier_id is not None:
+        base = base.filter(SupplyAuditLog.supplier_id == supplier_id)
     today_query = base.filter(SupplyAuditLog.created_at >= today_start)
     return {
         "total": base.count(),
@@ -3172,7 +3779,7 @@ def get_dashboard(scope: SupplyScope | None = None) -> dict:
         "scope": scoped.to_public(),
         "collaboration": collaboration_payload(scoped),
         "binding_request_summary": binding_request_summary(scoped),
-        "invites": [invite.to_public() for invite in invites],
+        "invites": [_invite_public(invite) for invite in invites],
         "audit_summary": audit_summary,
         "inventory": inventory_public,
         "requests": requests_public,
@@ -3296,11 +3903,23 @@ def create_request(
     if len(ingredient_name) > 100:
         raise ValidationError("食材名称过长")
     custom_ingredient = payload.get("custom_ingredient") in (True, 1, "1", "true", "True")
+    # 标准库已收录的名称（如鲳鱼）即使旧前端误传 custom，也不能再进入待审核。
+    if custom_ingredient and is_standard_ingredient(ingredient_name):
+        custom_ingredient = False
     quantity = _as_float(payload.get("quantity"), "要货数量")
-    unit = str(payload.get("unit") or "kg").strip()[:20] or "kg"
     category = str(payload.get("category") or "other").strip()
     if category not in SUPPLY_CATEGORIES:
         category = "other"
+    try:
+        unit, unit_factor, standard_unit = resolve_unit(
+            ingredient_name,
+            category,
+            str(payload.get("unit") or "").strip()[:20] or None,
+            custom=custom_ingredient,
+        )
+    except ValueError as error:
+        raise ValidationError(str(error)) from error
+    standard_qty = to_standard_quantity(quantity, unit_factor)
     urgency = str(payload.get("urgency") or "normal").strip()
     if urgency not in URGENCY_LABELS:
         urgency = "normal"
@@ -3308,7 +3927,9 @@ def create_request(
     if expected_at <= utcnow().replace(tzinfo=None):
         raise ValidationError("期望到货时间必须晚于当前时间")
     note = str(payload.get("note") or "").strip()[:500]
-    stock_status, shortage_reason, inventory = _stock_for(store_id, ingredient_name, quantity)
+    stock_status, shortage_reason, inventory = _stock_for(
+        store_id, ingredient_name, category, quantity, standard_qty
+    )
 
     item = SupplyRequest(
         request_no=_next_request_no(),
@@ -3321,6 +3942,10 @@ def create_request(
         ingredient_review_note="门店自定义录入，等待总部审核" if custom_ingredient else "",
         quantity=quantity,
         unit=unit,
+        standard_unit=standard_unit,
+        unit_factor=unit_factor,
+        standard_quantity=standard_qty,
+        allocated_standard_quantity=0,
         expected_at=expected_at,
         expected_ship_at=None,
         urgency=urgency,
@@ -3377,10 +4002,20 @@ def update_request(
     if len(ingredient_name) > 100:
         raise ValidationError("食材名称过长")
     quantity = _as_float(payload.get("quantity", item.quantity), "要货数量")
-    unit = str(payload.get("unit", item.unit) or "kg").strip()[:20] or "kg"
     category = str(payload.get("category", item.category) or "other").strip()
     if category not in SUPPLY_CATEGORIES:
         category = "other"
+    custom_ingredient = item.ingredient_source == "custom"
+    try:
+        unit, unit_factor, standard_unit = resolve_unit(
+            ingredient_name,
+            category,
+            str(payload.get("unit", item.unit) or "").strip()[:20] or None,
+            custom=custom_ingredient,
+        )
+    except ValueError as error:
+        raise ValidationError(str(error)) from error
+    standard_qty = to_standard_quantity(quantity, unit_factor)
     urgency = str(payload.get("urgency", item.urgency) or "normal").strip()
     if urgency not in URGENCY_LABELS:
         urgency = "normal"
@@ -3388,7 +4023,9 @@ def update_request(
     if expected_at <= utcnow().replace(tzinfo=None):
         raise ValidationError("期望到货时间必须晚于当前时间")
     note = str(payload.get("note", item.note) or "").strip()[:500]
-    stock_status, shortage_reason, inventory = _stock_for(store_id, ingredient_name, quantity)
+    stock_status, shortage_reason, inventory = _stock_for(
+        store_id, ingredient_name, category, quantity, standard_qty
+    )
 
     item.store_id = store_id
     item.inventory_id = inventory.id if inventory else None
@@ -3396,6 +4033,10 @@ def update_request(
     item.category = category
     item.quantity = quantity
     item.unit = unit
+    item.standard_unit = standard_unit
+    item.unit_factor = unit_factor
+    item.standard_quantity = standard_qty
+    item.allocated_standard_quantity = 0
     item.expected_at = expected_at
     item.expected_ship_at = None
     item.urgency = urgency
@@ -3541,26 +4182,34 @@ def allocate_request(
         inventory = item.inventory
 
     if inventory is not None:
-        deduct = min(max(inventory.available_quantity, 0), quantity)
-        inventory.available_quantity = round(max(0, inventory.available_quantity - deduct), 2)
-        inventory.reserved_quantity = round(inventory.reserved_quantity + deduct, 2)
+        allocated_standard = to_standard_quantity(quantity, item.unit_factor or 1)
+        available_kg = inventory_standard_quantity(
+            item.ingredient_name, item.category, inventory.available_quantity, inventory.unit
+        )
+        deduct_kg = min(max(available_kg, 0), allocated_standard)
+        deduct_stock = standard_to_inventory_quantity(
+            item.ingredient_name, item.category, deduct_kg, inventory.unit
+        )
+        inventory.available_quantity = round(max(0, inventory.available_quantity - deduct_stock), 3)
+        inventory.reserved_quantity = round(inventory.reserved_quantity + deduct_stock, 3)
         inventory.updated_at = utcnow()
         item.inventory_id = inventory.id
         item.supplier_name = inventory.supplier_name
+        item.allocated_standard_quantity = round(deduct_kg, 3)
         if not trace_origin:
             trace_origin = inventory.trace_origin
         if not trace_code or trace_code == f"TRACE-{batch_no}":
             trace_code = inventory.trace_code or trace_code
         if substitute_name:
-            item.stock_status = "sufficient" if deduct >= quantity else "shortage"
+            item.stock_status = "sufficient" if deduct_kg >= allocated_standard else "shortage"
             item.shortage_reason = f"原品缺货，使用「{substitute_name}」替代配货"
-            if deduct < quantity:
-                item.shortage_reason += f"；当前仅可锁定 {deduct:g}{inventory.unit}"
-        elif deduct < quantity:
+            if deduct_kg < allocated_standard:
+                item.shortage_reason += f"；当前仅可锁定 {deduct_kg:g}kg"
+        elif deduct_kg < allocated_standard:
             item.stock_status = "shortage"
-            gap = round(quantity - deduct, 2)
+            gap = round(allocated_standard - deduct_kg, 3)
             item.shortage_reason = (
-                f"当前仅可锁定 {deduct:g}{inventory.unit}，缺口 {gap:g}{inventory.unit}，"
+                f"当前仅可锁定 {deduct_kg:g}kg，缺口 {gap:g}kg，"
                 "建议跨仓调拨或替代配货"
             )
         else:
@@ -3573,6 +4222,9 @@ def allocate_request(
         item.shortage_reason = item.shortage_reason or "未匹配到可用库存，按跨仓调拨处理"
 
     item.supplier_quantity = quantity
+    if inventory is None:
+        # 没有匹配库存时按跨仓调拨处理，仅补标准量用于批次展示，不能当作已锁库存。
+        item.allocated_standard_quantity = to_standard_quantity(quantity, item.unit_factor or 1)
     item.batch_no = batch_no
     item.trace_origin = trace_origin or "华北中心仓"
     item.trace_code = trace_code
@@ -3700,6 +4352,55 @@ def ship_request(
     return item.to_public()
 
 
+def update_logistics_info(
+    request_id: int,
+    payload: dict | None = None,
+    *,
+    scope: SupplyScope | None = None,
+    actor: dict | None = None,
+) -> dict:
+    """发货后补录/修正物流信息，不改订单状态、不删除原有流转记录。"""
+    _require_role(scope, "supplier")
+    item = _request_or_404(request_id)
+    _ensure_request_access(item, scope)
+    if item.status not in ("shipped", "received"):
+        raise ConflictError("只有已发货或已签收的要货单可以补录物流信息")
+    data = payload or {}
+    carrier = str(data.get("carrier", item.carrier) or "").strip()[:80]
+    tracking_no = str(data.get("tracking_no", item.tracking_no) or "").strip()[:80]
+    if not carrier:
+        raise ValidationError("请填写物流公司")
+    if not tracking_no:
+        raise ValidationError("请填写物流单号")
+    estimated_arrival_at = item.estimated_arrival_at
+    if data.get("estimated_arrival_at"):
+        estimated_arrival_at = _parse_datetime(data.get("estimated_arrival_at"), "预计到达时间")
+        if estimated_arrival_at is None:
+            raise ValidationError("预计到达时间格式不正确")
+    before = f"{item.carrier or '物流待补'} {item.tracking_no or '单号待补'}"
+    item.carrier = carrier
+    item.tracking_no = tracking_no
+    item.estimated_arrival_at = estimated_arrival_at
+    item.shipping_note = str(data.get("note", item.shipping_note) or "").strip()[:300]
+    item.updated_at = utcnow()
+    record_audit(
+        actor=actor,
+        action="update_logistics",
+        scope=scope,
+        store=item.store,
+        object_type="request",
+        object_id=item.id,
+        object_no=item.request_no,
+        detail=(
+            f"补录物流「{item.ingredient_name}」：{before} → {carrier} {tracking_no}；"
+            "订单状态与历史轨迹保持不变"
+        ),
+        commit=False,
+    )
+    db.session.commit()
+    return item.to_public()
+
+
 def receive_request(
     request_id: int,
     payload: dict | None = None,
@@ -3740,8 +4441,14 @@ def receive_request(
         raise ValidationError("有差异数量时请填写差异说明")
     inventory = item.inventory
     if inventory is not None:
-        inventory.reserved_quantity = round(max(0, inventory.reserved_quantity - quantity), 2)
-        inventory.quantity = round(max(0, inventory.quantity - quantity), 2)
+        received_standard = item.allocated_standard_quantity or item.standard_quantity
+        received_stock = standard_to_inventory_quantity(
+            item.ingredient_name, item.category, received_standard, inventory.unit
+        )
+        inventory.reserved_quantity = round(
+            max(0, inventory.reserved_quantity - received_stock), 3
+        )
+        inventory.quantity = round(max(0, inventory.quantity - received_stock), 3)
         inventory.updated_at = utcnow()
     item.status = "received"
     item.received_at = utcnow()
@@ -3838,7 +4545,14 @@ def batch_allocate(
                 inventory = _find_inventory_any_store(
                     check_name, scope.store_ids if scope is not None else None
                 )
-        if inventory is None or inventory.available_quantity + 0.0001 < item.quantity:
+        available_kg = (
+            inventory_standard_quantity(
+                item.ingredient_name, item.category, inventory.available_quantity, inventory.unit
+            )
+            if inventory is not None
+            else 0
+        )
+        if inventory is None or available_kg + 0.0001 < item.standard_quantity:
             failed.append(
                 {
                     "id": item.id,

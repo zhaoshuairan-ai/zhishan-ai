@@ -44,7 +44,7 @@ const emit = defineEmits<{
         <span aria-hidden="true">⚡</span>
         <span>
           {{ busy === 'profile' ? '正在写入演示画像…' : '快速填入演示画像' }}
-          <small>高血压 / 控糖 / 痛风 / 花生过敏</small>
+          <small>高血压 / 痛风高尿酸 / 减脂 / 控盐 / 花生过敏</small>
         </span>
       </button>
 
