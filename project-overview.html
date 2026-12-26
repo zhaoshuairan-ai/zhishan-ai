@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智膳 AI · 项目说明书（目录结构 / 主要模块 / 怎么跑起来）</title>
+<style>
+  :root{
+    --bg:#f6f8f7;
+    --card:#ffffff;
+    --ink:#12211d;
+    --ink-2:#3d5650;
+    --ink-3:#6b827c;
+    --line:#dde7e3;
+    --mint:#10a37f;
+    --mint-deep:#0b7a5f;
+    --mint-soft:#e8f7f1;
+    --amber:#c98314;
+    --amber-soft:#fdf3e2;
+    --code-bg:#0f201c;
+    --code-ink:#d8efe7;
+    --radius:16px;
+    --mono:ui-monospace,SFMono-Regular,"Cascadia Mono","JetBrains Mono",Consolas,"Courier New",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
+    -webkit-font-smoothing:antialiased;line-height:1.7;
+    background-image:radial-gradient(900px 420px at 12% -8%,#dff5ec 0%,rgba(223,245,236,0) 62%),
+                     radial-gradient(760px 380px at 96% 0%,#fdf0dd 0%,rgba(253,240,221,0) 58%);
+    background-repeat:no-repeat;
+  }
+  a{color:var(--mint-deep);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 22px 72px}
+
+  /* ---------- 头部 ---------- */
+  header.hero{padding:56px 0 30px}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;letter-spacing:.08em;
+    text-transform:uppercase;color:var(--mint-deep);background:var(--mint-soft);
+    border:1px solid #c9eadf;border-radius:999px;padding:5px 12px;font-weight:600}
+  h1{font-size:clamp(28px,4.4vw,42px);line-height:1.22;margin:18px 0 10px;letter-spacing:-.01em}
+  h1 small{display:block;font-size:clamp(15px,2vw,18px);font-weight:500;color:var(--ink-2);margin-top:10px;letter-spacing:0}
+  .lede{max-width:760px;color:var(--ink-2);font-size:16px;margin:0}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+  .repo-banner{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+    margin-top:22px;padding:14px 18px;border-radius:14px;color:#fff;
+    background:linear-gradient(135deg,#0b7a5f,#0f2f27);
+    box-shadow:0 18px 40px -28px rgba(11,122,95,.8)}
+  .repo-banner:hover{text-decoration:none;transform:translateY(-1px)}
+  .repo-banner .k{font-size:12.5px;font-weight:700;letter-spacing:.05em;color:#b9f3df}
+  .repo-banner .u{font-family:var(--mono);font-size:14px;font-weight:700;color:#fff;word-break:break-all}
+  .chip{font-family:var(--mono);font-size:12.5px;background:#fff;border:1px solid var(--line);
+    border-radius:8px;padding:5px 10px;color:var(--ink-2)}
+  .chip b{color:var(--ink);font-weight:600}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:28px}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+  .stat .k{font-size:19px;font-weight:700;letter-spacing:-.01em}
+  .stat .l{font-size:12.5px;color:var(--ink-3);margin-top:2px}
+
+  /* ---------- 导航 ---------- */
+  nav.toc{position:sticky;top:0;z-index:20;margin:26px 0 0;padding:10px 0;
+    background:rgba(246,248,247,.88);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+  nav.toc ul{display:flex;gap:6px;list-style:none;margin:0;padding:0;flex-wrap:wrap}
+  nav.toc a{display:inline-block;font-size:13.5px;font-weight:600;color:var(--ink-2);
+    padding:7px 12px;border-radius:8px}
+  nav.toc a:hover{background:#fff;text-decoration:none;color:var(--mint-deep)}
+  nav.toc .num{color:var(--mint);font-family:var(--mono);margin-right:6px}
+
+  /* ---------- 章节 ---------- */
+  section{margin-top:52px;scroll-margin-top:64px}
+  .sec-head{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
+  .sec-head .idx{font-family:var(--mono);font-size:13px;color:#fff;background:var(--mint);
+    border-radius:7px;padding:2px 8px;font-weight:700}
+  h2{font-size:23px;margin:0;letter-spacing:-.01em}
+  .sec-sub{color:var(--ink-3);font-size:14px;margin:2px 0 22px}
+
+  /* ---------- 目录树 ---------- */
+  .tree-card{background:var(--code-bg);border-radius:var(--radius);padding:22px 24px;overflow:auto;
+    box-shadow:0 18px 40px -28px rgba(15,32,28,.55)}
+  .tree{font-family:var(--mono);font-size:13px;line-height:1.95;color:var(--code-ink);margin:0;white-space:pre}
+  .tree .d{color:#8ff0cd;font-weight:600}
+  .tree .f{color:#d8efe7}
+  .tree .c{color:#7d998f}
+  .tree .hl{color:#ffd79a}
+  .tree-note{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}
+  .tree-note div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:13.5px;color:var(--ink-2)}
+  .tree-note b{display:block;color:var(--ink);font-size:13.5px;margin-bottom:2px}
+
+  /* ---------- 模块卡 ---------- */
+  .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+  .mod{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;
+    transition:transform .16s ease, box-shadow .16s ease, border-color .16s ease}
+  .mod:hover{transform:translateY(-2px);border-color:#b9e3d5;box-shadow:0 16px 32px -26px rgba(16,163,127,.55)}
+  .mod h3{margin:0 0 4px;font-size:16px;display:flex;align-items:center;gap:8px}
+  .mod h3 .dot{width:8px;height:8px;border-radius:50%;background:var(--mint);flex:none}
+  .mod p{margin:0 0 12px;font-size:14px;color:var(--ink-2)}
+  .mod .where{font-family:var(--mono);font-size:12px;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:6px}
+  .mod .where span{background:#f2f7f5;border:1px solid var(--line);border-radius:6px;padding:2px 7px;color:#33574d}
+  .cross{margin-top:14px;background:linear-gradient(180deg,#ffffff,#f3faf7);border:1px dashed #bfe4d7;
+    border-radius:var(--radius);padding:16px 20px}
+  .cross h3{margin:0 0 8px;font-size:15px}
+  .cross ul{margin:0;padding-left:20px;color:var(--ink-2);font-size:14px;columns:2;column-gap:28px}
+  .cross li{margin:3px 0;break-inside:avoid}
+
+  /* ---------- 运行步骤 ---------- */
+  .run-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px}
+  .panel h3{margin:0 0 10px;font-size:16.5px;display:flex;align-items:center;gap:9px}
+  .badge{font-family:var(--mono);font-size:11.5px;font-weight:700;letter-spacing:.04em;
+    background:var(--mint-soft);color:var(--mint-deep);border:1px solid #c9eadf;border-radius:6px;padding:2px 7px}
+  .badge.alt{background:var(--amber-soft);color:#8a5a06;border-color:#f0d9ae}
+  .panel p{margin:0 0 10px;font-size:14px;color:var(--ink-2)}
+  ol.steps{margin:0;padding-left:0;list-style:none;counter-reset:s}
+  ol.steps li{counter-increment:s;position:relative;padding-left:32px;margin:9px 0;font-size:14px;color:var(--ink-2)}
+  ol.steps li::before{content:counter(s);position:absolute;left:0;top:1px;width:21px;height:21px;
+    border-radius:50%;background:var(--mint-soft);color:var(--mint-deep);font-family:var(--mono);
+    font-size:11.5px;font-weight:700;display:grid;place-items:center;border:1px solid #c9eadf}
+  ol.steps li b{color:var(--ink)}
+
+  .code{position:relative;background:#10231e;border-radius:12px;padding:14px 16px;margin:10px 0;
+    font-family:var(--mono);font-size:12.8px;line-height:1.85;color:#d8efe7;overflow:auto;white-space:pre}
+  .code .cm{color:#7d998f}
+  .code .pr{color:#8ff0cd}
+  .copy{position:absolute;top:8px;right:8px;background:rgba(255,255,255,.09);color:#cfeae0;
+    border:1px solid rgba(255,255,255,.16);border-radius:6px;font-family:var(--sans);
+    font-size:11.5px;padding:3px 9px;cursor:pointer}
+  .copy:hover{background:rgba(255,255,255,.18)}
+  .copy.done{background:var(--mint);color:#fff;border-color:transparent}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px;background:var(--card);
+    border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#f1f7f4;font-size:12.5px;letter-spacing:.02em;color:var(--ink-2);font-weight:600}
+  tr:last-child td{border-bottom:none}
+  td code,p code,li code{font-family:var(--mono);font-size:12.5px;background:#eef5f2;
+    border:1px solid #dbe9e3;border-radius:5px;padding:1px 5px;color:#245045}
+
+  .callout{display:flex;gap:12px;background:var(--amber-soft);border:1px solid #f0d9ae;
+    border-radius:12px;padding:13px 16px;font-size:13.5px;color:#6d4a08;margin-top:12px}
+  .callout .ico{font-weight:700;color:var(--amber)}
+  .ok{background:var(--mint-soft);border-color:#c9eadf;color:#14574a}
+  .ok .ico{color:var(--mint-deep)}
+
+  footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--line);
+    font-size:12.5px;color:var(--ink-3);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+
+  @media (max-width:860px){
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .grid,.run-grid,.tree-note{grid-template-columns:1fr}
+    .cross ul{columns:1}
+    header.hero{padding-top:38px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <span class="eyebrow">项目说明 · 一页看懂</span>
+    <h1>智膳 AI · 全场景健康膳食管家
+      <small>从一张包装 / 餐盘照片出发，完成识别 → 解释 → 画像约束 → 配餐执行 → 人工复核的闭环。</small>
+    </h1>
+    <p class="lede">本页用三部分讲清这个项目：<b>目录结构</b>、<b>主要模块</b>、<b>怎么跑起来</b>。内容取自当前仓库实际代码（README、backend/、frontend/、scripts/ 与启动脚本），不是设想稿。</p>
+    <a class="repo-banner" href="https://github.com/zhaoshuairan-ai/zhishan-ai" target="_blank" rel="noopener">
+      <span class="k">GitHub 代码仓库 · Public</span>
+      <span class="u">https://github.com/zhaoshuairan-ai/zhishan-ai</span>
+    </a>
+    <div class="meta">
+      <span class="chip">路径 <b>D:\传智杯web\传智杯国赛提交材料\zhishan-ai</b></span>
+      <span class="chip">分支 <b>main</b></span>
+      <span class="chip">更新 <b>2026-12-26</b></span>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="k">Vue 3 + Vite</div><div class="l">前端：TypeScript / Pinia / Element Plus</div></div>
+      <div class="stat"><div class="k">Flask + Waitress</div><div class="l">后端：SQLAlchemy / REST + SSE</div></div>
+      <div class="stat"><div class="k">SQLite</div><div class="l">data/food_safety.db（开发库）</div></div>
+      <div class="stat"><div class="k">:8000</div><div class="l">一个端口同时托管 API 与页面</div></div>
+    </div>
+  </header>
+
+  <nav class="toc">
+    <ul>
+      <li><a href="#tree"><span class="num">01</span>目录结构</a></li>
+      <li><a href="#modules"><span class="num">02</span>主要模块</a></li>
+      <li><a href="#run"><span class="num">03</span>怎么跑起来</a></li>
+      <li><a href="#config"><span class="num">04</span>配置与排错</a></li>
+    </ul>
+  </nav>
+
+  <!-- ================= 01 目录结构 ================= -->
+  <section id="tree">
+    <div class="sec-head"><span class="idx">01</span><h2>目录结构</h2></div>
+    <p class="sec-sub">典型的前后端同仓结构：<b>backend</b> 提供 API，<b>frontend</b> 构建成 dist 后由后端静态托管，<b>data / uploads</b> 放数据，<b>scripts</b> 放一键启动与运维脚本。</p>
+
+    <div class="tree-card">
+<pre class="tree"><span class="d">zhishan-ai/</span>
+├─ <span class="d">backend/</span>                        <span class="c"># Flask 后端（当前可运行实现）</span>
+│  ├─ <span class="d">app/</span>
+│  │  ├─ <span class="d">api/</span>                     <span class="c"># 18 个蓝图：auth / uploads / ocr / analyze / records /</span>
+│  │  │                           <span class="c">#   reports / dishes / knowledge / assistant / pantry /</span>
+│  │  │                           <span class="c">#   family / favorites / dashboard / health / settings_api /</span>
+│  │  │                           <span class="c">#   admin / captcha / supply</span>
+│  │  ├─ <span class="d">models/</span>                  <span class="c"># SQLAlchemy 模型（user / pantry / knowledge / supply ...）</span>
+│  │  ├─ <span class="d">services/</span>                <span class="c"># 业务与 AI：ai_service、analysis_service、recipe_agent_service、</span>
+│  │  │                           <span class="c">#   supply_service、knowledge_service、pantry_service ...</span>
+│  │  │  └─ <span class="d">ocr/</span>                  <span class="c"># 识别引擎：local_rapidocr / vision_llm / demo / service</span>
+│  │  ├─ <span class="d">rules/</span>                   <span class="c"># label_rules.py：标签与配料判定规则</span>
+│  │  ├─ <span class="d">schemas/</span>                 <span class="c"># ai_output.py：大模型 JSON 输出校验</span>
+│  │  ├─ <span class="d">seed/</span>                    <span class="c"># 种子数据：demo_data、knowledge_seed、supply_seed ...</span>
+│  │  ├─ <span class="d">utils/</span>                   <span class="c"># response / errors / security / validators / weather / allergen</span>
+│  │  ├─ <span class="d">data/</span>                    <span class="c"># dish_database.json 内置菜品营养库</span>
+│  │  ├─ <span class="hl">config.py</span>                 <span class="c"># 统一读取 .env（含清洗逻辑）</span>
+│  │  ├─ <span class="hl">extensions.py</span> / <span class="hl">__init__.py</span>  <span class="c"># 扩展注册 + create_app()</span>
+│  ├─ <span class="d">tests/</span>                       <span class="c"># 22 个 pytest 文件（含 test_supply.py 供应链 34 项用例）</span>
+│  ├─ <span class="d">scripts/</span>                     <span class="c"># 菜品库导入、知识、历史数据维护脚本</span>
+│  ├─ <span class="hl">init_db.py</span>                   <span class="c"># 建表 + 种子数据（演示账号、知识库、演示记录）</span>
+│  ├─ <span class="hl">wsgi.py</span>                       <span class="c"># 启动入口：python wsgi.py（默认 0.0.0.0）</span>
+│  └─ requirements.txt
+├─ <span class="d">frontend/</span>                       <span class="c"># Vue 3 + TypeScript + Vite</span>
+│  ├─ <span class="d">src/</span>
+│  │  ├─ <span class="d">api/</span>                     <span class="c"># client.ts（Axios 双 Token 隔离）+ 接口定义 + types</span>
+│  │  ├─ <span class="d">views/</span>                   <span class="c"># 页面：Dashboard / Analyze / Result / Report / Knowledge /</span>
+│  │  │                           <span class="c">#   Pantry / Assistant / History / Settings / Login ...</span>
+│  │  │  ├─ <span class="d">admin/</span>               <span class="c"># 后台中控 10 个页面</span>
+│  │  │  └─ <span class="d">supply/</span>              <span class="c"># 企业版 21 个面板（门店 / 供货商 / 指挥台）</span>
+│  │  ├─ <span class="d">components/</span>              <span class="c"># 通用组件（3D 人体/厨房、营养环、图表卡 ...）</span>
+│  │  ├─ <span class="d">layouts/</span>                 <span class="c"># AppLayout / AdminLayout / SupplyLayout</span>
+│  │  ├─ <span class="d">router/</span> <span class="d">stores/</span> <span class="d">utils/</span> <span class="c"># 路由守卫、Pinia、工具函数</span>
+│  │  └─ <span class="d">data/</span> <span class="d">styles/</span> <span class="d">composables/</span> <span class="d">types/</span>
+│  ├─ <span class="d">dist/</span>                        <span class="c"># 构建产物（后端 SERVE_FRONTEND=1 时直接托管）</span>
+│  ├─ <span class="hl">vite.config.ts</span>                <span class="c"># dev 5173，/api 代理到 8000</span>
+│  └─ package.json
+├─ <span class="d">data/</span>                          <span class="c"># food_safety.db（SQLite）+ 历史备份</span>
+├─ <span class="d">uploads/</span>                       <span class="c"># 用户上传图片（运行期自动写入）</span>
+├─ <span class="d">docs/</span>                          <span class="c"># API / ARCHITECTURE / DATABASE / DEPLOYMENT / TESTING + images/</span>
+├─ <span class="d">scripts/</span>                       <span class="c"># start.ps1 / stop.ps1 / run_tests.ps1 + 各类校验脚本</span>
+├─ <span class="d">环境安装/</span>                      <span class="c"># python-3.11.9.exe、node 安装包（首次可离线安装）</span>
+├─ <span class="hl">start.bat</span> <span class="hl">stop.bat</span> <span class="hl">start_prod.bat</span> <span class="hl">run_tests.bat</span>
+├─ Dockerfile · docker-compose.yml
+└─ .env.example · README.md        <span class="c"># 配置模板（.env 不入库）</span></pre>
+    </div>
+
+    <div class="tree-note">
+      <div><b>后端是唯一进程</b>Flask 既提供 <code>/api/*</code>，也在 <code>SERVE_FRONTEND=1</code> 时托管 <code>frontend/dist</code>，所以只需要 8000 一个端口。</div>
+      <div><b>前后端靠契约解耦</b>前端只依赖 REST / SSE 契约（<code>frontend/src/api</code>），后端框架替换不影响页面。</div>
+      <div><b>数据与产物分离</b>数据库、上传图片在 <code>data/</code>、<code>uploads/</code>；页面产物在 <code>frontend/dist</code>，重新构建不丢数据。</div>
+    </div>
+  </section>
+
+  <!-- ================= 02 主要模块 ================= -->
+  <section id="modules">
+    <div class="sec-head"><span class="idx">02</span><h2>主要模块</h2></div>
+    <p class="sec-sub">按“一条业务链路”拆成 8 个模块，每个模块都能在下面的路径里找到对应代码。</p>
+
+    <div class="grid">
+      <article class="mod">
+        <h3><span class="dot"></span>认证与账号</h3>
+        <p>注册 / 登录 / 验证码 / 昵称 / 改密 / 登出；家庭端与企业端使用两套独立 Token，401 只清各自的会话。</p>
+        <div class="where"><span>api/auth.py</span><span>api/captcha.py</span><span>stores/auth.ts</span><span>LoginView.vue</span></div>
+      </article>
+
+      <article class="mod">
+        <h3><span class="dot"></span>识别链路（拍照 → 结构化）</h3>
+        <p>上传图片 → OCR / 视觉结构化 → 配料 / 营养字段解析 → 风险解释。OCR 支持本地 RapidOCR、视觉大模型、演示样例三档，低质量图片给重拍提示。</p>
+        <div class="where"><span>api/uploads.py</span><span>api/ocr.py</span><span>api/analyze.py</span><span>services/ocr/</span><span>AnalyzeView.vue</span><span>ResultView.vue</span></div>
+      </article>
+
+      <article class="mod">
+        <h3><span class="dot"></span>健康画像</h3>
+        <p>年龄 / 体况 / 目标 / 慢病 / 过敏原 / 忌口，支持体检单解析与家庭成员档案；约束变化后评分、3D 热区与建议实时联动。</p>
+        <div class="where"><span>api/health.py</span><span>api/family.py</span><span>services/health_service.py</span><span>HealthTwin3D.vue</span><span>HealthPanel.vue</span></div>
+      </article>
+
+      <article class="mod">
+        <h3><span class="dot"></span>AI 配餐 Agent</h3>
+        <p>结合三餐、人数、天气、库存、临期、时间与预算输出菜品 / 份量 / 步骤；过敏原一票否决、慢病优先于口味；生成采购清单并支持扣减库存。</p>
+        <div class="where"><span>api/analyze.py</span><span>services/recipe_agent_service.py</span><span>services/cooking_service.py</span><span>DailyMealBoard.vue</span></div>
+      </article>
+
+      <article class="mod">
+        <h3><span class="dot"></span>智膳智库 + 科普助手</h3>
+        <p>知识条目要「已发布 + 已核验」才对外；科普助手走 RAG 检索直答，引用来源可追溯，答不了就明确说答不了。</p>
+        <div class="where"><span>api/knowledge.py</span><span>api/assistant.py</span><span>services/knowledge_service.py</span><span>KnowledgeView.vue</span></div>
+      </article>
+
+      <article class="mod">
+        <h3><span class="dot"></span>冰箱库存与临期提醒</h3>
+        <p>手动 / 拍照 / 语音导入；临期与过期提醒走 SSE 实时推送；配餐优先消耗临期食材，并与采购清单联动。</p>
+        <div class="where"><span>api/pantry.py</span><span>services/pantry_service.py</span><span>services/shelf_life_service.py</span><span>PantryView.vue</span></div>
+      </article>
+
+      <article class="mod">
+        <h3><span class="dot"></span>企业版 · 智膳云供</h3>
+        <p>门店 / 供货商 / 指挥台三角色隔离，ST / SUP 双邀请码，要货五段式履约（待接单 → 接单 → 配货 → 发货 → 签收）、批次溯源与全链路审计。</p>
+        <div class="where"><span>api/supply.py</span><span>services/supply_service.py</span><span>views/supply/</span><span>SupplyView.vue</span></div>
+      </article>
+
+      <article class="mod">
+        <h3><span class="dot"></span>后台中控与人工审核</h3>
+        <p>知识库状态流转、批量审核 / 上下架、OCR 与 AI 结论人工修正、审计日志与反馈回流，形成 Human-in-the-loop 数据飞轮。</p>
+        <div class="where"><span>api/admin.py</span><span>services/admin_service.py</span><span>views/admin/</span><span>AdminLayout.vue</span></div>
+      </article>
+    </div>
+
+    <div class="cross">
+      <h3>横切能力（所有模块共用）</h3>
+      <ul>
+        <li><b>统一响应与错误</b>：<code>utils/response.py</code>、<code>utils/errors.py</code></li>
+        <li><b>安全与校验</b>：<code>utils/security.py</code>、<code>utils/validators.py</code></li>
+        <li><b>AI 输出兜底</b>：<code>schemas/ai_output.py</code> 校验 + 规则引擎降级</li>
+        <li><b>SSE 流式</b>：识别结果与临期提醒按 <code>data:</code> 分帧，打字机渲染</li>
+        <li><b>配置收口</b>：全部从 <code>.env</code> 读取，密钥只在服务端</li>
+        <li><b>PWA / 响应式</b>：<code>dist/sw.js</code>、<code>manifest.webmanifest</code>，手机同 Wi-Fi 可用</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ================= 03 怎么跑起来 ================= -->
+  <section id="run">
+    <div class="sec-head"><span class="idx">03</span><h2>怎么跑起来</h2></div>
+    <p class="sec-sub">最短路径：<b>双击 <code>start.bat</code></b>，脚本会自动建虚拟环境、装依赖、初始化数据库、启动服务并打开浏览器。</p>
+
+    <div class="run-grid">
+      <div class="panel">
+        <h3>方式 A · 一键启动<span class="badge">推荐</span></h3>
+        <p>前置：Windows 10/11 + Python 3.11/3.12（<code>环境安装/python-3.11.9-amd64.exe</code>，安装时勾选 <b>Add Python to PATH</b>）。只演示的话不需要 Node.js，仓库已带 <code>frontend/dist</code>。</p>
+        <ol class="steps">
+          <li>双击项目根目录的 <b>start.bat</b>（路径含中文 / 空格也没问题）</li>
+          <li>脚本依次执行：检查 Python → 创建 / 复用 <code>backend/.venv</code> → 检查 <code>.env</code>（缺则从 <code>.env.example</code> 生成）→ 安装后端依赖 → <code>init_db.py</code> 初始化数据库 → 启动后端并静态托管前端</li>
+          <li>健康检查通过后自动打开浏览器：<code>http://localhost:8000</code></li>
+          <li>登录演示账号：<code>demo / demo123456</code></li>
+        </ol>
+        <div class="code"><button class="copy" data-copy="start.bat">复制</button><span class="cm"># 电脑访问</span>
+http://127.0.0.1:8000
+<span class="cm"># 手机访问（同一 Wi-Fi，换成电脑局域网 IP）</span>
+http://&lt;电脑局域网IP&gt;:8000</div>
+        <div class="code"><button class="copy" data-copy="start.bat --reset">复制</button><span class="cm"># 重置演示数据（会覆盖本地 food_safety.db）</span>
+start.bat --reset
+<span class="cm"># 停止服务</span>
+stop.bat</div>
+      </div>
+
+      <div class="panel">
+        <h3>方式 B · 手动启动<span class="badge alt">可控</span></h3>
+        <p>已装好 Python 与依赖时，两步即可跑起后端；前端由后端托管，不用单独起 Vite。</p>
+        <div class="code"><button class="copy" data-copy=".\backend\.venv\Scripts\python.exe .\backend\init_db.py
+cd backend
+.\.venv\Scripts\python.exe .\wsgi.py">复制</button><span class="cm"># 1) 初始化数据库（幂等，可重复执行）</span>
+<span class="pr">PS&gt;</span> .\backend\.venv\Scripts\python.exe .\backend\init_db.py
+
+<span class="cm"># 2) 启动后端（默认 0.0.0.0:8000；可用 APP_PORT 覆盖）</span>
+<span class="pr">PS&gt;</span> cd backend
+<span class="pr">PS&gt;</span> .\.venv\Scripts\python.exe .\wsgi.py
+
+<span class="cm"># 健康检查</span>
+<span class="pr">PS&gt;</span> curl http://127.0.0.1:8000/api/health</div>
+        <p>注意：手动起后端时若希望它同时托管页面，需要 <code>SERVE_FRONTEND=1</code>（一键脚本会自动设置）。</p>
+      </div>
+
+      <div class="panel">
+        <h3>前端开发与构建<span class="badge alt">改页面时</span></h3>
+        <p>开发模式下 Vite 跑在 5173，<code>/api</code> 自动代理到 8000，方便热更新；改完记得构建，后端读取 <code>frontend/dist</code>。</p>
+        <div class="code"><button class="copy" data-copy="cd frontend
+pnpm install
+pnpm dev        # http://localhost:5173 ，/api 代理到 8000
+pnpm build      # 产出 dist/，后端自动读取最新产物">复制</button><span class="pr">PS&gt;</span> cd frontend
+<span class="pr">PS&gt;</span> pnpm install        <span class="cm"># 仓库带 pnpm-lock.yaml，也可用 npm install</span>
+<span class="pr">PS&gt;</span> pnpm dev            <span class="cm"># http://localhost:5173</span>
+<span class="pr">PS&gt;</span> pnpm build          <span class="cm"># 产出 dist/</span></div>
+        <p>脚本：<code>dev</code> / <code>dev:lan</code>（手机调试）/ <code>build</code>（含 <code>vue-tsc</code> 类型检查）/ <code>preview</code>。</p>
+      </div>
+
+      <div class="panel">
+        <h3>测试与 Docker<span class="badge alt">可选</span></h3>
+        <p>后端用 pytest，前端用构建做类型 + 产物检查；也可以直接用 Docker 起全栈。</p>
+        <div class="code"><button class="copy" data-copy=".\backend\.venv\Scripts\python.exe -m pytest
+.\backend\.venv\Scripts\python.exe -m pytest -q backend/tests/test_supply.py
+docker compose up --build">复制</button><span class="cm"># 全量后端测试（或双击 run_tests.bat）</span>
+<span class="pr">PS&gt;</span> .\backend\.venv\Scripts\python.exe -m pytest
+
+<span class="cm"># 只跑企业版角色隔离 / 邀请码 / 履约（34 项）</span>
+<span class="pr">PS&gt;</span> .\backend\.venv\Scripts\python.exe -m pytest -q backend/tests/test_supply.py
+
+<span class="cm"># Docker（8000 端口，数据落 fsai-data 卷）</span>
+<span class="pr">PS&gt;</span> docker compose up --build</div>
+      </div>
+    </div>
+
+    <div class="callout ok"><span class="ico">●</span><div><b>没有模型 Key 也能跑。</b>OCR 走本地 RapidOCR，配料解读 / 配餐走规则引擎，页面会明确标注“规则模式”；配置了 <code>AI_API_KEY</code> 与 <code>OCR_VISION_API_KEY</code> 后自动升级为大模型能力。</div></div>
+  </section>
+
+  <!-- ================= 04 配置与排错 ================= -->
+  <section id="config">
+    <div class="sec-head"><span class="idx">04</span><h2>配置与常见问题</h2></div>
+    <p class="sec-sub">配置全部走 <code>.env</code>（由 <code>.env.example</code> 复制而来，<b>不要提交真实密钥</b>）。</p>
+
+    <table>
+      <thead><tr><th style="width:30%">变量</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>APP_HOST</code> / <code>APP_PORT</code></td><td>监听地址与端口；一键脚本固定用 8000，便于手机访问与演示。</td></tr>
+        <tr><td><code>SERVE_FRONTEND</code></td><td>为 1 时由 Flask 直接托管 <code>frontend/dist</code>（单服务部署）；开发时可为 0。</td></tr>
+        <tr><td><code>SECRET_KEY</code></td><td>会话签名密钥，生产必须替换为随机长字符串。</td></tr>
+        <tr><td><code>AI_API_KEY</code> / <code>AI_MODEL</code></td><td>文本模型（默认 DeepSeek-chat 兼容接口）；留空则规则降级。</td></tr>
+        <tr><td><code>OCR_PROVIDER</code></td><td><code>auto</code>（本地 → 视觉模型 → 样例）/ <code>local</code> / <code>vision</code> / <code>demo</code>。</td></tr>
+        <tr><td><code>OCR_VISION_*</code></td><td>视觉模型（qwen-vl-max / glm-4v / gpt-4o 等 OpenAI 兼容服务）。</td></tr>
+        <tr><td><code>DATABASE_URL</code> / <code>DATA_DIR</code></td><td>默认 <code>data/food_safety.db</code>；生产建议 PostgreSQL 并挂持久化磁盘。</td></tr>
+        <tr><td><code>DEMO_USERNAME</code> / <code>DEMO_PASSWORD</code></td><td>演示账号种子（默认 <code>demo / demo123456</code>）。</td></tr>
+        <tr><td><code>SUPPLY_DEMO_MODE</code></td><td>企业版评委演示入口开关，正式部署设为 0。</td></tr>
+        <tr><td><code>VITE_AMAP_KEY</code>（frontend/.env）</td><td>“附近商超”地图与路线；JS API Key 与 Web 服务 Key 不要混用。</td></tr>
+      </tbody>
+    </table>
+
+    <div class="run-grid" style="margin-top:14px">
+      <div class="panel">
+        <h3>首次启动很慢？</h3>
+        <p>第一次会联网安装 <code>backend/requirements.txt</code>（含 rapidocr / onnxruntime / opencv），属于正常现象；之后复用 <code>backend/.venv</code> 会快很多。</p>
+      </div>
+      <div class="panel">
+        <h3>页面打不开 / 8000 被占用？</h3>
+        <p>一键脚本会先结束占用 8000 的旧进程再启动；若仍失败，看 <code>logs/backend.log</code> 与 <code>logs/backend.err.log</code> 末 15 行。</p>
+      </div>
+      <div class="panel">
+        <h3>手机访问不了？</h3>
+        <p>手机与电脑需同一 Wi-Fi，用局域网 IP（不是 localhost）；Windows 防火墙需放行 Python / 8000 端口。</p>
+      </div>
+      <div class="panel">
+        <h3>改了前端不生效？</h3>
+        <p>后端托管的是 <code>frontend/dist</code>，改完必须 <code>pnpm build</code> 重新构建，再刷新页面。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>智膳 AI · 项目说明页（目录结构 / 主要模块 / 怎么跑起来）</span>
+    <span>基于仓库实际代码整理 · 2026-12-26</span>
+  </footer>
+</div>
+
+<script>
+  document.querySelectorAll('.copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var text = btn.getAttribute('data-copy') || '';
+      var done = function () {
+        btn.textContent = '已复制';
+        btn.classList.add('done');
+        setTimeout(function () { btn.textContent = '复制'; btn.classList.remove('done'); }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () { fallback(text, done); });
+      } else {
+        fallback(text, done);
+      }
+    });
+  });
+  function fallback(text, done) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+</script>
+</body>
+</html>
