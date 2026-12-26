@@ -1,10 +1,14 @@
 # 智膳 AI · 全场景健康膳食管家
 
+## 🔗 GitHub 代码仓库
+
+**[https://github.com/zhaoshuairan-ai/zhishan-ai](https://github.com/zhaoshuairan-ai/zhishan-ai)**
+
+> GitHub Public · 完整代码、提交历史、环境配置与运行说明
+
 > 面向家庭与个人的健康膳食决策系统：从一张包装/餐盘照片出发，完成识别、解释、画像约束、配餐执行与人工复核闭环。
 
 > **📱 手机端可直接使用**：手机与电脑连接同一 Wi-Fi 后，访问 `http://电脑局域网IP:8000` 即可登录使用；手机与电脑共享同一套后端数据库，分析记录、健康画像、库存与配餐方案实时同步，不是只能在电脑上运行的演示页面。
-
-> **托管平台**：GitHub（Public） · **仓库地址**：https://github.com/zhaoshuairan-ai/zhishan-ai
 
 智膳 AI 不是单一的食物热量查询工具，也不是通用聊天机器人。它把 **多模态识别、健康画像、RAG 证据检索、动态 Prompt、智能配餐 Agent 与后台人工审核** 组织成一条可执行、可追溯、可持续进化的健康决策链路。
 
